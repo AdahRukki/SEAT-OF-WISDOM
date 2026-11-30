@@ -69,6 +69,12 @@ export default function UserManagement() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
+  const [search, setSearch] = useState("");
+  const [schoolFilter, setSchoolFilter] = useState("all");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [classFilter, setClassFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+
   // State for dialogs
   const [isCreateSubAdminDialogOpen, setIsCreateSubAdminDialogOpen] = useState(false);
   const [isCreateMainAdminDialogOpen, setIsCreateMainAdminDialogOpen] = useState(false);
@@ -324,6 +330,17 @@ export default function UserManagement() {
     (a.firstName || '').localeCompare(b.firstName || '', undefined, { sensitivity: 'base' }) ||
     a.email.localeCompare(b.email, undefined, { sensitivity: 'base' })
   ), [users]);
+  const visibleUsers = sortedUsers.filter(account => {
+    const term = search.trim().toLowerCase();
+    const name = `${account.firstName} ${account.lastName} ${account.lastName} ${account.firstName} ${account.email}`.toLowerCase();
+    return (!term || term.split(/\s+/).every(word => name.includes(word))) &&
+      (schoolFilter === "all" || (schoolFilter === "global" ? !account.schoolId : account.schoolId === schoolFilter)) &&
+      (roleFilter === "all" || account.role === roleFilter) &&
+      (classFilter === "all" || account.assignedClassId === classFilter) &&
+      (statusFilter === "all" || !!account.isActive === (statusFilter === "active"));
+  });
+  const filterClasses = schools.filter(s => schoolFilter === "all" || s.id === schoolFilter)
+    .flatMap(s => (classesBySchool[s.id] || []).map(cls => ({ ...cls, schoolName: s.name })));
   const openBatchEdit = () => {
     setBatchEditRows(teacherUsers.map(account => ({
       id: account.id, firstName: account.firstName, lastName: account.lastName, email: account.email,
@@ -697,6 +714,18 @@ export default function UserManagement() {
               </div>
             </div>
 
+            <Card>
+              <CardContent className="p-4 space-y-3">
+                <Input aria-label="Search users" placeholder="Search name or email..." value={search} onChange={e => setSearch(e.target.value)} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <label className="text-sm">School<select className="block w-full border rounded p-2 bg-background" value={schoolFilter} onChange={e => { setSchoolFilter(e.target.value); setClassFilter("all"); }}><option value="all">All schools</option><option value="global">No specific school</option>{schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+                  <label className="text-sm">User type<select className="block w-full border rounded p-2 bg-background" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}><option value="all">All user types</option>{Array.from(new Set(users.map(u => u.role))).sort().map(role => <option key={role} value={role}>{role}</option>)}</select></label>
+                  <label className="text-sm">Class<select className="block w-full border rounded p-2 bg-background" value={classFilter} onChange={e => setClassFilter(e.target.value)}><option value="all">All classes</option>{filterClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}{schoolFilter === "all" ? ` — ${cls.schoolName}` : ""}</option>)}</select></label>
+                  <label className="text-sm">Status<select className="block w-full border rounded p-2 bg-background" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
+                </div>
+                <div className="flex items-center justify-between gap-2"><span className="text-sm text-muted-foreground">Showing {visibleUsers.length} of {users.length} accounts</span><Button variant="outline" size="sm" onClick={() => { setSearch(""); setSchoolFilter("all"); setRoleFilter("all"); setClassFilter("all"); setStatusFilter("all"); }}>Clear filters</Button></div>
+              </CardContent>
+            </Card>
             {/* Users Table */}
             <Card>
               <CardContent className="p-0">
@@ -713,7 +742,8 @@ export default function UserManagement() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {sortedUsers.map((user) => (
+                    {visibleUsers.length === 0 && <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">No matching users</TableCell></TableRow>}
+                    {visibleUsers.map((user) => (
                       <TableRow key={user.id}>
                         <TableCell className="font-medium">
                           {formatStudentName(user)}
