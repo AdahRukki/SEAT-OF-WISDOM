@@ -8,6 +8,7 @@ import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
 import { SQL } from "drizzle-orm";
 import * as schema from "../../shared/schema";
 import { creditDateKey, planStatementImport } from "../../server/statement-import-dedupe";
+import { detectBankFormat, extractTextFromPDF, parseTransactions } from "../../server/pdf-parser";
 
 const schoolId = "00000000-0000-4000-8000-000000000001";
 const otherSchoolId = "00000000-0000-4000-8000-000000000002";
@@ -172,6 +173,42 @@ test("invalid statement dates are rejected before creating an upload record", as
       transactions: [{ date: "not-a-date", credit: 900, rawDescription: narration, fingerprint: "bad-date" }],
     }), /invalid transaction date/);
     assert.equal((await db.select().from(schema.bankStatements)).length, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("a real Zenith PDF parses and imports through storage while skipping an existing matching alert", async () => {
+  const { pg, db, storage, seedCredit } = await createFixture();
+  try {
+    const fileName = "ZEN_20260426_20260427_385_AAAAA_209_1446692595_1777321293647_1777327116248.pdf";
+    const buffer = fs.readFileSync(new URL(`../../attached_assets/${fileName}`, import.meta.url));
+    const text = await extractTextFromPDF(buffer);
+    const bankFormat = detectBankFormat(text);
+    const transactions = parseTransactions(text);
+    assert.equal(bankFormat, "zenith");
+    assert.equal(transactions.length, 11);
+    assert.equal(transactions.reduce((sum, row) => sum + row.credit, 0), 576500);
+
+    const matched = transactions[0];
+    await seedCredit({
+      id: "00000000-0000-4000-8000-000000000021", school: schoolId,
+      date: creditDateKey(matched.date), amount: matched.credit.toFixed(2),
+      description: matched.rawDescription, fingerprint: "email-alert-fingerprint",
+      source: "email", emailFrom: "transaction-alert@zenithbank.com", status: "confirmed",
+    });
+
+    const result = await storage.importStatementWithoutDuplicates({
+      fileName, fileType: "pdf", bankFormat, uploadedBy: adminId, schoolId, transactions,
+    });
+    assert.equal(result.summary.totalTransactions, 11);
+    assert.equal(result.summary.newTransactions, 10);
+    assert.equal(result.summary.duplicatesSkipped, 1);
+    assert.equal(result.skipped[0].existingTransactionId, "00000000-0000-4000-8000-000000000021");
+    const imported = await db.select().from(schema.bankTransactions);
+    assert.equal(imported.length, 11);
+    assert.equal(imported.filter(row => row.statementId === result.statement.id).length, 10);
+    assert.equal(imported.find(row => row.id === "00000000-0000-4000-8000-000000000021")?.status, "confirmed");
   } finally {
     await pg.close();
   }
