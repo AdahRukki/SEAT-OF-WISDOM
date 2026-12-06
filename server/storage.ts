@@ -3361,24 +3361,26 @@ export class DatabaseStorage implements IStorage {
         .select({ report: generatedReportCards })
         .from(generatedReportCards)
         .innerJoin(classes, eq(generatedReportCards.classId, classes.id))
-        .where(eq(classes.schoolId, schoolId))
+        .where(and(eq(classes.schoolId, schoolId), eq(generatedReportCards.isCurrent, true)))
         .orderBy(desc(generatedReportCards.generatedAt));
       return result.map(r => r.report);
     }
-    return await db.select().from(generatedReportCards).orderBy(desc(generatedReportCards.generatedAt));
+    return await db.select().from(generatedReportCards)
+      .where(eq(generatedReportCards.isCurrent, true))
+      .orderBy(desc(generatedReportCards.generatedAt));
   }
 
   async getGeneratedReportCardsByStudent(studentId: string): Promise<GeneratedReportCard[]> {
     return await db.select()
       .from(generatedReportCards)
-      .where(eq(generatedReportCards.studentId, studentId))
+      .where(and(eq(generatedReportCards.studentId, studentId), eq(generatedReportCards.isCurrent, true)))
       .orderBy(desc(generatedReportCards.generatedAt));
   }
 
   async getGeneratedReportCardsByClass(classId: string): Promise<GeneratedReportCard[]> {
     return await db.select()
       .from(generatedReportCards)
-      .where(eq(generatedReportCards.classId, classId))
+      .where(and(eq(generatedReportCards.classId, classId), eq(generatedReportCards.isCurrent, true)))
       .orderBy(desc(generatedReportCards.generatedAt));
   }
 
@@ -3390,20 +3392,22 @@ export class DatabaseStorage implements IStorage {
         eq(generatedReportCards.classId, classId),
         eq(generatedReportCards.term, term),
         eq(generatedReportCards.session, session),
+        eq(generatedReportCards.isCurrent, true),
       ))
       .limit(1);
     return !!existing;
   }
 
   async createGeneratedReportCard(reportCardData: InsertGeneratedReportCard): Promise<GeneratedReportCard> {
-    // Re-generation refreshes the existing row instead of creating another.
-    // A database unique constraint can be added after legacy duplicates have
-    // been reviewed and safely reconciled.
+    // Re-generation refreshes the one current report; older legacy duplicates
+    // are kept inactive for audit. A partial unique index prevents concurrent
+    // requests from inserting two current rows.
     const [existing] = await db.select().from(generatedReportCards).where(and(
       eq(generatedReportCards.studentId, reportCardData.studentId),
       eq(generatedReportCards.classId, reportCardData.classId),
       eq(generatedReportCards.term, reportCardData.term),
       eq(generatedReportCards.session, reportCardData.session),
+      eq(generatedReportCards.isCurrent, true),
     )).orderBy(desc(generatedReportCards.generatedAt)).limit(1);
     if (existing) {
       const [updated] = await db.update(generatedReportCards).set({
@@ -3415,7 +3419,11 @@ export class DatabaseStorage implements IStorage {
       }).where(eq(generatedReportCards.id, existing.id)).returning();
       return updated;
     }
-    const [created] = await db.insert(generatedReportCards).values(reportCardData).returning();
+    // Concurrent creation will be rejected by uq_one_current_generated_report.
+    // The calling API may safely retry if a second request won the race.
+    const [created] = await db.insert(generatedReportCards).values({
+      ...reportCardData, isCurrent: true,
+    }).returning();
     return created;
   }
 
