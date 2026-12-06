@@ -49,11 +49,12 @@ import {
   assessments,
   generatedReportCards,
   studentSubjectRegistrations,
+  classSubjects,
   calculateGrade,
 } from "@shared/schema";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
 import { db } from "./db";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { Request, Response, NextFunction } from "express";
 import { z } from "zod";
@@ -4279,17 +4280,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
 
-  // Senior subject registration: every SS2/SS3 student's actual subjects
-  // are recorded for a session. Blank scores in unselected electives are not failures.
+  // SS2/SS3 only: mandatory class subjects need no student registration.
+  // For an optional subject, register the students who take it for this session.
+  const isSeniorElectiveClass = (cls: { id: string; name: string }) =>
+    /-SS[23]$/i.test(cls.id) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls.name);
+
   app.get("/api/admin/report-subjects/:classId/:session", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
     try {
       const actor = (req as any).user;
       const { classId, session } = req.params;
-      if (actor.role !== 'admin' && actor.role !== 'sub-admin') return res.status(403).json({ error: 'Admin access required' });
+      if (actor.role !== "admin" && actor.role !== "sub-admin") return res.status(403).json({ error: "Admin access required" });
       const cls = await storage.getClassById(classId);
-      if (!cls || (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) {
-        return res.status(403).json({ error: 'Class is outside your school' });
+      if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
       }
+      if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "This register is for SS2 and SS3 only" });
       const [availableSubjects, registrations] = await Promise.all([
         storage.getClassSubjects(classId),
         db.select().from(studentSubjectRegistrations).where(and(
@@ -4299,58 +4304,120 @@ export async function registerRoutes(app: Express): Promise<Server> {
       ]);
       res.json({ availableSubjects, registrations });
     } catch (error) {
-      console.error('Failed to fetch subject registrations:', error);
-      res.status(500).json({ error: 'Could not fetch subject registrations' });
+      console.error("Failed to fetch elective registrations:", error);
+      res.status(500).json({ error: "Could not fetch elective registrations" });
     }
   });
 
-  app.put("/api/admin/report-subjects/:classId/:session/:studentId", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
+  // The class's subject classification determines which subjects get student checkboxes.
+  app.patch("/api/admin/report-subjects/:classId/optional/:subjectId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
     try {
       const actor = (req as any).user;
-      const { classId, session, studentId } = req.params;
-      if (actor.role !== 'admin' && actor.role !== 'sub-admin') return res.status(403).json({ error: 'Admin access required' });
-      const [cls, student] = await Promise.all([storage.getClassById(classId), storage.getStudent(studentId)]);
-      if (!cls || !student || student.classId !== classId ||
-          (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) {
-        return res.status(403).json({ error: 'Student or class is outside your scope' });
+      const { classId, subjectId } = req.params;
+      const parsed = z.object({ isOptional: z.boolean() }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "isOptional must be true or false" });
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && actor.role !== "sub-admin") ||
+          (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
       }
-      if (!/\-SS[23]$/i.test(classId) && !/\bS\.?S\.?S?\.?\s*[23]\b/i.test(cls.name)) {
-        return res.status(400).json({ error: 'Individual subject registration is for SS2 and SS3' });
-      }
-      const parsed = z.object({ subjectIds: z.array(z.string().uuid()).min(1) }).safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ error: 'Select at least one valid subject' });
-      const subjectIds = [...new Set(parsed.data.subjectIds)];
+      if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "Only SS2 and SS3 support optional subjects" });
       const assigned = await storage.getClassSubjects(classId);
-      const allowed = new Set(assigned.map(subject => subject.id));
-      if (subjectIds.some(id => !allowed.has(id))) {
-        return res.status(400).json({ error: 'A selected subject is not assigned to this class' });
+      const old = assigned.find(s => s.id === subjectId);
+      if (!old) return res.status(404).json({ error: "Subject is not assigned to this class" });
+
+      await db.update(classSubjects).set({ isOptional: parsed.data.isOptional }).where(and(
+        eq(classSubjects.classId, classId),
+        eq(classSubjects.subjectId, subjectId),
+      ));
+      await logActivity(req, {
+        action: "classify_senior_subject",
+        entityType: "subject",
+        entityId: subjectId,
+        schoolId: cls.schoolId ?? undefined,
+        previousData: { isOptional: old.isOptional },
+        newData: { classId, subjectId, isOptional: parsed.data.isOptional },
+      });
+      res.json({ success: true, classId, subjectId, isOptional: parsed.data.isOptional });
+    } catch (error) {
+      console.error("Failed to classify optional subject:", error);
+      res.status(500).json({ error: "Could not update subject category" });
+    }
+  });
+
+  // One optional subject -> check all students who take it. The save is atomic,
+  // updates only this optional ID, and preserves choices for other electives.
+  app.put("/api/admin/report-subjects/:classId/:session/optional/:subjectId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, session, subjectId } = req.params;
+      const parsed = z.object({ studentIds: z.array(z.string().uuid()) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "studentIds must be an array of student IDs" });
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && actor.role !== "sub-admin") ||
+          (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
       }
-      const [previous] = await db.select().from(studentSubjectRegistrations).where(and(
-        eq(studentSubjectRegistrations.studentId, studentId),
+      if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "Only SS2 and SS3 support elective registration" });
+      const assigned = await storage.getClassSubjects(classId);
+      const subject = assigned.find(s => s.id === subjectId);
+      if (!subject || !subject.isOptional) {
+        return res.status(400).json({ error: "Student registration is allowed only for an optional class subject" });
+      }
+      const classStudents = await storage.getStudentsByClass(classId);
+      const allIds = new Set(classStudents.map(s => s.id));
+      const chosen = new Set(parsed.data.studentIds);
+      if (chosen.size !== parsed.data.studentIds.length || [...chosen].some(id => !allIds.has(id))) {
+        return res.status(400).json({ error: "Selected students must belong to this class and cannot be repeated" });
+      }
+
+      const before = await db.select().from(studentSubjectRegistrations).where(and(
         eq(studentSubjectRegistrations.classId, classId),
         eq(studentSubjectRegistrations.session, session),
-      )).limit(1);
-      if (previous) {
-        await db.update(studentSubjectRegistrations).set({
-          subjectIds, updatedBy: actor.id, updatedAt: new Date(),
-        }).where(eq(studentSubjectRegistrations.id, previous.id));
-      } else {
-        await db.insert(studentSubjectRegistrations).values({
-          studentId, classId, session, subjectIds, updatedBy: actor.id,
-        });
+      ));
+      const byId = new Map(before.map(r => [r.studentId, r]));
+      const removedIds = classStudents.filter(st => !chosen.has(st.id) && byId.get(st.id)?.subjectIds.includes(subjectId)).map(st => st.id);
+      if (removedIds.length > 0) {
+        // Never silently hide scores already recorded for a dropped optional subject.
+        const scored = await db.select({ studentId: assessments.studentId }).from(assessments).where(and(
+          eq(assessments.classId, classId),
+          eq(assessments.session, session),
+          eq(assessments.subjectId, subjectId),
+          inArray(assessments.studentId, removedIds),
+        )).limit(1);
+        if (scored.length) {
+          return res.status(409).json({ error: "One or more deselected students already have scores in this subject. Resolve their recorded results before removing the subject." });
+        }
       }
-      await logActivity(req, {
-        action: 'save_student_subject_registration',
-        entityType: 'assessment',
-        entityId: studentId,
-        schoolId: cls.schoolId ?? undefined,
-        previousData: previous ? { subjectIds: previous.subjectIds } : null,
-        newData: { studentId, classId, session, subjectIds },
+      await db.transaction(async tx => {
+        for (const st of classStudents) {
+          const old = byId.get(st.id);
+          const subjectIds = new Set(old?.subjectIds || []);
+          if (chosen.has(st.id)) subjectIds.add(subjectId);
+          else subjectIds.delete(subjectId);
+          if (old) {
+            await tx.update(studentSubjectRegistrations).set({
+              subjectIds: [...subjectIds], updatedBy: actor.id, updatedAt: new Date(),
+            }).where(eq(studentSubjectRegistrations.id, old.id));
+          } else if (subjectIds.size > 0) {
+            await tx.insert(studentSubjectRegistrations).values({
+              studentId: st.id, classId, session, subjectIds: [...subjectIds], updatedBy: actor.id,
+            });
+          }
+        }
       });
-      res.json({ success: true, studentId, classId, session, subjectIds });
+      await logActivity(req, {
+        action: "register_optional_subject",
+        entityType: "subject",
+        entityId: subjectId,
+        schoolId: cls.schoolId ?? undefined,
+        previousData: { selectedStudentIds: before.filter(r => r.subjectIds.includes(subjectId)).map(r => r.studentId) },
+        newData: { classId, session, subjectId, selectedStudentIds: [...chosen] },
+      });
+      res.json({ success: true, classId, session, subjectId, selectedCount: chosen.size });
     } catch (error) {
-      console.error('Failed to save subject registration:', error);
-      res.status(500).json({ error: 'Could not save subject registration' });
+      console.error("Failed to save elective student selections:", error);
+      res.status(500).json({ error: "Could not save elective subject selections" });
     }
   });
 
