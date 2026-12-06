@@ -37,7 +37,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const loggedOutToken = localStorage.getItem('logged_out_token');
     
     const currentToken = localStorage.getItem('auth_token');
-    if (forceLogout === 'true' || currentToken && currentToken === loggedOutToken) {
+    const portalExit = Number(localStorage.getItem('portal_exit_timestamp') || 0);
+    const portalSessionExpired = !!portalExit && Date.now() - portalExit > 300000;
+    localStorage.removeItem('portal_exit_timestamp');
+    if (portalSessionExpired || forceLogout === 'true' || currentToken && currentToken === loggedOutToken) {
       clearSessionCredentials();
       localStorage.removeItem('force_logout');
       return null;

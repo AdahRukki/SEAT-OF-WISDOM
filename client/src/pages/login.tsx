@@ -16,8 +16,6 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { GraduationCap, ArrowLeft, Mail, Eye, EyeOff, Home, Shield, HelpCircle, Key, Download, WifiOff } from "lucide-react";
-import { auth, ensureFirebaseReady } from "@/lib/firebase";
-import { sendPasswordResetEmail } from "firebase/auth";
 import { SEO } from "@/components/SEO";
 
 export default function Login() {
@@ -127,6 +125,10 @@ export default function Login() {
     setIsResetting(true);
     try {
       // Use Firebase password reset for all email addresses
+      // Password recovery is the only login action that needs Firebase.
+      const [{ auth, ensureFirebaseReady }, { sendPasswordResetEmail }] = await Promise.all([
+        import("@/lib/firebase"), import("firebase/auth")
+      ]);
       await ensureFirebaseReady();
       await sendPasswordResetEmail(auth, resetEmail);
       toast({

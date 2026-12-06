@@ -190,7 +190,11 @@ export const setQueryCacheUser = bindUserQueryCache(queryClient, getSessionUserI
 // Replays get the first network opportunity on reconnect. Mounted queries then
 // refetch through React Query; failed local work remains queued for retry.
 onlineManager.setEventListener(setOnline => {
-  const online = () => { void processOfflineQueue().finally(() => setOnline(true)); };
+  const online = () => {
+    // A portal module may briefly remain loaded during a route transition.
+    if (!/^\/portal(?:\/|$)/.test(window.location.pathname)) { setOnline(true); return; }
+    void processOfflineQueue().finally(() => setOnline(true));
+  };
   const offline = () => setOnline(false);
   window.addEventListener('online', online);
   window.addEventListener('offline', offline);
