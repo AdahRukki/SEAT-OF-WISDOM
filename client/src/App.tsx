@@ -12,6 +12,7 @@ import { useEffect } from "react";
 import { usePwaUpdate } from "@/hooks/use-pwa-update";
 import { RefreshCw } from "lucide-react";
 import { OfflineBanner } from "@/components/offline-banner";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const SubjectManagementDashboard = lazy(() => import("@/components/subject-management-dashboard"));
 const Login = lazy(() => import("@/pages/login"));
@@ -31,6 +32,38 @@ const SchoolContact = lazy(() => import("@/pages/school-contact"));
 const SchoolCareers = lazy(() => import("@/pages/school-careers"));
 const NewsPage = lazy(() => import("@/pages/news"));
 const NewsDetailPage = lazy(() => import("@/pages/news-detail"));
+
+// Shared, text-free loading state. No extra assets, requests or dependencies.
+function PageLoading({ dashboard = false }: { dashboard?: boolean }) {
+  return (
+    <main role="status" aria-live="polite" aria-label="Loading page" aria-busy="true"
+      data-testid="page-loading"
+      className={dashboard ? "min-h-[50vh] space-y-6 p-4 sm:p-6" : "flex min-h-[50vh] items-center justify-center"}>
+      {dashboard ? (
+        <div aria-hidden="true" className="mx-auto max-w-7xl space-y-6">
+          <Skeleton className="h-8 w-48 max-w-full motion-reduce:animate-none" />
+          <Skeleton className="h-4 w-64 max-w-full motion-reduce:animate-none" />
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[0, 1, 2, 3].map(i => <div key={i} className="space-y-3 rounded-lg border bg-card p-4">
+              <Skeleton className="h-4 w-2/3 motion-reduce:animate-none" />
+              <Skeleton className="h-7 w-1/2 motion-reduce:animate-none" />
+            </div>)}
+          </div>
+          <div className="space-y-4 rounded-lg border bg-card p-4">
+            <Skeleton className="h-7 w-40 motion-reduce:animate-none" />
+            {[0, 1, 2, 3, 4].map(i => <Skeleton key={i} className="h-10 w-full motion-reduce:animate-none" />)}
+          </div>
+        </div>
+      ) : (
+        <div aria-hidden="true" className="flex items-center gap-2">
+          {[0, 1, 2].map(i => <span key={i}
+            className="h-2.5 w-2.5 rounded-full bg-blue-600 dark:bg-blue-400 animate-bounce motion-reduce:animate-none"
+            style={{ animationDelay: `${i * 120}ms` }} />)}
+        </div>
+      )}
+    </main>
+  );
+}
 
 // Portal Routes Component for authenticated users
 function PortalRoutes() {
@@ -88,14 +121,7 @@ function PortalRoutes() {
   }, [isAuthenticated, isLoading]);
 
   if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-400">Loading...</p>
-        </div>
-      </div>
-    );
+    return <PageLoading />;
   }
 
   if (!isAuthenticated) {
@@ -109,7 +135,7 @@ function PortalRoutes() {
   }
 
   return (
-    <AdminSidebar><Switch>
+    <AdminSidebar><Suspense fallback={<PageLoading dashboard />}><Switch>
       <Route path="/login" component={Login} />
       {(user?.role === 'admin' || user?.role === 'sub-admin') ? (
         <>
@@ -137,7 +163,7 @@ function PortalRoutes() {
         </>
       )}
       <Route component={NotFound} />
-    </Switch></AdminSidebar>
+    </Switch></Suspense></AdminSidebar>
   );
 }
 
@@ -233,7 +259,7 @@ function App() {
         <AuthProvider>
           <Toaster />
           <OfflineBanner />
-          <AppRenderBoundary><Suspense fallback={<main role="status" aria-live="polite" className="flex min-h-[50vh] items-center justify-center p-6 text-muted-foreground">Opening page…</main>}><AppRoutes /></Suspense></AppRenderBoundary>
+          <AppRenderBoundary><Suspense fallback={<PageLoading />}><AppRoutes /></Suspense></AppRenderBoundary>
           <UpdateBanner />
         </AuthProvider>
       </TooltipProvider></AppRenderBoundary>
