@@ -48,11 +48,16 @@ import {
   feePaymentRecords,
   assessments,
   generatedReportCards,
+  reportCardVersions,
   studentSubjectRegistrations,
   classSubjects,
   classSubjectSessionSettings,
   calculateGrade,
 } from "@shared/schema";
+import {
+  buildIssuedReport, findCurrentIssuedVersion, issueReportVersion,
+  getIssuedVersionHistory, ReportIssueError,
+} from "./report-card-versions";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
 import { db } from "./db";
 import { eq, and, desc, inArray } from "drizzle-orm";
@@ -2880,6 +2885,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Return the approved, immutable report version. For legacy records there
+  // is no archive and the client can display its existing legacy report view.
+  app.get("/api/student/issued-report", authenticate, async (req, res) => {
+    const actor = (req as any).user;
+    if (actor.role !== "student") return res.status(403).json({ error: "Student access required" });
+    try {
+      const { classId, term, session } = req.query as Record<string, string>;
+      if (!classId || !term || !session) return res.status(400).json({ error: "Class, term and session required" });
+      const student = await storage.getStudentByUserId(actor.id);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      if (!(await storage.checkIfScoresPublished(classId, term, session))) {
+        return res.status(403).json({ error: "Scores are not published" });
+      }
+      const [report] = await db.select().from(generatedReportCards).where(and(
+        eq(generatedReportCards.studentId, student.id),
+        eq(generatedReportCards.classId, classId),
+        eq(generatedReportCards.term, term),
+        eq(generatedReportCards.session, session),
+        eq(generatedReportCards.isCurrent, true),
+      )).limit(1);
+      if (!report) return res.json({ current: null, legacy: false });
+      const version = await findCurrentIssuedVersion(report.id);
+      res.json({ current: version, legacy: !version });
+    } catch (error) {
+      console.error("Student issued report error:", error);
+      res.status(500).json({ error: "Unable to retrieve issued report" });
+    }
+  });
+
   // Get student behavioral ratings
   app.get('/api/student/behavioral-ratings', authenticate, async (req, res) => {
     try {
@@ -4684,39 +4718,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Only admins and sub-admins can create report records" });
       }
 
-      const { studentId, classId, term, session, studentName, className, totalScore, averageScore, attendancePercentage } = req.body;
-      
+      const { studentId, classId, term, session } = req.body;
       if (!studentId || !classId || !term || !session) {
-        return res.status(400).json({ error: "Missing required fields: studentId, classId, term, session" });
+        return res.status(400).json({ error: "Missing required report identifiers" });
       }
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: "Class is outside your school" });
 
-      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
-      const reportCardData = {
-        studentId,
-        classId,
-        term,
-        session,
-        studentName,
-        className,
-        totalScore: totalScore?.toString(),
-        averageScore: averageScore?.toString(),
-        attendancePercentage: attendancePercentage?.toString(),
-        generatedBy: user.id
-      };
-
-      // Check BEFORE creating so re-generating an existing report doesn't
-      // spam the student with duplicate "ready" notifications.
       const alreadyGenerated = await storage.hasGeneratedReportCard(studentId, classId, term, session);
-
-      const reportCard = await storage.createGeneratedReportCard(reportCardData);
-
+      // Issuing a new report requires approved, complete, already published scores.
+      // Repeating Generate MUST NOT resnapshot edits to an already issued report.
+      const payload = !alreadyGenerated
+        ? await buildIssuedReport({ studentId, classId, term, session }) : null;
+      const [studentRecord, cls] = await Promise.all([
+        db.select({ student: students, user: users }).from(students)
+          .innerJoin(users, eq(students.userId, users.id)).where(eq(students.id, studentId)).limit(1),
+        storage.getClassById(classId),
+      ]);
+      if (!studentRecord[0] || !cls) return res.status(404).json({ error: "Student or class not found" });
+      const reportCard = await storage.createGeneratedReportCard({
+        studentId, classId, term, session,
+        studentName: payload?.params.studentName ||
+          [studentRecord[0].user.firstName, studentRecord[0].user.middleName, studentRecord[0].user.lastName].filter(Boolean).join(" "),
+        className: cls.name,
+        totalScore: payload ? String(payload.totalScore) : undefined,
+        averageScore: payload ? String(payload.averageScore) : undefined,
+        attendancePercentage: payload?.params.attendanceDays
+          ? String(Math.round(payload.params.attendanceDays.present / payload.params.attendanceDays.total * 100)) : undefined,
+        generatedBy: user.id,
+      });
+      if (payload) {
+        await issueReportVersion({
+          reportCardId: reportCard.id, payload, actorId: user.id,
+          reason: "Initial approved report issue", revision: false,
+        });
+      }
       const reportClass = await storage.getClassById(classId);
       await logActivity(req, {
         action: alreadyGenerated ? 'regenerate_report_card' : 'generate_report_card',
         entityType: 'report_card',
         entityId: (reportCard as any)?.id,
         schoolId: reportClass?.schoolId ?? undefined,
-        newData: { studentId, classId, term, session, studentName, className, totalScore, averageScore },
+        newData: { studentId, classId, term, session, versioned: !alreadyGenerated },
       });
 
       // Notify the student their report card is ready (only on first generation
@@ -4738,7 +4780,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(reportCard);
     } catch (error) {
       console.error("Error creating report card record:", error);
-      res.status(500).json({ error: "Failed to create report card record" });
+      const known = error instanceof ReportIssueError;
+      res.status(known ? error.status : 500).json({
+        error: known ? error.message : "Failed to issue report",
+      });
+    }
+  });
+
+  // Issued report read/approval API. Every version has a preserved payload.
+  app.get("/api/admin/report-versions/:reportId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report) return res.status(404).json({ error: "Report not found" });
+      if (!(await mayAccessReportClass(actor, report.classId))) return res.status(403).json({ error: "Not your school" });
+      const [current, history] = await Promise.all([
+        findCurrentIssuedVersion(report.id),
+        getIssuedVersionHistory(report.id),
+      ]);
+      res.json({ current, history, legacy: !current });
+    } catch (error) {
+      res.status(500).json({ error: "Could not retrieve report versions" });
+    }
+  });
+
+  // A correction never changes an issued snapshot. Main admin must approve a new one.
+  app.post("/api/admin/report-versions/:reportId/revise", authenticate, requireMainAdmin, async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const parsed = z.object({ reason: z.string().trim().min(10).max(1000) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "A correction reason of at least 10 characters is required" });
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report || !report.isCurrent) return res.status(404).json({ error: "Active report not found" });
+      const prior = await findCurrentIssuedVersion(report.id);
+      if (!prior) return res.status(409).json({
+        error: "This is a legacy report without an official original snapshot; it cannot be revised until manually reconciled.",
+      });
+      const payload = await buildIssuedReport({
+        studentId: report.studentId, classId: report.classId, term: report.term, session: report.session,
+      });
+      const version = await issueReportVersion({
+        reportCardId: report.id, payload, actorId: actor.id,
+        reason: parsed.data.reason, revision: true,
+      });
+      const cls = await storage.getClassById(report.classId);
+      await logActivity(req, {
+        action: "revise_issued_report", entityType: "report_card",
+        entityId: report.id, schoolId: cls?.schoolId ?? undefined,
+        previousData: { version: prior.version },
+        newData: { version: version.version, reason: parsed.data.reason, studentId: report.studentId },
+      });
+      res.json({ success: true, version: version.version, issuedAt: version.issuedAt });
+    } catch (error) {
+      const known = error instanceof ReportIssueError;
+      console.error("Report revision error:", error);
+      res.status(known ? error.status : 500).json({ error: known ? error.message : "Could not approve revised report" });
     }
   });
 
