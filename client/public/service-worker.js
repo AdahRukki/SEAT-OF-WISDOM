@@ -11,16 +11,14 @@ const CRITICAL_ASSETS = __SW_CRITICAL_ASSETS__;
 // online use via the fetch handler.
 const OPTIONAL_ASSETS = __SW_OPTIONAL_ASSETS__;
 
-// HTML shell + static icons + bootstrap config that the login page depends on.
-// `/` and `/portal/login` are critical (the SPA needs the cached HTML shell to
-// render offline). The icons and bootstrap API response are best-effort.
+// HTML shell and static icons needed to open the login page offline.
+// Other pages and API responses are cached only when requested.
 const CRITICAL_SHELL = ['/', '/portal/login'];
 const OPTIONAL_SHELL = [
   '/manifest.json',
   '/favicon.png',
   '/icon-192.png',
   '/icon-512.png',
-  '/api/firebase-config',
 ];
 
 self.addEventListener('install', (event) => {

@@ -20,12 +20,20 @@
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
     
     <!-- Google Analytics -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-2TBCEHSG1L"></script>
     <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', 'G-2TBCEHSG1L');
+      // Analytics is not part of the critical rendering path. Do not load it
+      // on private portal pages or password-reset URLs.
+      window.addEventListener('load', function () {
+        if (/^\/portal(?:\/|$)|^\/reset-password(?:\/|$)/.test(location.pathname)) return;
+        window.dataLayer = window.dataLayer || [];
+        function gtag(){dataLayer.push(arguments);}
+        gtag('js', new Date());
+        gtag('config', 'G-2TBCEHSG1L');
+        var analytics = document.createElement('script');
+        analytics.async = true;
+        analytics.src = 'https://www.googletagmanager.com/gtag/js?id=G-2TBCEHSG1L';
+        document.head.appendChild(analytics);
+      }, { once: true });
     </script>
   </head>
   <body>

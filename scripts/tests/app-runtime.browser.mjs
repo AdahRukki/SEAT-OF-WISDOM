@@ -10,6 +10,7 @@ let server,browser,base;
 before(async()=>{
   const app=express();
   app.get('/api/firebase-config',(_,res)=>res.json({apiKey:'fixture',projectId:'fixture',appId:'fixture'}));
+  app.get('/api/news',(_,res)=>res.json([]));
   app.use('/api',(_,res)=>res.status(503).json({error:'No live database in production smoke test'}));
   const source=fs.readFileSync(new URL('../../server/vite.ts',import.meta.url),'utf8');
   const ast=ts.createSourceFile('vite.ts',source,ts.ScriptTarget.Latest,true);
@@ -34,6 +35,9 @@ test('production entry assets have correct MIME/cache headers; missing bundles r
   const login=Object.entries(manifest).find(([key])=>key.endsWith('src/pages/login.tsx'))[1];
   const worker=await(await fetch(base+'/service-worker.js')).text();
   assert.ok(worker.includes('/'+login.file),'Lazy login bundle must be precached for offline use');
+  const portal=Object.entries(manifest).find(([key])=>key.endsWith('src/portal-app.tsx'))[1];
+  assert.ok(worker.includes('/'+portal.file),'Portal shell must be precached for offline login');
+  assert.match(worker,/const OPTIONAL_ASSETS = \[\];/,'No bulk download of unused route chunks');
 });
 
 test('public homepage renders without portal bundles or Firebase, and login renders even if Firebase stalls',async()=>{
@@ -64,6 +68,29 @@ test('fresh production browser boots login without runtime errors and retains of
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     await context.setOffline(true);await page.reload();await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>localStorage.getItem('sowa_offline_queue')),'[{"id":"preserve-me"}]');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('public website does not start portal services even with a saved login token',async()=>{
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  const apiRequests=[]; const errors=[];
+  await context.addInitScript(()=>{if(location.pathname==='/') localStorage.setItem('auth_token','existing-session-fixture');});
+  await page.route('https://www.googletagmanager.com/**',route=>route.abort());
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname.startsWith('/api/')) apiRequests.push({path:url.pathname+url.search,auth:request.headers()['authorization']});
+  });
+  page.on('pageerror',error=>errors.push(error.message));
+  try{
+    const response=page.waitForResponse(res=>res.url().endsWith('/api/news?limit=6'));
+    await page.goto(base+'/',{waitUntil:'domcontentloaded'});
+    await page.getByRole('heading',{name:'Nurturing Minds, Building Futures',exact:true}).waitFor();
+    assert.equal((await response).status(),200);
+    assert.deepEqual(apiRequests,[{path:'/api/news?limit=6',auth:undefined}]);
+    assert.equal(await page.evaluate(async()=>(await navigator.serviceWorker.getRegistrations()).length),0);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('auth_token')),'existing-session-fixture');
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });

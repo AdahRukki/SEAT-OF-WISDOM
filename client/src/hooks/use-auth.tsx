@@ -42,6 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem('portal_exit_timestamp');
     if (portalSessionExpired || forceLogout === 'true' || currentToken && currentToken === loggedOutToken) {
       clearSessionCredentials();
+      setQueryCacheUser(null);
       localStorage.removeItem('force_logout');
       return null;
     }
