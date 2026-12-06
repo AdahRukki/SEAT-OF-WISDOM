@@ -448,6 +448,11 @@ app.use('/api', (_req, res, next) => {
   next();
 });
 
+// Reachability only: no database queries, authentication, or private data.
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'sowa' });
+});
+
 (async () => {
   await runMigrations();
   try {

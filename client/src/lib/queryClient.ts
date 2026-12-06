@@ -2,6 +2,7 @@ import { QueryClient, QueryFunction, onlineManager } from "@tanstack/react-query
 import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
 import { getSessionUserId, clearSessionCredentials } from './offline-session';
 import { fetchWithTimeout } from './request';
+import { reportApiFailure, reportApiResponse } from './connectivity';
 import { enqueueOperation, generateClientRequestId, processOfflineQueue } from "./offline-queue";
 
 export class OfflineQueuedError extends Error {
@@ -21,18 +22,6 @@ async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
     throw new Error(`${res.status}: ${text}`);
-  }
-}
-
-function dispatchOffline() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('app:api-offline'));
-  }
-}
-
-function dispatchOnline() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('app:api-online'));
   }
 }
 
@@ -88,7 +77,7 @@ export async function apiRequest(
     });
   } catch (err) {
     if (err instanceof TypeError || (err as Error)?.name === "AbortError") {
-      dispatchOffline();
+      reportApiFailure();
       if (isWriteMethod(method) && !isFormData) {
         enqueueOperation(url, method, requestBody, 'generic');
         throw new OfflineQueuedError();
@@ -97,14 +86,13 @@ export async function apiRequest(
     throw err;
   }
 
-  if (await isOfflineStub(res)) {
-    dispatchOffline();
+  const offlineStub = await isOfflineStub(res);
+  reportApiResponse(res, offlineStub);
+  if (offlineStub) {
     if (isWriteMethod(method) && !isFormData) {
       enqueueOperation(url, method, requestBody, 'generic');
       throw new OfflineQueuedError();
     }
-  } else if (res.ok) {
-    dispatchOnline();
   }
 
   if (res.status === 401) {
@@ -138,20 +126,15 @@ export const getQueryFn: <T>(options: {
         credentials: "include",
       });
     } catch (err) {
-      // Only swallow genuine network/offline errors (TypeError: Failed to fetch).
-      // Rethrow anything unexpected so real bugs are not silently hidden.
-      if (err instanceof TypeError || (err as Error)?.name === "AbortError") {
-        dispatchOffline();
-        throw err;
+      // React Query cancels obsolete requests on navigation. That is not a
+      // connectivity failure. A real timeout or transport error merits a probe.
+      if (!signal.aborted && (err instanceof TypeError || (err as Error)?.name === "AbortError")) {
+        reportApiFailure();
       }
       throw err;
     }
 
-    if (await isOfflineStub(res)) {
-      dispatchOffline();
-    } else if (res.ok) {
-      dispatchOnline();
-    }
+    if (!signal.aborted) reportApiResponse(res, await isOfflineStub(res));
 
     if (res.status === 401) {
       clearAuthOnly();

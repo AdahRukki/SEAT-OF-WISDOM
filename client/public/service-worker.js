@@ -92,6 +92,11 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(request).catch(offlineResponse));
     return;
   }
+  // Health probes must always reach the network, never a stored response.
+  if (url.pathname === '/api/health') {
+    event.respondWith(fetch(new Request(request, {cache:'no-store'})).catch(offlineResponse));
+    return;
+  }
   if (url.pathname.startsWith('/api/')) {
     let owner = null;
     try {
@@ -105,7 +110,14 @@ self.addEventListener('fetch', event => {
         const response = await fetch(new Request(request, {cache:'no-store'}));
         rememberInBackground(event,name,request,response);
         return response;
-      } catch { return await readCached(name,request) || offlineResponse(); }
+      } catch {
+        const cached = await readCached(name,request);
+        if (!cached) return offlineResponse();
+        // Cached data is useful offline but is not proof of server connectivity.
+        const headers = new Headers(cached.headers);
+        headers.set('X-SOWA-Cached', '1');
+        return new Response(cached.body, {status:cached.status,statusText:cached.statusText,headers});
+      }
     })());
     return;
   }
