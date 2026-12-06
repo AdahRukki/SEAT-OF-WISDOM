@@ -28,7 +28,7 @@ type CommentsResponse = {
 type CommentRole = "teacher" | "principal";
 
 export function ReportCommentSelector({
-  classId, term, session, mode = "teacher", canEditPrincipal = false, defaultExpanded = false,
+  classId, term, session, mode = "teacher", canEditPrincipal = false, defaultExpanded = false, onSaved,
 }: {
   classId: string;
   term: string;
@@ -36,6 +36,7 @@ export function ReportCommentSelector({
   mode?: "teacher" | "principal" | "both";
   canEditPrincipal?: boolean;
   defaultExpanded?: boolean;
+  onSaved?: () => void;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [search, setSearch] = useState("");
@@ -60,7 +61,7 @@ export function ReportCommentSelector({
       await queryClient.invalidateQueries({ queryKey });
       // New comments can change report-issuance readiness. Already issued
       // report snapshots remain unchanged until a main-admin revision.
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/validate-report-data-bulk"] });
+      onSaved?.();
       toast({ title: "Report comment saved" });
     },
     onError: (error: Error) => toast({
@@ -77,7 +78,10 @@ export function ReportCommentSelector({
   const showTeacher = mode !== "principal";
   const showPrincipal = mode !== "teacher";
   const allOptions = useMemo(
-    () => new Map([...data?.teacherOptions || [], ...data?.principalOptions || []].map(option => [option.id, option])),
+    () => new Map<string, CommentOption>(
+      [...(data?.teacherOptions ?? []), ...(data?.principalOptions ?? [])]
+        .map((option): [string, CommentOption] => [option.id, option])
+    ),
     [data],
   );
   const saveChoice = (studentId: string, role: CommentRole, id: string) => {
@@ -148,7 +152,7 @@ export function ReportCommentSelector({
         {expanded && data && (
           <div className="flex gap-2 flex-wrap">
             {showTeacher && <Badge variant="outline">{teacherSelected} teacher comments selected</Badge>}
-            {showPrincipal && <Badge variant="outline">{principalSelected} principal remarks selected</Badge>}
+            {showPrincipal && <Badge variant="outline">{principalSelected} principal remarks manually selected</Badge>}
           </div>
         )}
       </CardHeader>
