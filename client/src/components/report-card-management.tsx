@@ -967,9 +967,20 @@ export function ReportCardManagement({
         (a: any) => a.studentId === report.studentId,
       );
 
+      // Individual registration determines which senior electives belong on the report.
+      const isSeniorChoiceClass = /-SS[23]$/i.test(report.classId);
+      const registrationData = isSeniorChoiceClass
+        ? await apiRequest(`/api/admin/report-subjects/${report.classId}/${encodeURIComponent(report.session)}`)
+        : null;
+      const registration = registrationData?.registrations?.find((r: any) => r.studentId === report.studentId);
+      const selectedSubjectIds = registration
+        ? new Set<string>(registration.subjectIds as string[])
+        : null;
+
       // Only use the subjects for which this student has a recorded assessment.
       // A genuine total of zero is a valid F9 and MUST be displayed, not omitted.
       const subjectsWithScores = subjects.filter((subject: any) => {
+        if (selectedSubjectIds && !selectedSubjectIds.has(subject.id)) return false;
         const assessment = assessments.find(
           (a: any) => a.studentId === student.id && a.subjectId === subject.id,
         );
@@ -977,9 +988,16 @@ export function ReportCardManagement({
           assessment.secondCA != null && assessment.exam != null;
       });
 
-      // The registered subject list is individual for senior students.
-      // SS2/SS3 requirements are checked against the student's registered
-      // subjects during validation, not against an arbitrary minimum of 8.
+      // Do not quietly publish a partial report missing a selected senior subject.
+      if (selectedSubjectIds && subjectsWithScores.length !== selectedSubjectIds.size) {
+        toast({
+          title: "Incomplete registered subjects",
+          description: "One or more selected subjects have no recorded result. Complete the scores before printing.",
+          variant: "destructive",
+        });
+        return;
+      }
+      // For legacy reports without registrations, show recorded subjects only.
       if (subjectsWithScores.length === 0) {
         toast({ title: "No recorded subjects", description: "Enter valid scores before viewing this report.", variant: "destructive" });
         return;
