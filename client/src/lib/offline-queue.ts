@@ -1,3 +1,5 @@
+import { getSessionUserId } from './offline-session';
+import { fetchWithTimeout } from './request';
 const QUEUE_KEY = 'sowa_offline_queue';
 const OFFLINE_STUDENTS_KEY = 'sowa_offline_students';
 
@@ -8,6 +10,7 @@ export interface QueuedOperation {
   body: unknown;
   timestamp: number;
   retryCount: number;
+  ownerId?: string | null;
   type: string;
 }
 
@@ -24,6 +27,7 @@ export interface OfflineStudent {
   address?: string;
   createdAt: number;
   queueOperationId: string;
+  ownerId?: string | null;
 }
 
 export interface OpResult {
@@ -44,6 +48,7 @@ export interface SyncStatus {
   droppedCount?: number;
   stillPendingFailures?: number;
   networkFailures?: number;
+  authenticationRequired?: boolean;
   // Per-operation outcomes so UIs can correlate optimistic rows by clientRequestId
   succeededOps?: OpResult[];
   droppedOps?: OpResult[];   // permanently failed (retry budget exhausted)
@@ -82,7 +87,7 @@ export function addSyncListener(fn: SyncListener) {
 }
 
 function notify(status: SyncStatus) {
-  listeners.forEach(fn => fn(status));
+  listeners.forEach(fn => { try { fn(status); } catch (error) { console.warn("Sync listener failed", error); } });
 }
 
 function getQueue(): QueuedOperation[] {
@@ -98,6 +103,7 @@ function saveQueue(queue: QueuedOperation[]) {
   try {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
   } catch {
+    throw new Error('Could not save offline work. Device storage may be full; keep this page open and retry.');
   }
 }
 
@@ -118,7 +124,7 @@ export function generateClientRequestId(): string {
 }
 
 export function getPendingCount(): number {
-  return getQueue().length;
+  return ownedQueue().length;
 }
 
 // Set of clientRequestIds currently sitting in the offline queue. Used by the
@@ -126,7 +132,7 @@ export function getPendingCount(): number {
 // the queue entry was even created (e.g. user reloaded mid 30s timeout).
 export function getQueuedClientRequestIds(): Set<string> {
   const ids = new Set<string>();
-  for (const op of getQueue()) {
+  for (const op of ownedQueue()) {
     const id = extractClientRequestId(op.body);
     if (id) ids.add(id);
   }
@@ -145,125 +151,124 @@ function enqueue(url: string, method: string, body: unknown, type = 'generic'): 
     body,
     timestamp: Date.now(),
     retryCount: 0,
+    ownerId: getSessionUserId(),
     type,
   };
   const queue = getQueue();
+  const requestId = extractClientRequestId(body);
+  const duplicate = requestId && queue.find(row => row.ownerId === op.ownerId && row.url === url && row.method === method && extractClientRequestId(row.body) === requestId);
+  if (duplicate) return duplicate;
   queue.push(op);
   saveQueue(queue);
-  notify({ syncing: false, pendingCount: queue.length, justSynced: false });
+  notify({ syncing: false, pendingCount: ownedQueue().length, justSynced: false });
   return op;
 }
 
-type ReplayResult = 'success' | 'server-failure' | 'network-failure';
-
-async function replayOperation(op: QueuedOperation, token: string | null): Promise<ReplayResult> {
+// Attribute pre-update work only to the session that was present at startup.
+// Unattributable legacy work is retained, never replayed as a different user.
+const startupOwner = getSessionUserId();
+if (startupOwner) {
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-
-    const res = await fetch(op.url, {
-      method: op.method,
-      headers,
-      body: op.body ? JSON.stringify(op.body) : undefined,
-      credentials: 'include',
-    });
-
-    if (res.ok || res.status === 404) return 'success';
-
-    // Treat the service worker's offline stub as a network failure so we
-    // don't burn through the retry budget when there's actually no connection.
-    if (res.status === 503) {
-      try {
-        const data = await res.clone().json();
-        if (data && (data.offline === true || data.error === 'offline')) {
-          return 'network-failure';
-        }
-      } catch {
-        // fall through
-      }
-    }
-
-    return 'server-failure';
-  } catch {
-    return 'network-failure';
-  }
+    saveQueue(getQueue().map(op => op.ownerId === undefined ? { ...op, ownerId: startupOwner } : op));
+    const students: OfflineStudent[] = JSON.parse(localStorage.getItem(OFFLINE_STUDENTS_KEY) || '[]');
+    localStorage.setItem(OFFLINE_STUDENTS_KEY, JSON.stringify(students.map(student => student.ownerId === undefined ? {...student,ownerId:startupOwner} : student)));
+  } catch { /* Preserve original local work if storage is full/unavailable. */ }
+}
+function ownedQueue() {
+  const owner = getSessionUserId();
+  return owner ? getQueue().filter(op => op.ownerId === owner) : [];
 }
 
+type ReplayResult = 'success' | 'server-failure' | 'network-failure' | 'authentication-required';
+async function replayOperation(op: QueuedOperation, token: string): Promise<ReplayResult> {
+  try {
+    const res = await fetchWithTimeout(op.url, {
+      method: op.method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: op.body ? JSON.stringify(op.body) : undefined, credentials: 'include',
+    });
+    if (res.status === 401 || res.status === 403) return 'authentication-required';
+    if (res.status === 503) {
+      try { const body = await res.clone().json(); if (body.offline || body.error === 'offline') return 'network-failure'; } catch { /* retry */ }
+    }
+    // A missing POST endpoint is not proof that the work was saved.
+    if (!res.ok && !(res.status === 404 && op.method === 'DELETE')) return 'server-failure';
+    if (res.status === 207) {
+      const body = await res.json();
+      if (body.errors?.length) return 'server-failure';
+    }
+    return 'success';
+  } catch { return 'network-failure'; }
+}
+
+const isScore = (op: QueuedOperation) => op.method === 'POST' && op.url === '/api/admin/scores/bulk-update' && Array.isArray((op.body as any)?.scores);
+const priority = (op: QueuedOperation) => isScore(op) || /\/api\/payments\//.test(op.url) || op.type.includes('payment') ? 0 : 1;
+const scoreKey = (score: any) => JSON.stringify([score.studentId, score.subjectId, score.term, score.session]);
+
 export async function processOfflineQueue(opts: { force?: boolean } = {}): Promise<void> {
-  if (isSyncing) return;
-  if (!opts.force && !navigator.onLine) return;
-  const queue = getQueue();
-  if (queue.length === 0) return;
-
+  if (isSyncing || (!opts.force && !navigator.onLine) || !getSessionUserId()) return;
   isSyncing = true;
-  notify({ syncing: true, pendingCount: queue.length, justSynced: false });
+  try {
+    // Web Locks serialize replay across tabs. The server also deduplicates
+    // payment clientRequestIds and locks score upserts across devices.
+    if (navigator.locks) await navigator.locks.request('sowa-offline-replay', { ifAvailable: true }, async lock => { if (lock) await replayOwnedQueue(); });
+    else await replayOwnedQueue();
+  } finally { isSyncing = false; }
+}
 
+async function replayOwnedQueue() {
+  const owner = getSessionUserId();
   const token = localStorage.getItem('auth_token');
-  const remaining: QueuedOperation[] = [];
-
-  let studentsChanged = false;
-  let succeededCount = 0;
-  let droppedCount = 0;
-  let stillPendingFailures = 0;
-  let networkFailures = 0;
-  const succeededOps: OpResult[] = [];
-  const droppedOps: OpResult[] = [];
-  const retryingOps: OpResult[] = [];
-  for (const op of queue) {
-    const result = await replayOperation(op, token);
-    if (result === 'success') {
-      succeededCount += 1;
-      succeededOps.push(opToResult(op));
-      if (op.type === 'create-student') {
-        removeOfflineStudentByQueueId(op.id);
-        studentsChanged = true;
-      }
-    } else if (result === 'server-failure') {
-      op.retryCount += 1;
-      if (op.retryCount < 5) {
-        remaining.push(op);
-        stillPendingFailures += 1;
-        retryingOps.push(opToResult(op));
-      } else {
-        droppedCount += 1;
-        // Include the original body so the UI can transition the row to a
-        // Failed state with a working Retry that re-uses the same payload
-        // (and clientRequestId, so the server still dedupes).
-        droppedOps.push(opToResult(op, true));
-        if (op.type === 'create-student') {
-          removeOfflineStudentByQueueId(op.id);
-          studentsChanged = true;
+  if (!owner || !token) return;
+  const queue = ownedQueue().sort((a,b) => priority(a)-priority(b) || a.timestamp-b.timestamp);
+  if (!queue.length) return;
+  notify({ syncing: true, pendingCount: queue.length, justSynced: false });
+  const succeededOps: OpResult[] = [], retryingOps: OpResult[] = [];
+  let networkFailures = 0, authenticationRequired = false, studentsChanged = false;
+  try {
+    for (let index = 0; index < queue.length; index++) {
+      if (getSessionUserId() !== owner || localStorage.getItem('auth_token') !== token) break;
+      const group = [queue[index]];
+      if (isScore(group[0])) {
+        const scores = [...(group[0].body as any).scores];
+        const seen = new Set(scores.map(scoreKey));
+        while (index+1 < queue.length && isScore(queue[index+1]) && scores.length + (queue[index+1].body as any).scores.length <= 100) {
+          const next = queue[index+1];
+          // Merge only compatible scopes and disjoint score rows. Repeated
+          // edits to one student stay sequential so their order is preserved.
+          const scope = (op: QueuedOperation) => JSON.stringify(Array.from(new Set((op.body as any).scores.map((s:any) => JSON.stringify([s.classId,s.subjectId,s.term,s.session])))).sort());
+          if (scope(next) !== scope(group[0]) || (next.body as any).scores.some((s:any) => seen.has(scoreKey(s)))) break;
+          group.push(next); index++;
+          for (const score of (next.body as any).scores) { scores.push(score); seen.add(scoreKey(score)); }
         }
       }
-    } else {
-      // Network failure: keep the item in the queue without consuming its
-      // retry budget so we don't lose work when there's no connectivity.
-      remaining.push(op);
-      networkFailures += 1;
+      const request = group.length === 1 ? group[0] : { ...group[0], body: { ...(group[0].body as any), scores: group.flatMap(op => (op.body as any).scores) } };
+      const result = await replayOperation(request, token);
+      const ids = new Set(group.map(op=>op.id));
+      if (result === 'success') {
+        // Merge with the CURRENT queue, preserving work entered during sync.
+        saveQueue(getQueue().filter(op=>!ids.has(op.id)));
+        for (const op of group) {
+          succeededOps.push(opToResult(op));
+          if (op.type === 'create-student') { removeOfflineStudentByQueueId(op.id); studentsChanged = true; }
+        }
+      } else {
+        if (result === 'server-failure') {
+          saveQueue(getQueue().map(op=>ids.has(op.id) ? {...op,retryCount:op.retryCount+1} : op));
+          retryingOps.push(...group.map(op=>opToResult(op)));
+          // Never overtake a failed payment, lifecycle operation or repeated
+          // score edit. Keep all failed operations for later retry.
+          break;
+        }
+        if (result === 'authentication-required') { authenticationRequired = true; break; }
+        networkFailures++; break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,0)); // yield to typing/rendering
     }
+  } finally {
+    notify({ syncing:false,pendingCount:ownedQueue().length,justSynced:true,studentsChanged,
+      succeededCount:succeededOps.length,failedCount:retryingOps.length+networkFailures+(authenticationRequired?1:0),
+      droppedCount:0,stillPendingFailures:retryingOps.length,networkFailures,authenticationRequired,succeededOps,retryingOps,droppedOps:[] });
   }
-
-  saveQueue(remaining);
-  isSyncing = false;
-  const failedCount = droppedCount + stillPendingFailures + networkFailures;
-  notify({
-    syncing: false,
-    pendingCount: remaining.length,
-    justSynced: true,
-    studentsChanged,
-    succeededCount,
-    failedCount,
-    droppedCount,
-    stillPendingFailures,
-    networkFailures,
-    succeededOps,
-    droppedOps,
-    retryingOps,
-  });
-
-  setTimeout(() => {
-    notify({ syncing: false, pendingCount: remaining.length, justSynced: false });
-  }, 4000);
 }
 
 export async function queuedApiRequest(
@@ -273,6 +278,14 @@ export async function queuedApiRequest(
 ): Promise<any> {
   const method = options?.method || 'GET';
   const token = localStorage.getItem('auth_token');
+
+  // A payment entered while older payments are retrying joins that same queue;
+  // regaining connectivity must not let it overtake the earlier submissions.
+  const paymentWrite = method !== 'GET' && (/\/api\/payments\//.test(url) || operationType.includes('payment'));
+  if (paymentWrite && ownedQueue().some(op => /\/api\/payments\//.test(op.url) || op.type.includes('payment'))) {
+    const op = enqueue(url, method, options?.body, operationType);
+    return {queued:true,offline:!navigator.onLine,offlineId:op.id,message:'Saved locally. Payments will sync in order.'};
+  }
 
   const headers: Record<string, string> = {};
   if (options?.body && !(options.body instanceof FormData)) {
@@ -296,7 +309,7 @@ export async function queuedApiRequest(
   const timeoutId = setTimeout(() => controller.abort(), 30000);
 
   try {
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method,
       headers,
       body: options?.body instanceof FormData
@@ -308,6 +321,10 @@ export async function queuedApiRequest(
 
     clearTimeout(timeoutId);
 
+    if (res.status === 503 && (await res.clone().json().catch(() => ({}))).offline && method !== 'GET') {
+      const op = enqueue(url, method, options?.body, operationType);
+      return { queued:true,offline:true,offlineId:op.id };
+    }
     if (!res.ok) {
       const text = await res.text();
       throw new Error(`${res.status}: ${text}`);
@@ -331,7 +348,7 @@ export async function queuedApiRequest(
 export function getOfflineStudents(): OfflineStudent[] {
   try {
     const stored = localStorage.getItem(OFFLINE_STUDENTS_KEY);
-    return stored ? JSON.parse(stored) : [];
+    return stored ? JSON.parse(stored).filter((student: OfflineStudent) => student.ownerId === getSessionUserId()) : [];
   } catch {
     return [];
   }
@@ -351,23 +368,15 @@ export function saveOfflineStudent(studentData: Record<string, any>, queueOperat
     address: studentData.address,
     createdAt: Date.now(),
     queueOperationId,
+    ownerId: getSessionUserId(),
   };
-  const students = getOfflineStudents();
+  const students: OfflineStudent[] = JSON.parse(localStorage.getItem(OFFLINE_STUDENTS_KEY) || "[]");
   students.push(student);
   localStorage.setItem(OFFLINE_STUDENTS_KEY, JSON.stringify(students));
   return student;
 }
 
 function removeOfflineStudentByQueueId(queueOperationId: string): void {
-  const students = getOfflineStudents().filter(s => s.queueOperationId !== queueOperationId);
+  const students = (JSON.parse(localStorage.getItem(OFFLINE_STUDENTS_KEY) || "[]") as OfflineStudent[]).filter(s => s.queueOperationId !== queueOperationId);
   localStorage.setItem(OFFLINE_STUDENTS_KEY, JSON.stringify(students));
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    setTimeout(() => processOfflineQueue(), 1000);
-  });
-  window.addEventListener('app:api-online', () => {
-    setTimeout(() => processOfflineQueue(), 500);
-  });
 }

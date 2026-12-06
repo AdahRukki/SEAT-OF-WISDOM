@@ -1,0 +1,69 @@
+// Production bundles + the actual Express static handler; no database or poller.
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
+import express from 'express';
+import {chromium} from 'playwright';
+let server,browser,base;
+before(async()=>{
+  const app=express();
+  app.get('/api/firebase-config',(_,res)=>res.json({apiKey:'fixture',projectId:'fixture',appId:'fixture'}));
+  app.use('/api',(_,res)=>res.status(503).json({error:'No live database in production smoke test'}));
+  const source=fs.readFileSync(new URL('../../server/vite.ts',import.meta.url),'utf8');
+  const ast=ts.createSourceFile('vite.ts',source,ts.ScriptTarget.Latest,true);
+  const fn=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='serveStatic');
+  const text=fn.getText(ast).replace('export function','function').replace('import.meta.dirname',JSON.stringify(path.resolve('dist')));
+  const code=ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  new Function('express','fs','path',code+';return serveStatic;')(express,fs,path)(app);
+  server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+  base=`http://127.0.0.1:${server.address().port}`;browser=await chromium.launch();
+});
+after(async()=>{await browser?.close();await new Promise(resolve=>server?.close(resolve));});
+
+test('production entry assets have correct MIME/cache headers; missing bundles return 404, never HTML',async()=>{
+  const shell=await fetch(base+'/portal/login');assert.match(shell.headers.get('cache-control'),/no-store/);
+  const html=await shell.text();const assets=[...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match=>match[1]);assert.ok(assets.length>=2);
+  for(const asset of assets){const response=await fetch(base+asset);assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/immutable/);assert.match(response.headers.get('content-type'),asset.endsWith('.js')?/javascript/:/css/);}
+  const missing=await fetch(base+'/assets/missing-release.js');assert.equal(missing.status,404);assert.doesNotMatch(missing.headers.get('content-type'),/text\/html/);
+  const sw=await fetch(base+'/service-worker.js');assert.equal(sw.status,200);assert.match(sw.headers.get('cache-control'),/no-store/);assert.doesNotMatch(await sw.text(),/__SW_/);
+  const script=assets.find(asset=>asset.endsWith('.js'));
+  assert.ok(fs.statSync(path.resolve('dist/public',script.slice(1))).size<600000,'Homepage entry must not include management/reporting bundles');
+  const manifest=JSON.parse(fs.readFileSync('dist/public/.vite/manifest.json','utf8'));
+  const login=Object.entries(manifest).find(([key])=>key.endsWith('src/pages/login.tsx'))[1];
+  const worker=await(await fetch(base+'/service-worker.js')).text();
+  assert.ok(worker.includes('/'+login.file),'Lazy login bundle must be precached for offline use');
+});
+
+test('public homepage renders without portal bundles or Firebase, and login renders even if Firebase stalls',async()=>{
+  const context=await browser.newContext({serviceWorkers:'block'});const page=await context.newPage();const requested=[];const errors=[];
+  page.on('request',request=>requested.push(new URL(request.url()).pathname));
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/api/firebase-config',()=>{});
+  try{
+    await page.goto(base+'/',{waitUntil:'domcontentloaded'});
+    await page.getByRole('heading',{name:'Nurturing Minds, Building Futures',exact:true}).waitFor({timeout:5000});
+    assert.equal(requested.includes('/api/firebase-config'),false);
+    assert.equal(requested.some(url=>/admin-dashboard|xlsx|html2canvas/.test(url)),false);
+    await page.goto(base+'/portal/login',{waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'Sign In',exact:true}).waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.__APP_BOOTED__),true);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('fresh production browser boots login without runtime errors and retains offline login shell after reload',async()=>{
+  const context=await browser.newContext();const page=await context.newPage();const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  try{
+    await page.goto(base+'/portal/login');await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
+    await page.waitForFunction(()=>window.__APP_BOOTED__===true);
+    await page.evaluate(async()=>{await navigator.serviceWorker.ready;localStorage.setItem('sowa_offline_queue','[{"id":"preserve-me"}]');});
+    await page.reload();await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
+    await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+    await context.setOffline(true);await page.reload();await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>localStorage.getItem('sowa_offline_queue')),'[{"id":"preserve-me"}]');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});

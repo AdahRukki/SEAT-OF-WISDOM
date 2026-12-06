@@ -1,3 +1,5 @@
+import { getSessionUserId } from './offline-session';
+import { ensureFirebaseReady } from './firebase';
 import { 
   collection, 
   doc, 
@@ -33,6 +35,7 @@ interface QueuedOperation {
   data: any;
   timestamp: number;
   retryCount: number;
+  ownerId?: string | null;
 }
 
 // Local storage keys
@@ -100,7 +103,8 @@ export class OfflineFirebaseSync {
     try {
       const stored = localStorage.getItem(SYNC_QUEUE_KEY);
       if (stored) {
-        this.syncQueue = JSON.parse(stored);
+        const owner = getSessionUserId();
+        this.syncQueue = JSON.parse(stored).map((op: QueuedOperation) => op.ownerId === undefined && owner ? {...op,ownerId:owner} : op);
       }
     } catch (error) {
       console.error('Failed to load sync queue:', error);
@@ -127,7 +131,8 @@ export class OfflineFirebaseSync {
       documentId,
       data,
       timestamp: Date.now(),
-      retryCount: 0
+      retryCount: 0,
+      ownerId: getSessionUserId()
     };
 
     this.syncQueue.push(operation);
@@ -243,7 +248,7 @@ export class OfflineFirebaseSync {
         offlineCreated: true,
         timestamp: Date.now()
       };
-      localStorage.setItem(OFFLINE_DATA_KEY, JSON.stringify(offlineData));
+      localStorage.setItem(`${OFFLINE_DATA_KEY}:${getSessionUserId() || "anonymous"}`, JSON.stringify(offlineData));
     } catch (error) {
       console.error('Failed to save to local storage:', error);
     }
@@ -258,7 +263,7 @@ export class OfflineFirebaseSync {
           ...updates,
           timestamp: Date.now()
         };
-        localStorage.setItem(OFFLINE_DATA_KEY, JSON.stringify(offlineData));
+        localStorage.setItem(`${OFFLINE_DATA_KEY}:${getSessionUserId() || "anonymous"}`, JSON.stringify(offlineData));
       }
     } catch (error) {
       console.error('Failed to update local storage:', error);
@@ -267,7 +272,7 @@ export class OfflineFirebaseSync {
 
   private getOfflineData(): any {
     try {
-      const stored = localStorage.getItem(OFFLINE_DATA_KEY);
+      const stored = localStorage.getItem(`${OFFLINE_DATA_KEY}:${getSessionUserId() || "anonymous"}`);
       return stored ? JSON.parse(stored) : {};
     } catch (error) {
       console.error('Failed to get offline data:', error);
@@ -284,7 +289,7 @@ export class OfflineFirebaseSync {
   }
 
   async processSyncQueue(): Promise<void> {
-    if (this.syncInProgress || !this.isOnline || this.syncQueue.length === 0) {
+    if (this.syncInProgress || !this.isOnline || !getSessionUserId() || this.syncQueue.length === 0) {
       return;
     }
 
@@ -297,10 +302,11 @@ export class OfflineFirebaseSync {
     this.syncInProgress = true;
     console.log('🔄 Processing sync queue:', this.syncQueue.length, 'operations');
 
+    try { await ensureFirebaseReady(); } catch { this.syncInProgress = false; return; }
     const batch = writeBatch(db);
     const completedOperations: string[] = [];
 
-    for (const operation of this.syncQueue) {
+    for (const operation of this.syncQueue.filter(op => op.ownerId === getSessionUserId())) {
       try {
         const docRef = doc(db, operation.collection, operation.documentId);
 
@@ -329,10 +335,7 @@ export class OfflineFirebaseSync {
         console.error('Failed to process operation:', operation.id, error);
         operation.retryCount++;
         
-        // Remove operations that have failed too many times
-        if (operation.retryCount > 3) {
-          completedOperations.push(operation.id);
-        }
+        // Preserve failed writes for retry; never exhaust a data-loss budget.
       }
     }
 
@@ -391,7 +394,7 @@ export class OfflineFirebaseSync {
   } {
     return {
       isOnline: this.isOnline,
-      queueLength: this.syncQueue.length,
+      queueLength: this.syncQueue.filter(op => op.ownerId === getSessionUserId()).length,
       lastSync: localStorage.getItem(LAST_SYNC_KEY),
       syncInProgress: this.syncInProgress
     };

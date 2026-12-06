@@ -48,7 +48,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((names) =>
       Promise.all(
-        names.filter(n => n !== CACHE_NAME).map(n => caches.delete(n))
+        names.filter(n => n.startsWith('sowa-') && n !== CACHE_NAME && !n.startsWith(CACHE_NAME + '-private-')).map(n => caches.delete(n))
       )
     )
   );
@@ -62,122 +62,74 @@ self.addEventListener('message', (event) => {
   }
 });
 
-self.addEventListener('fetch', (event) => {
-  const { request } = event;
+async function readCached(name, request) {
+  if (!name) return null;
+  let timer;
+  try {
+    return await Promise.race([
+      caches.open(name).then(cache => cache.match(request)),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), self.navigator?.onLine === false ? 10000 : 1500); }),
+    ]);
+  } catch { return null; }
+  finally { clearTimeout(timer); }
+}
+async function remember(name, request, response) {
+  if (!name || !response.ok) return;
+  try { await (await caches.open(name)).put(request, response.clone()); } catch { /* quota/private mode must not block network */ }
+}
+function rememberInBackground(event, name, request, response) {
+  if (name && response.ok) event.waitUntil(remember(name,request,response.clone()));
+}
+function offlineResponse() {
+  return new Response(JSON.stringify({error:'offline',offline:true,cached:false}), {status:503,headers:{'Content-Type':'application/json'}});
+}
+
+self.addEventListener('fetch', event => {
+  const request = event.request;
   const url = new URL(request.url);
-
-  // Skip non-http(s) schemes (chrome-extension, etc.)
-  if (!url.protocol.startsWith('http')) return;
-
-  // Skip cross-origin requests
-  if (url.origin !== self.location.origin) return;
-
-  // Non-GET: try network, return offline stub if unavailable
+  if (!url.protocol.startsWith('http') || url.origin !== self.location.origin) return;
   if (request.method !== 'GET') {
-    event.respondWith(
-      fetch(request).catch(() =>
-        new Response(JSON.stringify({ queued: true, offline: true }), {
-          status: 503,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-    );
+    event.respondWith(fetch(request).catch(offlineResponse));
     return;
   }
-
-  const isStaticAsset =
-    url.pathname.startsWith('/assets/') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.css') ||
-    url.pathname.endsWith('.woff2') ||
-    url.pathname.endsWith('.png') ||
-    url.pathname.endsWith('.jpg') ||
-    url.pathname.endsWith('.svg') ||
-    url.pathname.endsWith('.ico');
-
-  // Static assets: cache-first, update in background
-  if (isStaticAsset) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then((cache) =>
-        cache.match(request).then((cached) => {
-          const networkFetch = fetch(request).then((response) => {
-            if (response && response.status === 200) {
-              cache.put(request, response.clone());
-            }
-            return response;
-          }).catch(() => cached);
-          return cached || networkFetch;
-        })
-      )
-    );
-    return;
-  }
-
-  // API calls: network-first, fall back to cached response.
-  // We construct a fresh Request with `cache: 'no-store'` so the SW fetch
-  // bypasses the browser's HTTP cache (which can heuristically cache API
-  // responses lacking Cache-Control and serve stale bodies — those would
-  // then get re-cached here as if fresh, leaving the UI permanently stale).
   if (url.pathname.startsWith('/api/')) {
-    const networkRequest = new Request(request, { cache: 'no-store' });
-    event.respondWith(
-      caches.open(CACHE_NAME).then((cache) =>
-        fetch(networkRequest)
-          .then((response) => {
-            if (response && response.status === 200) {
-              cache.put(request, response.clone());
-            }
-            return response;
-          })
-          .catch(() =>
-            cache.match(request).then((cached) =>
-              cached ||
-              new Response(JSON.stringify({ error: 'offline', cached: false }), {
-                status: 503,
-                headers: { 'Content-Type': 'application/json' },
-              })
-            )
-          )
-      )
-    );
+    let owner = null;
+    try {
+      const token = (request.headers.get('Authorization') || '').replace(/^Bearer /i,'');
+      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
+      if (typeof payload.userId === 'string') owner = payload.userId;
+    } catch { /* Public/cookie-only requests never use a private cached response. */ }
+    const name = url.pathname === '/api/firebase-config' ? CACHE_NAME : owner ? `${CACHE_NAME}-private-${encodeURIComponent(owner)}` : null;
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(new Request(request, {cache:'no-store'}));
+        rememberInBackground(event,name,request,response);
+        return response;
+      } catch { return await readCached(name,request) || offlineResponse(); }
+    })());
     return;
   }
-
-  // Navigation requests (HTML pages): network-first so users always get fresh HTML.
-  // Fall back to the cached app shell when offline.
-  const isNavigation = request.mode === 'navigate' ||
-    request.headers.get('accept')?.includes('text/html');
-
-  if (isNavigation) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then((cache) =>
-        fetch(request)
-          .then((response) => {
-            if (response && response.status === 200) {
-              cache.put(request, response.clone());
-            }
-            return response;
-          })
-          .catch(() =>
-            cache.match(request)
-              .then((cached) => cached || cache.match('/'))
-          )
-      )
-    );
+  const staticAsset = url.pathname.startsWith('/assets/') || /\.(js|css|woff2?|png|jpg|svg|ico)$/.test(url.pathname);
+  if (staticAsset) {
+    event.respondWith((async () => {
+      const cached = await readCached(CACHE_NAME,request);
+      if (cached) return cached;
+      try {
+        const response = await fetch(request);
+        if (!response.headers.get('content-type')?.includes('text/html')) rememberInBackground(event,CACHE_NAME,request,response);
+        return response;
+      } catch { return new Response('Asset unavailable offline',{status:503}); }
+    })());
     return;
   }
-
-  // Everything else: network-first with cache fallback
-  event.respondWith(
-    caches.open(CACHE_NAME).then((cache) =>
-      fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            cache.put(request, response.clone());
-          }
-          return response;
-        })
-        .catch(() => cache.match(request).then((cached) => cached || cache.match('/')))
-    )
-  );
+  const navigation = request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html');
+  event.respondWith((async () => {
+    try {
+      const response = await fetch(new Request(request,{cache:'no-store'}));
+      rememberInBackground(event,CACHE_NAME,request,response);
+      return response;
+    } catch {
+      return await readCached(CACHE_NAME,request) || (navigation ? await readCached(CACHE_NAME,'/') : null) || offlineResponse();
+    }
+  })());
 });
