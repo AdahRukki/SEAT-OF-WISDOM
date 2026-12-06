@@ -4295,14 +4295,46 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Class is outside your school" });
       }
       if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "This register is for SS2 and SS3 only" });
-      const [availableSubjects, registrations] = await Promise.all([
+      const [availableSubjects, registrations, classStudents] = await Promise.all([
         storage.getClassSubjects(classId),
         db.select().from(studentSubjectRegistrations).where(and(
           eq(studentSubjectRegistrations.classId, classId),
           eq(studentSubjectRegistrations.session, session),
         )),
+        storage.getStudentsByClass(classId),
       ]);
-      res.json({ availableSubjects, registrations });
+      // Read-only evidence: existing scores may imply an optional-subject choice.
+      // Do not auto-select: zero-only rows may be empty placeholders or true zero marks.
+      const studentIds = classStudents.map(st => st.id);
+      const scoreRows = studentIds.length ? await db.select({
+        studentId: assessments.studentId,
+        subjectId: assessments.subjectId,
+        term: assessments.term,
+        firstCA: assessments.firstCA,
+        secondCA: assessments.secondCA,
+        exam: assessments.exam,
+      }).from(assessments).where(and(
+        eq(assessments.classId, classId),
+        eq(assessments.session, session),
+        inArray(assessments.studentId, studentIds),
+      )) : [];
+      const availableIds = new Set(availableSubjects.filter(s => s.isOptional).map(s => s.id));
+      const evidence = new Map<string, {
+        studentId: string; subjectId: string; hasPositiveMark: boolean; terms: string[];
+      }>();
+      for (const row of scoreRows) {
+        if (!availableIds.has(row.subjectId)) continue;
+        const key = row.studentId + ":" + row.subjectId;
+        const old = evidence.get(key);
+        const hasPositive = [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0);
+        evidence.set(key, {
+          studentId: row.studentId,
+          subjectId: row.subjectId,
+          hasPositiveMark: !!old?.hasPositiveMark || hasPositive,
+          terms: [...new Set([...(old?.terms || []), row.term])],
+        });
+      }
+      res.json({ availableSubjects, registrations, existingScores: [...evidence.values()] });
     } catch (error) {
       console.error("Failed to fetch elective registrations:", error);
       res.status(500).json({ error: "Could not fetch elective registrations" });
@@ -4376,17 +4408,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
         eq(studentSubjectRegistrations.session, session),
       ));
       const byId = new Map(before.map(r => [r.studentId, r]));
-      const removedIds = classStudents.filter(st => !chosen.has(st.id) && byId.get(st.id)?.subjectIds.includes(subjectId)).map(st => st.id);
-      if (removedIds.length > 0) {
-        // Never silently hide scores already recorded for a dropped optional subject.
-        const scored = await db.select({ studentId: assessments.studentId }).from(assessments).where(and(
+      const uncheckedIds = classStudents.filter(st => !chosen.has(st.id)).map(st => st.id);
+      if (uncheckedIds.length > 0) {
+        // Do not silently exclude an optional subject that has earned marks
+        // even when no registration existed before. Zero-only legacy records
+        // require human review but do not prove the subject was taken.
+        const rows = await db.select({
+          studentId: assessments.studentId,
+          firstCA: assessments.firstCA,
+          secondCA: assessments.secondCA,
+          exam: assessments.exam,
+        }).from(assessments).where(and(
           eq(assessments.classId, classId),
           eq(assessments.session, session),
           eq(assessments.subjectId, subjectId),
-          inArray(assessments.studentId, removedIds),
-        )).limit(1);
-        if (scored.length) {
-          return res.status(409).json({ error: "One or more deselected students already have scores in this subject. Resolve their recorded results before removing the subject." });
+          inArray(assessments.studentId, uncheckedIds),
+        ));
+        const withMarks = [...new Set(rows.filter(row =>
+          [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0)
+        ).map(row => row.studentId))];
+        if (withMarks.length > 0) {
+          return res.status(409).json({
+            error: "Some unchecked students already have marks in this optional subject. Add them to the register or review/correct the existing scores first.",
+            studentIdsWithMarks: withMarks,
+          });
         }
       }
       await db.transaction(async tx => {
