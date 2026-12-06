@@ -4692,6 +4692,70 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Bulk PDF exports must read *only* the current immutable official versions.
+  // The browser downloads A4 PDF pages; this route returns at most 80 approved
+  // report snapshots per request, with branch-level authorization on each row.
+  // Never silently regenerate legacy reports using today's changed marks.
+  app.post("/api/admin/generated-reports/export-snapshots", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const parsed = z.object({
+        reportIds: z.array(z.string().uuid()).min(1).max(80),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({
+        error: "Select between 1 and 80 report IDs per export request",
+      });
+      const uniqueIds = Array.from(new Set(parsed.data.reportIds));
+      const rows = await db.select({
+        report: generatedReportCards,
+        version: reportCardVersions,
+        schoolId: classes.schoolId,
+      }).from(generatedReportCards)
+        .innerJoin(classes, eq(generatedReportCards.classId, classes.id))
+        .leftJoin(reportCardVersions, and(
+          eq(reportCardVersions.reportCardId, generatedReportCards.id),
+          eq(reportCardVersions.isCurrent, true),
+        ))
+        .where(inArray(generatedReportCards.id, uniqueIds));
+      if (rows.length !== uniqueIds.length) return res.status(404).json({
+        error: "One or more selected reports no longer exist. Refresh the list before downloading.",
+      });
+      if (rows.some(row => !row.report.isCurrent)) return res.status(409).json({
+        error: "One or more selected reports are no longer current. Refresh the list.",
+      });
+      if (rows.some(row => actor.role === "sub-admin" && (
+        !actor.schoolId || row.schoolId !== actor.schoolId
+      ))) return res.status(403).json({
+        error: "One or more selected reports belong to another school.",
+      });
+      const missingArchive = rows.filter(row => !row.version || !row.version.snapshot ||
+        typeof row.version.snapshot !== "object" ||
+        !("params" in row.version.snapshot));
+      if (missingArchive.length > 0) return res.status(409).json({
+        error: `${missingArchive.length} selected report(s) have no official snapshot. Review and archive these legacy reports before bulk downloading.`,
+        legacyCount: missingArchive.length,
+      });
+      const byId = new Map(rows.map(row => [row.report.id, row]));
+      const reports = uniqueIds.map(id => {
+        const row = byId.get(id)!;
+        return {
+          reportId: row.report.id,
+          studentName: row.report.studentName,
+          className: row.report.className,
+          term: row.report.term,
+          session: row.report.session,
+          version: row.version!.version,
+          params: (row.version!.snapshot as { params: unknown }).params,
+        };
+      });
+      res.setHeader("Cache-Control", "no-store, private");
+      res.json({ reports });
+    } catch (error) {
+      console.error("Bulk report snapshot export error:", error);
+      res.status(500).json({ error: "Unable to prepare official report cards for bulk download" });
+    }
+  });
+
   app.get("/api/admin/generated-reports/student/:studentId", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
     const { studentId } = req.params;
     const user = (req as any).user;
