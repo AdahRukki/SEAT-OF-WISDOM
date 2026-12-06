@@ -152,6 +152,29 @@ export default function StudentDashboard() {
     enabled: !!selectedClass && !!selectedTerm && !!selectedSession && scoresPublicationStatus?.published === true
   });
 
+  // Official reports use the immutable issued snapshot. Older reports without
+  // a snapshot remain in a clearly identified legacy mode.
+  type IssuedReport = {
+    current: {
+      version: number;
+      issuedAt: string;
+      snapshot: {
+        params: import("@/lib/report-card-template").ReportCardParams;
+        totalScore: number;
+        averageScore: number;
+      };
+    } | null;
+    legacy: boolean;
+  };
+  const { data: issuedReport, isLoading: isIssuedReportLoading, isError: issuedReportError } =
+    useQuery<IssuedReport>({
+      queryKey: ['/api/student/issued-report', selectedClass, selectedTerm, selectedSession],
+      queryFn: () => apiRequest(`/api/student/issued-report?classId=${encodeURIComponent(selectedClass)}&term=${encodeURIComponent(selectedTerm)}&session=${encodeURIComponent(selectedSession)}`),
+      enabled: !!selectedClass && !!selectedTerm && !!selectedSession &&
+        scoresPublicationStatus?.published === true && reportStatus?.generated === true,
+    });
+  const officialSnapshot = issuedReport?.current?.snapshot || null;
+
   // Student financial data — fetch ALL records (no term/session filter)
   // so the Fees tab can show data even when school-level current term/session
   // isn't set. Filtering by selected term/session happens client-side below.
@@ -485,8 +508,17 @@ export default function StudentDashboard() {
     return Math.round(total / assessments.length);
   };
 
-  const overallAverage = calculateOverallAverage();
+  const overallAverage = officialSnapshot
+    ? Math.round(officialSnapshot.averageScore) : calculateOverallAverage();
   const overallGrade = calculateGrade(overallAverage);
+  const shownSubjectRows = officialSnapshot?.params.subjects || assessments.map(assessment => {
+    const firstCA = Number(assessment.firstCA ?? 0);
+    const secondCA = Number(assessment.secondCA ?? 0);
+    const exam = Number(assessment.exam ?? 0);
+    const total = firstCA + secondCA + exam;
+    return { name: assessment.subject.name, firstCA, secondCA, exam, total,
+      grade: calculateGrade(total).grade, remark: calculateGrade(total).remark };
+  });
 
   // Helper function to calculate age from date of birth
   const calculateAge = (dateOfBirth: string | Date | null): number | string => {
@@ -733,7 +765,8 @@ export default function StudentDashboard() {
 
   // Generate report HTML - reusable for both view and download
   const generateReportHtml = (): string | null => {
-    if (!profile) return null;
+    if (!profile || (reportStatus?.generated && (isIssuedReportLoading || issuedReportError))) return null;
+    if (officialSnapshot) return generateReportCardHtml(officialSnapshot.params);
     
     const selectedClassObj = enrolledClasses.find(c => c.id === selectedClass);
 
@@ -1314,7 +1347,11 @@ export default function StudentDashboard() {
                       Please check back later or contact your school administrator.
                     </p>
                   </div>
-                ) : assessments.length === 0 ? (
+                ) : isIssuedReportLoading ? (
+                  <div className="text-center p-10 text-sm text-muted-foreground">Loading the official issued report…</div>
+                ) : issuedReportError ? (
+                  <div className="text-center p-10 text-sm text-red-600">Could not verify the official report. Please try again.</div>
+                ) : shownSubjectRows.length === 0 ? (
                   <div className="text-center py-12 px-4">
                     <div className="mb-4">
                       <svg
@@ -1341,15 +1378,27 @@ export default function StudentDashboard() {
                   </div>
                 ) : (
                   <>
+                    {issuedReport?.current && (
+                      <p className="text-xs text-muted-foreground mb-3">
+                        Official issued report · Version {issuedReport.current.version}.
+                        Results remain as approved until the school issues a revised version.
+                      </p>
+                    )}
+                    {issuedReport?.legacy && (
+                      <p className="text-xs text-amber-700 mb-3">
+                        Legacy report: this older result has no saved official snapshot.
+                        Ask the school if an archived copy is required.
+                      </p>
+                    )}
                     {/* Subject Scores List - Compact */}
                     <div className="space-y-2 mb-4">
-                      {assessments.map((assessment) => {
+                      {shownSubjectRows.map((assessment, idx) => {
                         const total = Number(assessment.total);
                         const { grade, color } = calculateGrade(total);
                         return (
-                          <div key={assessment.id} className="flex items-center justify-between p-2 sm:p-3 border rounded-lg">
+                          <div key={idx} className="flex items-center justify-between p-2 sm:p-3 border rounded-lg">
                             <div className="flex flex-col min-w-0 flex-1 mr-2">
-                              <span className="font-medium text-xs sm:text-sm truncate">{assessment.subject.name}</span>
+                              <span className="font-medium text-xs sm:text-sm truncate">{assessment.name}</span>
                               <span className="text-[10px] sm:text-xs text-gray-500">
                                 CA1:{assessment.firstCA} CA2:{assessment.secondCA} Ex:{assessment.exam}
                               </span>
