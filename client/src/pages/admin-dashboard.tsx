@@ -1495,6 +1495,28 @@ export default function AdminDashboard() {
     queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects?session=${encodeURIComponent(scoresSession)}`),
     enabled: !!scoresClassId && !!scoresSession
   });
+  // One class-wide percentage across ALL subjects, independent of the
+  // currently selected subject. The server counts saved student-subject records
+  // against the eligible student list for each mandatory/optional subject.
+  type ClassScoreProgress = {
+    classId: string;
+    term: string;
+    session: string;
+    historical: boolean;
+    studentCount: number;
+    subjectCount: number;
+    expectedRecords: number;
+    savedRecords: number;
+    percent: number;
+  };
+  const { data: classScoreProgress, isLoading: isClassScoreProgressLoading, isError: classScoreProgressError } =
+    useQuery<ClassScoreProgress>({
+      queryKey: ['/api/admin/score-entry/class-progress', scoresClassId, scoresTerm, scoresSession],
+      queryFn: () => apiRequest(`/api/admin/score-entry/class-progress?classId=${encodeURIComponent(scoresClassId)}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
+      enabled: !!scoresClassId && !!scoresTerm && !!scoresSession && activeTab === 'scores',
+      refetchInterval: 15000, // Include records saved by another teacher/admin.
+      refetchOnWindowFocus: true,
+    });
   type ScoreEntryRosterResponse = {
     isOptional: boolean;
     registeredStudentIds: string[];
@@ -2119,6 +2141,9 @@ export default function AdminDashboard() {
       }
       // Also invalidate broader assessment queries for good measure
       queryClient.invalidateQueries({ queryKey: ['/api/admin/assessments'] });
+      // Green class-wide progress bar only advances after the server confirms
+      // a successful save (offline-queued scores do not count yet).
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
       setScoreInputs({}); // Clear the input state after successful save
     },
     onError: (error) => {
@@ -3410,6 +3435,7 @@ export default function AdminDashboard() {
       queryClient.invalidateQueries({
         queryKey: ['/api/admin/assessments'],
       });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
     },
     onError: (error) => {
       toast({
@@ -3487,6 +3513,8 @@ export default function AdminDashboard() {
       queryClient.invalidateQueries({ 
         queryKey: ['/api/admin/assessments']
       });
+      // Include all subjects changed by a multi-subject Excel upload.
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
       
       // Also invalidate specific subject query if available
       if (scoresSubjectId) {
@@ -5293,6 +5321,50 @@ export default function AdminDashboard() {
                 </div>
               </CardHeader>
               <CardContent className="px-3 sm:px-6 pt-0 pb-4">
+                {/* One green completion bar for every subject in the class.
+                    It remains visible when switching the selected subject. */}
+                {scoresClassId && scoresTerm && scoresSession && (
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 p-3 sm:p-4 mb-4"
+                    data-testid="class-score-entry-progress">
+                    <div className="flex items-end justify-between gap-2 mb-2">
+                      <div>
+                        <p className="text-sm font-semibold">Overall Class Score Entry</p>
+                        <p className="text-xs text-muted-foreground">
+                          Across all subjects in {classes.find((c: any) => c.id === scoresClassId)?.name || "this class"}
+                        </p>
+                      </div>
+                      <span className="text-2xl sm:text-3xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums"
+                        data-testid="class-score-entry-percentage">
+                        {isClassScoreProgressLoading && !classScoreProgress ? "…" :
+                          classScoreProgressError ? "—" : `${classScoreProgress?.percent ?? 0}%`}
+                      </span>
+                    </div>
+                    <div role="progressbar" aria-label="Overall class score records saved"
+                      aria-valuemin={0} aria-valuemax={100}
+                      aria-valuenow={classScoreProgress?.percent ?? 0}
+                      className="h-3 sm:h-4 w-full rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                      <div className="h-full rounded-full bg-green-600 transition-[width] duration-700 ease-out"
+                        style={{ width: `${Math.max(0, Math.min(100, classScoreProgress?.percent ?? 0))}%` }} />
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-2">
+                      {classScoreProgressError
+                        ? "Unable to load class progress. Please refresh."
+                        : isClassScoreProgressLoading && !classScoreProgress
+                          ? "Checking saved records across every class subject…"
+                          : `${classScoreProgress?.savedRecords ?? 0} of ${classScoreProgress?.expectedRecords ?? 0} student–subject records saved · ${classScoreProgress?.subjectCount ?? 0} subjects`}
+                    </p>
+                    {classScoreProgress?.historical && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
+                        Historical progress uses the available past-session roster and may omit students with no surviving enrolment records.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      Only server-saved records count. For SS2/SS3 optional subjects,
+                      only registered students are included. This measures saved records, not completion of each CA field.
+                    </p>
+                  </div>
+                )}
+
                 {/* Filters */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mb-4">
                   <div className="space-y-1">
