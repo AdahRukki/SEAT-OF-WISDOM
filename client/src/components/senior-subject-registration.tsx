@@ -41,7 +41,7 @@ export function SeniorSubjectRegistration({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const queryKey = ["/api/admin/report-subjects", classId, session];
-  const { data, isLoading } = useQuery<RegistrationResponse>({
+  const { data, isLoading, isError, refetch } = useQuery<RegistrationResponse>({
     queryKey,
     queryFn: () => apiRequest(`/api/admin/report-subjects/${classId}/${encodeURIComponent(session)}`),
     enabled: !!classId && !!session,
@@ -114,6 +114,17 @@ export function SeniorSubjectRegistration({
   const toggleStudent = (id: string, checked: boolean) => {
     setSelectedStudents(current => checked ? [...new Set([...current, id])] : current.filter(s => s !== id));
   };
+  if (isLoading) return (
+    <div role="status" aria-label="Loading subject register" className="space-y-3 rounded-lg border p-4">
+      {[0, 1, 2].map(i => <div key={i} className="h-6 rounded bg-muted animate-pulse motion-reduce:animate-none" />)}
+    </div>
+  );
+  if (isError || !data) return (
+    <div role="alert" className="rounded-lg border p-4 text-sm">
+      Unable to load subject registration.
+      <Button variant="outline" size="sm" className="ml-2" onClick={() => void refetch()}>Retry</Button>
+    </div>
+  );
   return (
     <Card>
       <CardHeader>

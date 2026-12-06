@@ -152,6 +152,7 @@ import { BulkSubjectAssignments } from "@/components/bulk-subject-assignments";
 import { AttendanceManagement } from "@/components/attendance-management";
 import { InquiriesManagement } from "@/components/inquiries-management";
 import { ReportCardManagement } from "@/components/report-card-management";
+import { SeniorSubjectRegistration } from "@/components/senior-subject-registration";
 import { TeacherGradesInterface } from "@/components/teacher-grades-interface";
 import { ReportCommentSelector } from "@/components/report-comment-selector";
 import { ObjectUploader } from "@/components/ObjectUploader";
@@ -1470,6 +1471,23 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     queryKey: ['/api/admin/classes', selectedClassForDetails?.id, 'subjects'],
     queryFn: () => apiRequest(`/api/admin/classes/${selectedClassForDetails?.id}/subjects`),
     enabled: !!selectedClassForDetails?.id 
+  });
+
+  // Load the existing class-wide subject register only when requested in Scores.
+  // Keep its existing report-management authorization; teachers are not granted edits.
+  const [openSubjectRegisterKey, setOpenSubjectRegisterKey] = useState("");
+  const selectedScoreClass = classes.find(cls => cls.id === scoresClassId);
+  const seniorScoreClass = !!selectedScoreClass && (
+    /-SS[23]$/i.test(selectedScoreClass.id) ||
+    /S\.?S\.?S?\.?\s*[23]\b/i.test(selectedScoreClass.name)
+  );
+  const subjectRegisterKey = JSON.stringify([scoresClassId, scoresSession]);
+  const subjectRegisterAvailable = scoresPageActive && seniorScoreClass && !!scoresSession && perm('tab_reports');
+  const subjectRegisterOpen = subjectRegisterAvailable && openSubjectRegisterKey === subjectRegisterKey;
+  const subjectRegisterStudentsQuery = useQuery<StudentWithDetails[]>({
+    queryKey: [`/api/admin/students/class/${scoresClassId}`],
+    queryFn: () => apiRequest(`/api/admin/students/class/${scoresClassId}`),
+    enabled: subjectRegisterOpen,
   });
 
   // Class subjects query for scores
@@ -5367,6 +5385,45 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     </Select>
                   </div>
                 </div>
+
+                {subjectRegisterAvailable && (
+                  <div className="mb-4 space-y-3">
+                    <Button type="button" variant="outline" size="sm"
+                      data-testid="toggle-senior-subject-register"
+                      aria-expanded={subjectRegisterOpen}
+                      onClick={() => setOpenSubjectRegisterKey(subjectRegisterOpen ? "" : subjectRegisterKey)}>
+                      {subjectRegisterOpen ? "Close Subject Register" : "Manage Optional Subjects"}
+                    </Button>
+                    {subjectRegisterOpen && (
+                      subjectRegisterStudentsQuery.isError ? (
+                        <div role="alert" className="rounded-md border p-3 text-sm">
+                          Unable to load the class register.
+                          <Button variant="outline" size="sm" className="ml-2" onClick={() => void subjectRegisterStudentsQuery.refetch()}>Retry</Button>
+                        </div>
+                      ) : !subjectRegisterStudentsQuery.isSuccess ? (
+                        <div role="status" aria-label="Loading class register" className="space-y-2 rounded-md border p-3">
+                          {[0, 1, 2].map(i => <div key={i} className="h-5 w-full rounded bg-muted animate-pulse motion-reduce:animate-none" />)}
+                        </div>
+                      ) : (
+                        <SeniorSubjectRegistration
+                          key={subjectRegisterKey}
+                          classId={scoresClassId}
+                          session={scoresSession}
+                          students={subjectRegisterStudentsQuery.data}
+                          onSaved={() => {
+                            // Refresh the score sheet and both progress displays immediately.
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/classes', scoresClassId, scoresSession, 'score-subjects'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/roster', scoresClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress', scoresClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/subjects'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/score-entry'] });
+                          }}
+                        />
+                      )
+                    )}
+                  </div>
+                )}
 
                 {/* Class teacher remarks are selected once per student/term,
                     independent of the subject currently open in Score Entry. */}

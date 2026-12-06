@@ -75,7 +75,6 @@ import {
 } from "lucide-react";
 import { calculateGrade } from "@shared/schema";
 import { hasPermission } from "@shared/permissions";
-import { SeniorSubjectRegistration } from "./senior-subject-registration";
 import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
 import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
@@ -2026,27 +2025,6 @@ export function ReportCardManagement({
           </div>
             </CardContent>
           </Card>
-
-          {selectedClass && selectedSession && (
-            /-SS[23]$/i.test(selectedClass) ||
-            /S\.?S\.?S?\.?\s*[23]\b/i.test(classes.find((cls: any) => cls.id === selectedClass)?.name || "")
-          ) && (
-            <SeniorSubjectRegistration
-              classId={selectedClass}
-              session={selectedSession}
-              students={students}
-              onSaved={() => {
-                setValidationResults({});
-                setSchoolValidationResults({});
-                setIsAllStudentsValidated(false);
-                if (selectedClass && selectedTerm && selectedSession) {
-                  bulkValidateMutation.mutateAsync({
-                    classId: selectedClass, term: selectedTerm, session: selectedSession,
-                  }).catch(() => {});
-                }
-              }}
-            />
-          )}
 
           {/* School-wide Validation Results */}
           {Object.keys(schoolValidationResults).length > 0 && (
