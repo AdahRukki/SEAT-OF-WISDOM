@@ -77,6 +77,7 @@ import { hasPermission } from "@shared/permissions";
 import { SeniorSubjectRegistration } from "./senior-subject-registration";
 import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
+import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 
 interface ReportCardManagementProps {
   classes: any[];
@@ -419,6 +420,8 @@ export function ReportCardManagement({
   const [filterSearch, setFilterSearch] = useState("");
   const [filterClass, setFilterClass] = useState("");
   const [filterTermSession, setFilterTermSession] = useState("");
+  const [isDownloadingA4, setIsDownloadingA4] = useState(false);
+  const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
 
   // Clear reports dialog state
   const [isClearDialogOpen, setIsClearDialogOpen] = useState(false);
@@ -1552,6 +1555,68 @@ export function ReportCardManagement({
     return matchSearch && matchClass && matchTermSession;
   });
 
+  // Download the approved reports visible under the current school/class/term
+  // filters. No regeneration: only official archived versions are exported.
+  const handleDownloadAllA4Reports = async () => {
+    if (isDownloadingA4 || !filteredReports.length) return;
+    const legacy = filteredReports.filter(report => !report.issuedVersion);
+    if (legacy.length) {
+      toast({
+        title: "Review older reports first",
+        description: `${legacy.length} report(s) have no official saved version. Archive the legacy reports before downloading them together.`,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsDownloadingA4(true);
+    setA4DownloadPercent(0);
+    try {
+      const ordered = [...filteredReports].sort((a, b) =>
+        a.className.localeCompare(b.className, undefined, { numeric: true }) ||
+        a.studentName.localeCompare(b.studentName, undefined, { numeric: true }) ||
+        a.id.localeCompare(b.id),
+      );
+      const archived: OfficialReportExport[] = [];
+      // The API caps each request at 80 report IDs. Keep responses smaller to
+      // avoid mobile memory spikes, even for whole-school exports.
+      for (let offset = 0; offset < ordered.length; offset += 50) {
+        const batch = ordered.slice(offset, offset + 50);
+        const result: { reports: OfficialReportExport[] } = await apiRequest(
+          "/api/admin/generated-reports/export-snapshots",
+          { method: "POST", body: { reportIds: batch.map(report => report.id) } },
+        );
+        if (!result?.reports || result.reports.length !== batch.length) {
+          throw new Error("Some official reports were not returned. No incomplete PDF was downloaded.");
+        }
+        archived.push(...result.reports);
+      }
+      const classNames = new Set(ordered.map(report => report.className));
+      const periods = new Set(ordered.map(report => `${report.term}_${report.session}`));
+      const classLabel = classNames.size === 1 ? ordered[0].className : "All_Classes";
+      const periodLabel = periods.size === 1
+        ? `${ordered[0].term}_${ordered[0].session}` : "Selected_Terms";
+      const filename = `Seat_of_Wisdom_Reports_${classLabel}_${periodLabel}_A4`;
+      await saveOfficialReportsAsA4Pdf(
+        archived, filename,
+        (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
+      );
+      toast({
+        title: "A4 reports downloaded",
+        description: `${archived.length} official reports saved in one PDF, with a separate A4 page for each student.`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Could not download all reports",
+        description: error?.message || "Please try again or filter to one class.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsDownloadingA4(false);
+      setA4DownloadPercent(0);
+    }
+  };
+
   // Counts for headers
   const readyCount = students.filter((s: any) => {
     const v = validationResults[s.id];
@@ -2437,6 +2502,25 @@ export function ReportCardManagement({
               </DialogContent>
             </Dialog>
             <CardContent className="space-y-3">
+              {/* Bulk PDF uses the current school / class / term filters and
+                  requires an immutable issued snapshot for every selected report. */}
+              {generatedReports.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/50 dark:bg-green-950/10 px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold">Download generated reports</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      One combined PDF · A4 portrait · One student per page · Uses the current filters
+                    </p>
+                  </div>
+                  <Button type="button" size="sm" className="bg-green-700 hover:bg-green-800 text-white"
+                    onClick={handleDownloadAllA4Reports}
+                    disabled={isDownloadingA4 || isLoadingReports || !filteredReports.length}
+                    data-testid="button-download-all-reports-a4">
+                    <Download className="h-4 w-4 mr-2" />
+                    {isDownloadingA4 ? `Preparing A4 PDF · ${a4DownloadPercent}%` : "Download All A4 PDF"}
+                  </Button>
+                </div>
+              )}
               {/* Filter bar */}
               {generatedReports.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
