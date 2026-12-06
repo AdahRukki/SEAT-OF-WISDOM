@@ -10,6 +10,7 @@ import { GeneralSchoolAnalytics } from './general-school-analytics';
 import { registerAnalyticsRoutes } from './analytics-routes';
 import { studentStatusEvents, studentPopulationSnapshots } from '@shared/schema';
 import { formatStudentName } from "../shared/student-name";
+import { SCORE_FIELDS, isRecordedScore, completionPercent } from "../shared/score-completion";
 import { issueStudentReceipts, ReceiptError } from "./payment-receipts";
 import { recordPaymentBatch, PaymentBatchError } from "./payment-batch";
 import { getLedgerPayments } from "./ledger-payments";
@@ -2691,9 +2692,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Overall score-entry progress for ONE class and academic period.
-  // One unit = one saved student-subject assessment row (not each CA field).
-  // Existing zero-only assessment rows are counted as saved records; the
-  // interface explicitly labels this as record coverage, not CA completeness.
+  // One unit = one confirmed assessment component (CA1, CA2 or exam).
+  // Legacy zero placeholders require confirmation; genuine recorded zeros count.
   // Both the selected-class bar and the class picker call one calculation,
   // so their percentages cannot disagree.
   const calculateClassScoreEntryProgress = async (
@@ -2714,6 +2714,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         db.select({
           studentId: assessments.studentId,
           subjectId: assessments.subjectId,
+          firstCA: assessments.firstCA,
+          secondCA: assessments.secondCA,
+          exam: assessments.exam,
+          confirmedZeroMask: assessments.confirmedZeroMask,
         }).from(assessments).where(and(
           eq(assessments.classId, classId),
           eq(assessments.term, term),
@@ -2737,19 +2741,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
           optionalEnrolment.get(subjectId)!.add(registration.studentId);
         }
       }
-      const scoredPairs = new Set(storedScores
-        .filter(row => studentIds.has(row.studentId))
-        .map(row => row.studentId + ':' + row.subjectId));
+      const scoredComponents = new Map<string, Set<string>>();
+      for (const row of storedScores) {
+        if (!studentIds.has(row.studentId)) continue;
+        const key = row.studentId + ':' + row.subjectId;
+        const fields = scoredComponents.get(key) || new Set<string>();
+        for (const field of SCORE_FIELDS) if (isRecordedScore(row, field)) fields.add(field);
+        scoredComponents.set(key, fields);
+      }
       let expectedRecords = 0;
       let savedRecords = 0;
       const subjectsProgress = assignedSubjects.map(subject => {
         const eligibleIds = subject.isOptional
           ? optionalEnrolment.get(subject.id) || new Set<string>()
           : studentIds;
-        const expected = eligibleIds.size;
+        const expected = eligibleIds.size * SCORE_FIELDS.length;
         let saved = 0;
         for (const id of eligibleIds) {
-          if (scoredPairs.has(id + ':' + subject.id)) saved++;
+          saved += scoredComponents.get(id + ':' + subject.id)?.size ?? 0;
         }
         expectedRecords += expected;
         savedRecords += saved;
@@ -2759,7 +2768,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           isOptional: subject.isOptional,
           expectedRecords: expected,
           savedRecords: saved,
-          percent: expected ? Math.round(saved / expected * 100) : 0,
+          percent: completionPercent(saved, expected),
         };
       });
       return {
@@ -2767,7 +2776,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         studentCount: studentIds.size,
         subjectCount: assignedSubjects.length,
         expectedRecords, savedRecords,
-        percent: expectedRecords ? Math.round(savedRecords / expectedRecords * 100) : 0,
+        percent: completionPercent(savedRecords, expectedRecords),
         subjects: subjectsProgress,
       };
   };
@@ -3000,10 +3009,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           const grade = calculateGrade(total).grade;
           
           const assessment = await storage.createOrUpdateAssessment({
-            ...scoreData,
+            studentId: scoreData.studentId,
+            subjectId: scoreData.subjectId,
+            classId: scoreData.classId,
+            term: scoreData.term,
+            session: scoreData.session,
+            firstCA: scoreData.firstCA == null ? undefined : ca1,
+            secondCA: scoreData.secondCA == null ? undefined : ca2,
+            exam: scoreData.exam == null ? undefined : exam,
             total,
             grade
-          });
+          }, scoreData.scoreEntryVersion === 2);
           results.push(assessment);
           console.log(`Successfully updated score for student ${scoreData.studentId}`);
         } catch (scoreError) {
@@ -3537,7 +3553,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         firstCA: score.firstCA,
         secondCA: score.secondCA,
         exam: score.exam,
-      });
+      }, score.scoreEntryVersion === 2);
       await logActivity(req, {
         action: 'teacher_save_score',
         entityType: 'assessment',
@@ -3705,7 +3721,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         firstCA: assessmentData.firstCA,
         secondCA: assessmentData.secondCA,
         exam: assessmentData.exam
-      });
+      }, assessmentData.scoreEntryVersion === 2);
 
       const scoreClass = await storage.getClassById(assessmentData.classId);
       await logActivity(req, {
@@ -3810,9 +3826,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
           try {
             // Map Excel columns to our data structure
             const studentId = row['Student ID'] || row['student_id'] || row['studentId'];
-            const firstCA = parseFloat(row['First CA'] || row['first_ca'] || row['firstCA'] || '0');
-            const secondCA = parseFloat(row['Second CA'] || row['second_ca'] || row['secondCA'] || '0');
-            const exam = parseFloat(row['Exam'] || row['exam'] || '0');
+            const readMark = (value: unknown): number | undefined =>
+              value == null || (typeof value === 'string' && value.trim() === '') ? undefined :
+              typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+            const firstCA = readMark(row['First CA'] ?? row['first_ca'] ?? row['firstCA']);
+            const secondCA = readMark(row['Second CA'] ?? row['second_ca'] ?? row['secondCA']);
+            const exam = readMark(row['Exam'] ?? row['exam']);
+            if ([firstCA, secondCA, exam].every(value => value === undefined)) continue;
 
             if (!studentId) {
               sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: Missing student ID`);
@@ -3827,15 +3847,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }
 
             // Validate scores
-            if (firstCA < 0 || firstCA > 20) {
+            if (firstCA !== undefined && (!Number.isInteger(firstCA) || firstCA < 0 || firstCA > 20)) {
               sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: First CA must be between 0-20`);
               continue;
             }
-            if (secondCA < 0 || secondCA > 20) {
+            if (secondCA !== undefined && (!Number.isInteger(secondCA) || secondCA < 0 || secondCA > 20)) {
               sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: Second CA must be between 0-20`);
               continue;
             }
-            if (exam < 0 || exam > 60) {
+            if (exam !== undefined && (!Number.isInteger(exam) || exam < 0 || exam > 60)) {
               sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: Exam must be between 0-60`);
               continue;
             }
@@ -3850,7 +3870,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               firstCA,
               secondCA,
               exam
-            });
+            }, true);
 
             sheetResults.push({
               sheet: sheetName,
@@ -3859,7 +3879,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               firstCA,
               secondCA,
               exam,
-              total: firstCA + secondCA + exam,
+              total: (firstCA ?? 0) + (secondCA ?? 0) + (exam ?? 0),
               status: 'success'
             });
 
