@@ -34,6 +34,7 @@ export interface ReportCardParams {
     responsibility?: number | null;
   } | null;
   principalComment: string;
+  teacherComment?: string | null;
   behavioralInterpretation?: string | null;
   promotionText?: string | null;
   principalSignatureUrl?: string | null;
@@ -57,7 +58,7 @@ export function generateReportCardHtml(params: ReportCardParams): string {
     studentName, studentId, className, gender, ageDisplay,
     term, session, nextTermDate, logoUrl,
     subjects, attendanceDays, behavioralRating,
-    principalComment, behavioralInterpretation, promotionText,
+    principalComment, teacherComment, behavioralInterpretation, promotionText,
     principalSignatureUrl,
   } = params;
 
@@ -209,6 +210,11 @@ export function generateReportCardHtml(params: ReportCardParams): string {
             </div>
           </div>
         </div>
+
+        ${teacherComment ? `<div style="border-left:4px solid #64748b;padding:10px 14px;margin-bottom:12px;background:#f8faff;">
+          <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:11px;color:#1e3a8a;margin-bottom:5px;">Class Teacher's Comment</div>
+          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${teacherComment}</p>
+        </div>` : ""}
 
         <div style="border-left:4px solid #1e3a8a;padding:10px 14px;margin-bottom:16px;background:#f8faff;">
           <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:11px;color:#1e3a8a;margin-bottom:5px;">Principal's Comment</div>
