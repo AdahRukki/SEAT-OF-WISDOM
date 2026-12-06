@@ -1,6 +1,5 @@
 import { createContext, useContext, useState, useEffect, ReactNode, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { prefetchAllData } from "@/lib/prefetch-data";
 import { setQueryCacheUser } from '@/lib/queryClient';
 import { clearSessionCredentials, getSessionUserId } from '@/lib/offline-session';
 import { startBackgroundSync } from '@/lib/background-sync';
@@ -256,9 +255,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Authentication is the authority for the new namespace. Retain this
     // freshly verified identity when switching away from a prior read cache.
     if (!isOfflineMode) queryClient.setQueryData(['/api/auth/me'], effectiveUser);
-    return startBackgroundSync(queryClient, () => prefetchAllData(queryClient, {
-      role: effectiveUser.role, schoolId: effectiveUser.schoolId,
-    }));
+    // Reconcile pending writes and active reads only; no warming unopened pages.
+    return startBackgroundSync(queryClient);
   }, [effectiveUser?.id, token, queryClient]);
 
   useEffect(() => {

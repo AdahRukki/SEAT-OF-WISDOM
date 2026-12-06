@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { processOfflineQueue, getPendingCount } from './offline-queue';
 
-export function startBackgroundSync(client: QueryClient, prefetch: () => Promise<void>) {
+export function startBackgroundSync(client: QueryClient, prefetch?: () => Promise<void>) {
   let running = false, stopped = false, lastRun = 0;
   let apiWasOffline = !navigator.onLine;
   const run = async () => {
@@ -12,17 +12,18 @@ export function startBackgroundSync(client: QueryClient, prefetch: () => Promise
       await processOfflineQueue();
       if (stopped) return;
       await client.invalidateQueries({ refetchType: 'active' });
-      if (!stopped) await prefetch();
+      if (!stopped && prefetch) await prefetch();
     } finally { running = false; }
   };
   const trigger = () => { void run().catch(error => console.warn('Background sync will retry', error)); };
-  const onVisibility = () => { if (document.visibilityState === 'visible') trigger(); };
+  const onFocus = () => { if (getPendingCount()) trigger(); };
+  const onVisibility = () => { if (document.visibilityState === 'visible') onFocus(); };
   const onApiOffline = () => { apiWasOffline = true; };
   const onApiOnline = () => {
     if (apiWasOffline) { apiWasOffline = false; trigger(); }
   };
   window.addEventListener('online', trigger);
-  window.addEventListener('focus', trigger);
+  window.addEventListener('focus', onFocus);
   window.addEventListener('app:api-online', onApiOnline);
   window.addEventListener('app:api-offline', onApiOffline);
   document.addEventListener('visibilitychange', onVisibility);
@@ -32,7 +33,7 @@ export function startBackgroundSync(client: QueryClient, prefetch: () => Promise
     stopped = true;
     clearInterval(timer);
     window.removeEventListener('online', trigger);
-    window.removeEventListener('focus', trigger);
+    window.removeEventListener('focus', onFocus);
     window.removeEventListener('app:api-online', onApiOnline);
     window.removeEventListener('app:api-offline', onApiOffline);
     document.removeEventListener('visibilitychange', onVisibility);

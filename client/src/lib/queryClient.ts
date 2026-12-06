@@ -175,19 +175,32 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       queryFn: getQueryFn({ on401: "throw" }),
-      refetchInterval: DATA_FRESHNESS_MS,
+      // Poll only features that explicitly need live progress.
+      refetchInterval: false,
       refetchIntervalInBackground: false,
       refetchOnReconnect: true,
       refetchOnWindowFocus: true,
       staleTime: DATA_FRESHNESS_MS,
       retry: false,
-      gcTime: 1000 * 60 * 60 * 24,
+      gcTime: 10 * 60_000,
     },
     mutations: {
       retry: false,
     },
   },
 });
+
+// Stable metadata need not compete with live operational records.
+for (const key of [
+  '/api/admin/schools', '/api/admin/subjects', '/api/admin/academic-sessions',
+  '/api/admin/academic-terms', '/api/admin/fee-types',
+]) {
+  queryClient.setQueryDefaults([key], {
+    staleTime: 30 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+}
 
 export const setQueryCacheUser = bindUserQueryCache(queryClient, getSessionUserId());
 

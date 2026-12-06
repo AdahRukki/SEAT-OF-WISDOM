@@ -20,7 +20,6 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { apiRequest } from "@/lib/queryClient";
 import { queuedApiRequest, addSyncListener, getPendingCount, processOfflineQueue, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
 import type { OfflineStudent } from "@/lib/offline-queue";
-import { onPrefetchStart, onPrefetchDone, isPrefetchRunning } from "@/lib/prefetch-data";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
@@ -752,12 +751,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     justSynced: boolean;
   }>({ syncing: false, pendingCount: getPendingCount(), justSynced: false });
 
-  // Prefetch sync status — initialised from module flag to avoid mount-order race
-  const [prefetchStatus, setPrefetchStatus] = useState<'idle' | 'syncing' | 'done'>(
-    () => isPrefetchRunning() ? 'syncing' : 'idle'
-  );
-  const prefetchDoneTimerRef = useRef<number | null>(null);
-  
   // Password visibility
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -800,6 +793,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const pageSearch = useSearch();
   const { activePage: activeTab, selectPage: setActiveTab } = useAdminPage();
   const activePageLabel = ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
+  const financePageActive = activeTab === 'finance' && perm('tab_finance');
+  const scoresPageActive = activeTab === 'scores' && perm('tab_scores');
+  const needsSchoolStudents = activeTab === 'overview' || activeTab === 'students'
+    || activeTab === 'scores' || activeTab === 'users' || activeTab === 'reports';
 
   // Student editing states
   const [isEditStudentDialogOpen, setIsEditStudentDialogOpen] = useState(false);
@@ -1043,7 +1040,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: financePeriods = [] } = useQuery<{term:string;session:string}[]>({
     queryKey:['/api/payments/finance-periods',selectedSchoolId],
     queryFn:() => apiRequest(`/api/payments/finance-periods?schoolId=${selectedSchoolId}`),
-    enabled:!!selectedSchoolId && perm('tab_finance'),
+    enabled:!!selectedSchoolId && financePageActive,
   });
   const financeSessions = Array.from(new Set([...academicSessions.map(row => row.sessionYear),...financePeriods.map(row => row.session),...(academicInfo?.currentSession ? [academicInfo.currentSession] : [])])).sort().reverse();
 
@@ -1337,31 +1334,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       }
     });
 
-    // Prefetch status listeners
-    const removePrefetchStart = onPrefetchStart(() => {
-      setPrefetchStatus('syncing');
-      if (prefetchDoneTimerRef.current) {
-        window.clearTimeout(prefetchDoneTimerRef.current);
-        prefetchDoneTimerRef.current = null;
-      }
-    });
-
-    const removePrefetchDone = onPrefetchDone(() => {
-      setPrefetchStatus('done');
-      prefetchDoneTimerRef.current = window.setTimeout(() => {
-        setPrefetchStatus('idle');
-      }, 4000);
-    });
-
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       removeSyncListener();
-      removePrefetchStart();
-      removePrefetchDone();
-      if (prefetchDoneTimerRef.current) {
-        window.clearTimeout(prefetchDoneTimerRef.current);
-      }
     };
   }, []);
 
@@ -1377,7 +1353,11 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     enabled: !!selectedSchoolId || user?.role === 'sub-admin'
   });
 
-  const { data: subjects = [] } = useQuery<Subject[]>({ queryKey: ['/api/admin/subjects'] });
+  const { data: subjects = [] } = useQuery<Subject[]>({
+    queryKey: ['/api/admin/subjects'],
+    enabled: activeTab === 'overview' || activeTab === 'subjects' || activeTab === 'scores'
+      || activeTab === 'reports' || isSubjectManagementDialogOpen || isClassDetailsDialogOpen || isNewSubjectDialogOpen,
+  });
   const { data: allStudents = [] } = useQuery<StudentWithDetails[]>({ 
     queryKey: ['/api/admin/students', selectedSchoolId],
     queryFn: () => {
@@ -1386,7 +1366,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         : '/api/admin/students';
       return apiRequest(url);
     },
-    enabled: !!selectedSchoolId || user?.role === 'sub-admin'
+    enabled: needsSchoolStudents && (!!selectedSchoolId || user?.role === 'sub-admin')
   });
 
   // Name-change approval queue (Task #234) — Main Admin only; drives the badge + review panel
@@ -1397,7 +1377,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       if (user?.role === 'admin' && selectedSchoolId) params.set('schoolId', selectedSchoolId);
       return apiRequest(`/api/admin/name-change-requests?${params}`);
     },
-    enabled: user?.role === 'admin' && perm('tab_students'),
+    enabled: activeTab === 'students' && user?.role === 'admin' && perm('tab_students'),
     refetchInterval: 30000, // poll every 30 s for new requests
   });
   const pendingNameChangeCount = nameChangeRequests.length;
@@ -1405,26 +1385,26 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // User Management queries
   const { data: adminUsers = [] } = useQuery<User[]>({
     queryKey: ['/api/admin/users?adminOnly=true'],
-    enabled: perm('tab_users')
+    enabled: activeTab === 'users' && perm('tab_users')
   });
 
   const { data: inactiveStudents = [], isLoading: inactiveStudentsLoading } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/inactive', selectedSchoolId],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/admin/students/inactive?schoolId=${selectedSchoolId}` : '/api/admin/students/inactive'),
-    enabled: perm('students_view_withdrawn')
+    enabled: perm('students_view_withdrawn') && (activeTab === 'users' || (activeTab === 'students' && showInactiveStudents))
   });
 
   // Graduated & withdrawn students — gated by their own granular permissions
   const { data: graduatedStudents = [], isLoading: graduatedStudentsLoading } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/graduated', selectedSchoolId],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/admin/students/graduated?schoolId=${selectedSchoolId}` : '/api/admin/students/graduated'),
-    enabled: perm('students_view_graduated')
+    enabled: activeTab === 'students' && perm('students_view_graduated')
   });
 
   const { data: withdrawnStudents = [], isLoading: withdrawnStudentsLoading } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/withdrawn', selectedSchoolId],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/admin/students/withdrawn?schoolId=${selectedSchoolId}` : '/api/admin/students/withdrawn'),
-    enabled: perm('students_view_withdrawn')
+    enabled: activeTab === 'students' && perm('students_view_withdrawn')
   });
 
   const groupStudentsBySessionTerm = (list: StudentWithDetails[]) => {
@@ -1496,7 +1476,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: classSubjects = [] } = useQuery<(Subject & { isOptional?: boolean })[]>({
     queryKey: ['/api/admin/classes', scoresClassId, scoresSession, 'score-subjects'],
     queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects?session=${encodeURIComponent(scoresSession)}`),
-    enabled: !!scoresClassId && !!scoresSession
+    enabled: scoresPageActive && !!scoresClassId && !!scoresSession
   });
   // One class-wide percentage across ALL subjects, independent of the
   // currently selected subject. The server counts saved student-subject records
@@ -1553,7 +1533,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     useQuery<ScoreEntryRosterResponse>({
       queryKey: ['/api/admin/score-entry/roster', scoresClassId, scoresSubjectId, scoresSession],
       queryFn: () => apiRequest(`/api/admin/score-entry/roster?classId=${encodeURIComponent(scoresClassId)}&subjectId=${encodeURIComponent(scoresSubjectId)}&session=${encodeURIComponent(scoresSession)}`),
-      enabled: !!scoresClassId && !!scoresSubjectId && !!scoresSession,
+      enabled: scoresPageActive && !!scoresClassId && !!scoresSubjectId && !!scoresSession,
     });
 
   // Per-school academic info for the advance-term confirmation dialog
@@ -1567,7 +1547,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: classAssessments = [], isLoading: isLoadingAssessments } = useQuery<any[]>({ 
     queryKey: ['/api/admin/assessments', scoresClassId, scoresSubjectId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/assessments?classId=${scoresClassId}&subjectId=${scoresSubjectId}&term=${scoresTerm}&session=${scoresSession}`),
-    enabled: !!scoresClassId && !!scoresSubjectId && !!scoresTerm && !!scoresSession
+    enabled: scoresPageActive && !!scoresClassId && !!scoresSubjectId && !!scoresTerm && !!scoresSession
   });
 
   // FIX (Bug B): Derive the school from the selected scores class — NOT from the
@@ -1579,7 +1559,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: scoresAcademicInfo } = useQuery<{ currentSession: string | null; currentTerm: string | null }>({
     queryKey: ['/api/current-academic-info', scoresClassSchoolId],
     queryFn: () => apiRequest(`/api/current-academic-info?schoolId=${scoresClassSchoolId}`),
-    enabled: !!scoresClassSchoolId
+    enabled: scoresPageActive && !!scoresClassSchoolId
   });
 
   // Prefer scoresAcademicInfo (class-school-specific) over the top-level academicInfo
@@ -1592,7 +1572,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: historicalScoresStudents = [] } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/historical-by-class', scoresClassId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/students/historical-by-class?classId=${scoresClassId}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
-    enabled: isHistoricalScores && !!scoresClassId && !!scoresTerm && !!scoresSession
+    enabled: scoresPageActive && isHistoricalScores && !!scoresClassId && !!scoresTerm && !!scoresSession
   });
 
   // Fetch the next class from the server for the report card being generated.
@@ -1692,7 +1672,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         : '/api/admin/fee-types';
       return apiRequest(url);
     },
-    enabled: !!selectedSchoolId || user?.role === 'sub-admin'
+    enabled: financePageActive && (!!selectedSchoolId || user?.role === 'sub-admin')
   });
 
   const { data: studentFees = [] } = useQuery<any[]>({ 
@@ -1703,12 +1683,14 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       url += `term=${selectedFinanceTerm}&session=${selectedFinanceSession}`;
       return apiRequest(url);
     },
-    enabled: !!selectedSchoolId || user?.role === 'sub-admin'
+    enabled: financePageActive && financeSection === 'fees' && !!selectedFinanceTerm && !!selectedFinanceSession
+      && (!!selectedSchoolId || user?.role === 'sub-admin')
   });
 
   const { data: financeLedger, isError: financeLedgerError } = useQuery(ledgerQueryOptions(
     user?.role === 'admin' ? selectedSchoolId : user?.schoolId,
-    selectedFinanceTerm, selectedFinanceSession
+    selectedFinanceTerm, selectedFinanceSession, "", "", false,
+    financePageActive && financeSection === 'overview'
   ));
   const financialSummary = financeLedger?.summary;
 
@@ -4153,28 +4135,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
               )}
             </>
           )}
-        </div>
-      )}
-
-      {/* Prefetch / Offline Sync Status Banner */}
-      {prefetchStatus !== 'idle' && (
-        <div className={`w-full px-4 py-2 text-sm font-medium flex items-center justify-between gap-2 transition-all ${
-          prefetchStatus === 'done' ? 'bg-green-600 text-white' : 'bg-blue-600 text-white'
-        }`}>
-          <div className="flex items-center gap-2 flex-1 justify-center">
-            {prefetchStatus === 'syncing' ? (
-              <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Syncing offline data...</>
-            ) : (
-              <><CheckCircle className="h-3.5 w-3.5" /> Ready for offline use</>
-            )}
-          </div>
-          <button
-            onClick={() => setPrefetchStatus('idle')}
-            className="shrink-0 opacity-75 hover:opacity-100 transition-opacity"
-            aria-label="Dismiss"
-          >
-            <X className="h-4 w-4" />
-          </button>
         </div>
       )}
 
