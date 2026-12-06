@@ -218,6 +218,20 @@ async function runMigrations() {
       -- can apply the 'new' rate for that term even after the flip has occurred.
       ALTER TABLE students ADD COLUMN IF NOT EXISTS student_type_flipped_term VARCHAR(50);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS student_type_flipped_session VARCHAR(20);
+      -- Mark one active report per student/class/term/session; do NOT delete older records.
+      ALTER TABLE generated_report_cards ADD COLUMN IF NOT EXISTS is_current BOOLEAN NOT NULL DEFAULT FALSE;
+      WITH ordered AS (
+        SELECT id, ROW_NUMBER() OVER (
+          PARTITION BY student_id, class_id, term, session
+          ORDER BY generated_at DESC NULLS LAST, id DESC
+        ) AS rn FROM generated_report_cards
+      )
+      UPDATE generated_report_cards AS report
+        SET is_current = (ordered.rn = 1)
+        FROM ordered WHERE report.id = ordered.id AND report.is_current IS DISTINCT FROM (ordered.rn = 1);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_generated_report
+        ON generated_report_cards (student_id, class_id, term, session) WHERE is_current = TRUE;
+
       -- Report integrity: explicit per-student subject registration for SS2/SS3.
       -- Idempotent and non-destructive; existing assessments/reports remain untouched.
       CREATE TABLE IF NOT EXISTS student_subject_registrations (
