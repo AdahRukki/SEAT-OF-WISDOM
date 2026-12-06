@@ -967,27 +967,21 @@ export function ReportCardManagement({
         (a: any) => a.studentId === report.studentId,
       );
 
-      // Filter subjects to only show those with scores (total > 0)
+      // Only use the subjects for which this student has a recorded assessment.
+      // A genuine total of zero is a valid F9 and MUST be displayed, not omitted.
       const subjectsWithScores = subjects.filter((subject: any) => {
         const assessment = assessments.find(
           (a: any) => a.studentId === student.id && a.subjectId === subject.id,
         );
-        const total = (assessment?.firstCA || 0) + (assessment?.secondCA || 0) + (assessment?.exam || 0);
-        return total > 0;
+        return !!assessment && assessment.firstCA != null &&
+          assessment.secondCA != null && assessment.exam != null;
       });
 
-      // Get class name to check if it's SSS class
-      const className = classes.find((c) => c.id === report.classId)?.name || "";
-      // Match SSS classes: "S.S.S 1", "S.S.S 2", "S.S.S 3" or "SSS1", "SSS2", "SSS3"
-      const isSSSClass = /S\.?S\.?S\.?\s*[123]/i.test(className);
-      
-      // Validate minimum 8 subjects for SSS classes
-      if (isSSSClass && subjectsWithScores.length < 8) {
-        toast({
-          title: "Insufficient Subjects",
-          description: `${className} requires at least 8 subjects with scores. Currently has ${subjectsWithScores.length} subjects.`,
-          variant: "destructive",
-        });
+      // The registered subject list is individual for senior students.
+      // SS2/SS3 requirements are checked against the student's registered
+      // subjects during validation, not against an arbitrary minimum of 8.
+      if (subjectsWithScores.length === 0) {
+        toast({ title: "No recorded subjects", description: "Enter valid scores before viewing this report.", variant: "destructive" });
         return;
       }
 
@@ -1013,18 +1007,10 @@ export function ReportCardManagement({
         ? `${studentAttendance.presentDays} / ${studentAttendance.totalDays} days`
         : null;
 
-      // Get behavioral rating for this student, or use default rating of 3 (Good)
-      const existingRating = behavioralRatings.find(
+      // Do not invent a "Good" rating where a teacher has not rated a student.
+      const studentBehavioralRating = behavioralRatings.find(
         (rating: any) => rating.studentId === student.id
-      );
-      
-      const studentBehavioralRating = existingRating || {
-        attendancePunctuality: 3,
-        neatnessOrganization: 3,
-        respectPoliteness: 3,
-        participationTeamwork: 3,
-        responsibility: 3
-      };
+      ) || null;
 
       // Helper function to convert numeric rating to text
       const getRatingText = (rating: number | null | undefined): string => {
@@ -1091,7 +1077,7 @@ export function ReportCardManagement({
       };
 
       // Calculate average percentage
-      const averagePercentage = subjects.length ? ((totalMarks / (subjects.length * 100)) * 100) : 0;
+      const averagePercentage = subjectsWithScores.length ? ((totalMarks / (subjectsWithScores.length * 100)) * 100) : 0;
 
       // Get behavioral interpretation (only if behavioral data exists)
       const behavioralInterpretation = studentBehavioralRating ? getBehavioralInterpretation(studentBehavioralRating) : null;
