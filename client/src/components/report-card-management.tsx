@@ -932,7 +932,7 @@ export function ReportCardManagement({
 
       // Fetch subjects first
       const subjects = await apiRequest(
-        `/api/admin/classes/${report.classId}/subjects`,
+        `/api/admin/classes/${report.classId}/subjects?session=${encodeURIComponent(report.session)}`,
       );
 
       // Fetch assessments for each subject for this student
