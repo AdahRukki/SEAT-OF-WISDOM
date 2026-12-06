@@ -1827,6 +1827,13 @@ export function ReportCardManagement({
               session={selectedSession}
               mode="both"
               canEditPrincipal={user?.role === "admin"}
+              onSaved={() => {
+                // A changed remark may change report readiness. Discard prior
+                // validation results and require a fresh Validate action.
+                setValidationResults({});
+                setSchoolValidationResults({});
+                setIsAllStudentsValidated(false);
+              }}
             />
           )}
 
