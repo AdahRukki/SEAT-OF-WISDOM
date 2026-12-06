@@ -18,7 +18,7 @@ function setUnavailable(next: boolean) {
   if (unavailable === next) return;
   unavailable = next;
   emit('app:server-status');
-  emit(next ? 'app:api-offline' : 'app:api-online');
+  if (next) emit('app:api-offline');
 }
 
 function browserOnline() {
@@ -74,4 +74,9 @@ export function reportApiResponse(response: Response, offlineStub = false) {
     // Even a validation/auth error confirms the server is reachable.
     serverReached();
   }
+}
+
+// An aborted caller is cancelling obsolete work, not reporting a network fault.
+export function shouldCheckConnectivity(error: unknown, signal?: AbortSignal): boolean {
+  return !signal?.aborted && (error instanceof TypeError || (error as Error | undefined)?.name === 'AbortError');
 }

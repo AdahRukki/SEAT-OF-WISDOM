@@ -49,7 +49,9 @@ function worker(storageUnavailable = false) {
 test('service worker never serves another authenticated user cached private responses',async()=>{
   const w=worker();const a=await(await w.request('a')).json();w.setOnline(false);
   assert.equal((await w.request('b')).status,503);
-  assert.deepEqual(await(await w.request('a')).json(),a);
+  const cached = await w.request('a');
+  assert.equal(cached.headers.get('X-SOWA-Cached'), '1');
+  assert.deepEqual(await cached.json(),a);
   assert.equal(w.cachesByName.has('sowa-test-private-a'),true);
 });
 

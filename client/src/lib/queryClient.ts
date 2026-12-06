@@ -2,7 +2,7 @@ import { QueryClient, QueryFunction, onlineManager } from "@tanstack/react-query
 import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
 import { getSessionUserId, clearSessionCredentials } from './offline-session';
 import { fetchWithTimeout } from './request';
-import { reportApiFailure, reportApiResponse } from './connectivity';
+import { reportApiFailure, reportApiResponse, shouldCheckConnectivity } from './connectivity';
 import { enqueueOperation, generateClientRequestId, processOfflineQueue } from "./offline-queue";
 
 export class OfflineQueuedError extends Error {
@@ -76,7 +76,7 @@ export async function apiRequest(
       credentials: "include",
     });
   } catch (err) {
-    if (err instanceof TypeError || (err as Error)?.name === "AbortError") {
+    if (shouldCheckConnectivity(err)) {
       reportApiFailure();
       if (isWriteMethod(method) && !isFormData) {
         enqueueOperation(url, method, requestBody, 'generic');
@@ -128,13 +128,13 @@ export const getQueryFn: <T>(options: {
     } catch (err) {
       // React Query cancels obsolete requests on navigation. That is not a
       // connectivity failure. A real timeout or transport error merits a probe.
-      if (!signal.aborted && (err instanceof TypeError || (err as Error)?.name === "AbortError")) {
+      if (shouldCheckConnectivity(err, signal)) {
         reportApiFailure();
       }
       throw err;
     }
 
-    if (!signal.aborted) reportApiResponse(res, await isOfflineStub(res));
+    if (!signal?.aborted) reportApiResponse(res, await isOfflineStub(res));
 
     if (res.status === 401) {
       clearAuthOnly();
