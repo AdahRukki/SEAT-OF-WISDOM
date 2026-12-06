@@ -47,7 +47,8 @@ import {
   bankTransactions,
   feePaymentRecords,
   assessments,
-  generatedReportCards
+  generatedReportCards,
+  studentSubjectRegistrations,
 } from "@shared/schema";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
 import { db } from "./db";
@@ -4248,6 +4249,82 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error fetching student report cards:", error);
       res.status(500).json({ error: "Failed to fetch student report cards" });
+    }
+  });
+
+
+  // Senior subject registration: every SS2/SS3 student's actual subjects
+  // are recorded for a session. Blank scores in unselected electives are not failures.
+  app.get("/api/admin/report-subjects/:classId/:session", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, session } = req.params;
+      if (actor.role !== 'admin' && actor.role !== 'sub-admin') return res.status(403).json({ error: 'Admin access required' });
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
+      const [availableSubjects, registrations] = await Promise.all([
+        storage.getClassSubjects(classId),
+        db.select().from(studentSubjectRegistrations).where(and(
+          eq(studentSubjectRegistrations.classId, classId),
+          eq(studentSubjectRegistrations.session, session),
+        )),
+      ]);
+      res.json({ availableSubjects, registrations });
+    } catch (error) {
+      console.error('Failed to fetch subject registrations:', error);
+      res.status(500).json({ error: 'Could not fetch subject registrations' });
+    }
+  });
+
+  app.put("/api/admin/report-subjects/:classId/:session/:studentId", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, session, studentId } = req.params;
+      if (actor.role !== 'admin' && actor.role !== 'sub-admin') return res.status(403).json({ error: 'Admin access required' });
+      const [cls, student] = await Promise.all([storage.getClassById(classId), storage.getStudent(studentId)]);
+      if (!cls || !student || student.classId !== classId ||
+          (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Student or class is outside your scope' });
+      }
+      if (!/\-SS[23]$/i.test(classId) && !/\bS\.?S\.?S?\.?\s*[23]\b/i.test(cls.name)) {
+        return res.status(400).json({ error: 'Individual subject registration is for SS2 and SS3' });
+      }
+      const parsed = z.object({ subjectIds: z.array(z.string().uuid()).min(1) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: 'Select at least one valid subject' });
+      const subjectIds = [...new Set(parsed.data.subjectIds)];
+      const assigned = await storage.getClassSubjects(classId);
+      const allowed = new Set(assigned.map(subject => subject.id));
+      if (subjectIds.some(id => !allowed.has(id))) {
+        return res.status(400).json({ error: 'A selected subject is not assigned to this class' });
+      }
+      const [previous] = await db.select().from(studentSubjectRegistrations).where(and(
+        eq(studentSubjectRegistrations.studentId, studentId),
+        eq(studentSubjectRegistrations.classId, classId),
+        eq(studentSubjectRegistrations.session, session),
+      )).limit(1);
+      if (previous) {
+        await db.update(studentSubjectRegistrations).set({
+          subjectIds, updatedBy: actor.id, updatedAt: new Date(),
+        }).where(eq(studentSubjectRegistrations.id, previous.id));
+      } else {
+        await db.insert(studentSubjectRegistrations).values({
+          studentId, classId, session, subjectIds, updatedBy: actor.id,
+        });
+      }
+      await logActivity(req, {
+        action: 'save_student_subject_registration',
+        entityType: 'assessment',
+        entityId: studentId,
+        schoolId: cls.schoolId ?? undefined,
+        previousData: previous ? { subjectIds: previous.subjectIds } : null,
+        newData: { studentId, classId, session, subjectIds },
+      });
+      res.json({ success: true, studentId, classId, session, subjectIds });
+    } catch (error) {
+      console.error('Failed to save subject registration:', error);
+      res.status(500).json({ error: 'Could not save subject registration' });
     }
   });
 
