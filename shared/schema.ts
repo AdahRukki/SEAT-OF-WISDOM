@@ -95,6 +95,19 @@ export const classSubjects = pgTable("class_subjects", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// Per-session subject classification. Unlike class_subjects.is_optional, changes
+// for one session never rewrite the optional/mandatory rules of past sessions.
+// No row means mandatory, so existing subjects require no migration/backfill.
+export const classSubjectSessionSettings = pgTable("class_subject_session_settings", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  subjectId: uuid("subject_id").notNull().references(() => subjects.id, { onDelete: "cascade" }),
+  session: varchar("session", { length: 20 }).notNull(),
+  isOptional: boolean("is_optional").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
 // Users table (for admins, sub-admins, and students)
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
