@@ -2116,14 +2116,27 @@ export function ReportCardManagement({
 
           {/* Generation Summary Banner */}
           {generationSummary && (
-            <div className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${generationSummary.skipped === 0 ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-              <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
+            <div className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2.5 text-sm ${generationSummary.skipped === 0 ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              <CheckCircle className="w-4 h-4 shrink-0" />
+              <span className="flex-1">
                 Reports generated for <strong>{generationSummary.generated}</strong> student{generationSummary.generated !== 1 ? "s" : ""}.
                 {generationSummary.skipped > 0 && (
                   <> <strong>{generationSummary.skipped}</strong> student{generationSummary.skipped !== 1 ? "s were" : " was"} skipped due to incomplete data.</>
                 )}
               </span>
+              {generationSummary.generated > 0 && (
+                <Button type="button" size="sm" variant="outline"
+                  className="h-8 text-xs border-green-700 text-green-800"
+                  onClick={() => {
+                    setFilterSearch("");
+                    setFilterClass("");
+                    setFilterTermSession(`${selectedTerm}|${selectedSession}`);
+                    setActiveTab("reports");
+                  }}>
+                  <Download className="h-3.5 w-3.5 mr-1.5" />
+                  Go to A4 Download
+                </Button>
+              )}
             </div>
           )}
 
