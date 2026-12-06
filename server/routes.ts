@@ -3688,7 +3688,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: 'Class is outside your school' });
       }
       
-      const actor = (req as any).user;
       const targetClass = await storage.getClassById(assessmentData.classId);
       if (!targetClass) return res.status(404).json({ error: 'Class not found' });
       if (actor.role === 'sub-admin' && targetClass.schoolId !== actor.schoolId) return res.status(403).json({ error: 'Access denied to this school' });
