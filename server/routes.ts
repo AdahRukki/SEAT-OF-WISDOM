@@ -50,6 +50,7 @@ import {
   generatedReportCards,
   reportCardVersions,
   studentSubjectRegistrations,
+  studentReportComments,
   classSubjects,
   classSubjectSessionSettings,
   calculateGrade,
@@ -58,6 +59,7 @@ import {
   buildIssuedReport, createInitialIssuedReport, findCurrentIssuedVersion, issueReportVersion,
   getIssuedVersionHistory, ReportIssueError,
 } from "./report-card-versions";
+import { resolveReportCommentClassCode, getReportCommentOptions, validateReportCommentId, getSuggestedPrincipalOption } from "@shared/report-comment-policy";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
 import { db } from "./db";
 import { eq, and, desc, inArray } from "drizzle-orm";
@@ -4524,6 +4526,141 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   // Report Card Management routes
+  // Approved report comment library: available to staff with Score Entry or
+  // Reports access. Main admin controls principal remarks; class teachers use
+  // only the appropriate teacher options for the selected class and term.
+  const canAccessReportComments = (req: Request, res: Response, next: NextFunction) => {
+    const actor = (req as any).user;
+    if (!actor || !["admin", "sub-admin"].includes(actor.role) ||
+        (!hasPermission(actor.role, actor.permissions, "tab_scores") &&
+         !hasPermission(actor.role, actor.permissions, "tab_reports"))) {
+      return res.status(403).json({ error: "Score Entry or Reports access required" });
+    }
+    next();
+  };
+
+  app.get("/api/admin/report-comments/:classId/:term/:session", authenticate, canAccessReportComments, async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, term, session } = req.params;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const classCode = resolveReportCommentClassCode(classId, cls.name);
+      if (!classCode) return res.status(400).json({ error: "Class needs a recognised Playgroup, Nursery, KG, Basic, JSS or SS level before comments can be assigned" });
+      const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+      const historical = !!academic.currentSession &&
+        (academic.currentSession !== session || academic.currentTerm !== term);
+      const [roster, existing, classScores, classSubjectList, selections] = await Promise.all([
+        historical ? storage.getStudentsByClassTermSession(classId, term, session) : storage.getStudentsByClass(classId),
+        db.select().from(studentReportComments).where(and(
+          eq(studentReportComments.classId, classId), eq(studentReportComments.term, term), eq(studentReportComments.session, session),
+        )),
+        db.select({
+          studentId: assessments.studentId, subjectId: assessments.subjectId,
+          firstCA: assessments.firstCA, secondCA: assessments.secondCA, exam: assessments.exam,
+        }).from(assessments).where(and(
+          eq(assessments.classId, classId), eq(assessments.term, term), eq(assessments.session, session),
+        )),
+        storage.getClassSubjects(classId, session),
+        db.select({ studentId: studentSubjectRegistrations.studentId, subjectIds: studentSubjectRegistrations.subjectIds })
+          .from(studentSubjectRegistrations).where(and(
+            eq(studentSubjectRegistrations.classId, classId), eq(studentSubjectRegistrations.session, session),
+          )),
+      ]);
+      const assignedSubjects = new Map(classSubjectList.map(subject => [subject.id, subject]));
+      const optionalByStudent = new Map(selections.map(row => [row.studentId, new Set(row.subjectIds)]));
+      const current = new Map(existing.map(row => [row.studentId, row]));
+      res.json({
+        classCode,
+        term, session, classId, historical,
+        teacherOptions: getReportCommentOptions(classCode, "teacher"),
+        principalOptions: getReportCommentOptions(classCode, "principal"),
+        students: roster.map(st => {
+          const records = classScores.filter(row => {
+            if (row.studentId !== st.id) return false;
+            const subject = assignedSubjects.get(row.subjectId);
+            if (!subject) return false;
+            return !subject.isOptional || optionalByStudent.get(st.id)?.has(row.subjectId);
+          });
+          const validScores = records.filter(row =>
+            row.firstCA != null && row.secondCA != null && row.exam != null
+          ).map(row => Number(row.firstCA) + Number(row.secondCA) + Number(row.exam));
+          const average = validScores.length
+            ? validScores.reduce((a, b) => a + b, 0) / validScores.length : null;
+          return {
+            studentId: st.id,
+            rollNumber: st.studentId,
+            name: [st.user.firstName, st.user.middleName, st.user.lastName].filter(Boolean).join(" "),
+            teacherCommentId: current.get(st.id)?.teacherCommentId ?? null,
+            principalCommentId: current.get(st.id)?.principalCommentId ?? null,
+            principalSuggestedId: average === null ? null : getSuggestedPrincipalOption(classCode, average)?.id ?? null,
+          };
+        }),
+      });
+    } catch (error) {
+      console.error("Could not load report comments:", error);
+      res.status(500).json({ error: "Could not load report comment selections" });
+    }
+  });
+
+  app.put("/api/admin/report-comments/:classId/:term/:session/:studentId", authenticate, canAccessReportComments, async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, term, session, studentId } = req.params;
+      const input = z.object({
+        role: z.enum(["teacher", "principal"]),
+        commentId: z.string().max(20).nullable(),
+      }).safeParse(req.body);
+      if (!input.success) return res.status(400).json({ error: "A valid comment type and ID are required" });
+      if (input.data.role === "principal" && actor.role !== "admin") {
+        return res.status(403).json({ error: "Only the main administrator can approve principal remarks" });
+      }
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const classCode = resolveReportCommentClassCode(classId, cls.name);
+      if (!classCode) return res.status(400).json({ error: "Class level is not recognised by the approved comment library" });
+      if (input.data.commentId && !validateReportCommentId(input.data.commentId, classCode, input.data.role)) {
+        return res.status(400).json({ error: "The selected comment does not belong to this class and remark type" });
+      }
+      const [student] = await db.select({ id: students.id, classId: students.classId })
+        .from(students).where(eq(students.id, studentId)).limit(1);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      if (student.classId !== classId) {
+        // Allow a previous year's class only when academic evidence exists for
+        // that student. Avoid assigning comments to unrelated classes.
+        const evidence = await db.select({ id: assessments.id }).from(assessments).where(and(
+          eq(assessments.studentId, studentId), eq(assessments.classId, classId),
+          eq(assessments.term, term), eq(assessments.session, session),
+        )).limit(1);
+        if (!evidence.length) return res.status(403).json({ error: "Student is not in this class for the selected period" });
+      }
+      const values = input.data.role === "teacher"
+        ? { teacherCommentId: input.data.commentId, teacherUpdatedBy: actor.id, updatedAt: new Date() }
+        : { principalCommentId: input.data.commentId, principalUpdatedBy: actor.id, updatedAt: new Date() };
+      await db.insert(studentReportComments).values({
+        studentId, classId, term, session,
+        ...values,
+      }).onConflictDoUpdate({
+        target: [studentReportComments.studentId, studentReportComments.classId,
+          studentReportComments.term, studentReportComments.session],
+        set: values,
+      });
+      await logActivity(req, {
+        action: input.data.role === "teacher" ? "save_teacher_comment" : "save_principal_remark",
+        entityType: "report_card", schoolId: cls.schoolId ?? undefined,
+        newData: { studentId, classId, term, session, commentId: input.data.commentId },
+      });
+      res.json({ success: true, ...values });
+    } catch (error) {
+      console.error("Unable to save report comment:", error);
+      res.status(500).json({ error: "Unable to save report comment" });
+    }
+  });
+
   app.get("/api/admin/generated-reports", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
     const user = (req as any).user;
     
