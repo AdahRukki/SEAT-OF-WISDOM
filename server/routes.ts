@@ -4231,6 +4231,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Branch authorization for every report-related student/class lookup.
+  const mayAccessReportClass = async (actor: any, classId: string): Promise<boolean> => {
+    if (actor.role === 'admin') return true;
+    if (actor.role !== 'sub-admin' || !actor.schoolId) return false;
+    const cls = await storage.getClassById(classId);
+    return !!cls && cls.schoolId === actor.schoolId;
+  };
+
   // Report Card Management routes
   app.get("/api/admin/generated-reports", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
     const user = (req as any).user;
@@ -4259,7 +4267,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const reportCards = await storage.getGeneratedReportCardsByStudent(studentId);
-      res.json(reportCards);
+      const scopedReports = user.role === 'admin' ? reportCards
+        : (await Promise.all(reportCards.map(async report =>
+            await mayAccessReportClass(user, report.classId) ? report : null
+          ))).filter(Boolean);
+      res.json(scopedReports);
     } catch (error) {
       console.error("Error fetching student report cards:", error);
       res.status(500).json({ error: "Failed to fetch student report cards" });
@@ -4356,6 +4368,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Missing required fields: studentId, classId, term, session" });
       }
 
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const validation = await storage.validateReportCardData(studentId, classId, term, session);
       
       // Map validation result to frontend format — attendance is optional, only scores are required
@@ -4396,6 +4409,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!classId || !term || !session) {
         return res.status(400).json({ error: "Missing required fields: classId, term, session" });
       }
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const result = await storage.validateReportCardDataBulk(classId, term, session);
       res.json(result);
     } catch (error) {
@@ -4437,6 +4451,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Missing required fields: studentId, classId, term, session" });
       }
 
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const reportCardData = {
         studentId,
         classId,
@@ -4496,6 +4511,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const { schoolId, classId, term, session } = req.body;
       if (!schoolId) return res.status(400).json({ error: "schoolId is required" });
+      if (user.role === 'sub-admin' && schoolId !== user.schoolId) return res.status(403).json({ error: 'School is outside your scope' });
+      if (classId && !(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const count = await storage.clearGeneratedReportCards({ schoolId, classId, term, session });
       await logActivity(req, {
         action: 'clear_report_cards',
@@ -4524,6 +4541,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(generatedReportCards)
         .where(eq(generatedReportCards.id, reportId))
         .limit(1);
+      if (!reportBefore) return res.status(404).json({ error: 'Report not found' });
+      if (!(await mayAccessReportClass(user, reportBefore.classId))) return res.status(403).json({ error: 'Report is outside your school' });
       await storage.deleteGeneratedReportCard(reportId);
       const reportCls = reportBefore?.classId ? await storage.getClassById(reportBefore.classId) : undefined;
       await logActivity(req, {
@@ -4550,6 +4569,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Only admins and sub-admins can view students" });
       }
 
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const students = await storage.getStudentsByClass(classId);
       res.json(students);
     } catch (error) {
