@@ -3,8 +3,9 @@ import { db } from "./db";
 import { storage } from "./storage";
 import {
   assessments, attendance, classes, generatedReportCards, nonAcademicRatings, reportCardVersions,
-  schools, studentSubjectRegistrations, students, users, calculateGrade,
+  schools, studentReportComments, studentSubjectRegistrations, students, users, calculateGrade,
 } from "@shared/schema";
+import { resolveReportCommentClassCode, validateReportCommentId, getSuggestedPrincipalOption } from "@shared/report-comment-policy";
 import { getPrincipalComment } from "@shared/report-principal-comment";
 import { getBehavioralInterpretationText } from "@shared/report-behavior";
 import type { ReportCardParams, ReportSubjectRow } from "../client/src/lib/report-card-template";
@@ -40,7 +41,7 @@ export async function buildIssuedReport(params: {
     .where(eq(students.id, studentId)).limit(1);
   if (!identity) throw new ReportIssueError("Student or report class not found", 404);
 
-  const [classSubjects, scoreRows, classScores, attendanceRows, behaviorRows, registrationRows] = await Promise.all([
+  const [classSubjects, scoreRows, classScores, attendanceRows, behaviorRows, registrationRows, commentRows] = await Promise.all([
     storage.getClassSubjects(classId, session),
     db.select().from(assessments).where(and(
       eq(assessments.studentId, studentId), eq(assessments.classId, classId),
@@ -62,6 +63,12 @@ export async function buildIssuedReport(params: {
       eq(studentSubjectRegistrations.classId, classId),
       eq(studentSubjectRegistrations.session, session),
     )),
+    db.select().from(studentReportComments).where(and(
+      eq(studentReportComments.studentId, studentId),
+      eq(studentReportComments.classId, classId),
+      eq(studentReportComments.term, term),
+      eq(studentReportComments.session, session),
+    )).limit(1),
   ]);
   const isSeniorElective = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(identity.cls.name);
   const registration = registrationRows.find(row => row.studentId === studentId);
@@ -103,6 +110,25 @@ export async function buildIssuedReport(params: {
   });
   const totalScore = subjects.reduce((sum, sub) => sum + sub.total, 0);
   const averageScore = Math.round((totalScore / subjects.length) * 100) / 100;
+  const classCode = resolveReportCommentClassCode(classId, identity.cls.name);
+  const chosenComments = commentRows[0];
+  const teacherComment = chosenComments?.teacherCommentId
+    ? validateReportCommentId(chosenComments.teacherCommentId, classCode, "teacher")?.text || null
+    : null;
+  const chosenPrincipal = chosenComments?.principalCommentId
+    ? validateReportCommentId(chosenComments.principalCommentId, classCode, "principal")
+    : null;
+  const suggestedPrincipal = getSuggestedPrincipalOption(classCode, averageScore);
+  // Early years require a deliberate developmental remark. No academic band
+  // should automatically determine nursery or KG teacher observations.
+  const earlyYears = !!classCode && /^(PG|N[123]|KG[123])$/.test(classCode);
+  if (classCode && !teacherComment) {
+    throw new ReportIssueError("Select the class teacher's comment before issuing this student's report", 409);
+  }
+  if (earlyYears && !chosenPrincipal) {
+    throw new ReportIssueError("Select a developmental principal remark for this early-years student", 409);
+  }
+
   const rating = behaviorRows[0];
   const behavior = rating ? {
     attendancePunctuality: rating.attendancePunctuality,
@@ -144,7 +170,9 @@ export async function buildIssuedReport(params: {
       logoUrl: identity.school?.logoUrl || null,
       principalSignatureUrl: identity.school?.principalSignature || null,
       subjects, attendanceDays, behavioralRating: behavior,
-      principalComment: getPrincipalComment(averageScore),
+      teacherComment,
+      principalComment: chosenPrincipal?.text || suggestedPrincipal?.text ||
+        (earlyYears ? "" : getPrincipalComment(averageScore)),
       behavioralInterpretation: getBehavioralInterpretationText(behavior) || null,
       promotionText: term === "Third Term" ? nextClass : null,
     },
