@@ -36,7 +36,7 @@ function worker(storageUnavailable = false) {
     return {put:async(request:Request,response:Response)=>{cache.set(request.url,response.clone());},match:async(request:Request)=>cache.get(request.url)?.clone()};
   }};
   const source=fs.readFileSync(new URL('../../client/public/service-worker.js',import.meta.url),'utf8').replace('__SW_CACHE_VERSION__','sowa-test').replace('__SW_CRITICAL_ASSETS__','[]').replace('__SW_OPTIONAL_ASSETS__','[]');
-  vm.runInNewContext(source,{self:{addEventListener:(name:string,fn:Function)=>events[name]=fn,location:{origin:'https://school.test'},clients:{claim(){}}},caches:cacheStorage,Request,Response,URL,atob,setTimeout,clearTimeout,
+  vm.runInNewContext(source,{self:{addEventListener:(name:string,fn:Function)=>events[name]=fn,location:{origin:'https://school.test'},clients:{claim(){}}},caches:cacheStorage,Request,Response,Headers,URL,atob,setTimeout,clearTimeout,
     fetch:async(request:Request)=>{if(!online)throw Error('offline');return Response.json({authorization:request.headers.get('Authorization')});}});
   const request=async(user:string)=>{
     const token='header.'+Buffer.from(JSON.stringify({userId:user})).toString('base64url')+'.signature';let response:Promise<Response>;
