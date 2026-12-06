@@ -3468,7 +3468,7 @@ export class DatabaseStorage implements IStorage {
 
     // Get all subjects assigned to the class
     const classSubjectsQuery = await db
-      .select({ subject: subjects })
+      .select({ subject: subjects, isOptional: classSubjects.isOptional })
       .from(classSubjects)
       .leftJoin(subjects, eq(classSubjects.subjectId, subjects.id))
       .where(eq(classSubjects.classId, classId));
@@ -3498,7 +3498,7 @@ export class DatabaseStorage implements IStorage {
     )).limit(1) : [undefined];
     const selectedOptional = new Set(registration?.subjectIds || []);
     const requiredSubjects = classSubjectsQuery
-      .filter(row => row.subject != null && (!senior || !row.class_subjects.isOptional || selectedOptional.has(row.subject.id)))
+      .filter(row => row.subject != null && (!senior || !row.isOptional || selectedOptional.has(row.subject.id)))
       .map(row => row.subject!);
     const missingSubjects = requiredSubjects.filter(subject => {
       const row = studentAssessments.find(a => a.subjectId === subject.id);
@@ -3543,7 +3543,7 @@ export class DatabaseStorage implements IStorage {
       .where(eq(classes.id, classId));
 
     const classSubjectsQuery = await db
-      .select({ subject: subjects })
+      .select({ subject: subjects, isOptional: classSubjects.isOptional })
       .from(classSubjects)
       .leftJoin(subjects, eq(classSubjects.subjectId, subjects.id))
       .where(eq(classSubjects.classId, classId));
@@ -3641,7 +3641,7 @@ export class DatabaseStorage implements IStorage {
       const studentAssessments = allAssessments.filter(a => a.studentId === student.id);
       const selectedOptional = new Set(registrationByStudent.get(student.id)?.subjectIds || []);
       const requiredSubjects = classSubjectsQuery
-        .filter(row => row.subject != null && (!senior || !row.class_subjects.isOptional || selectedOptional.has(row.subject.id)))
+        .filter(row => row.subject != null && (!senior || !row.isOptional || selectedOptional.has(row.subject.id)))
         .map(row => row.subject!);
       const missingSubjects = requiredSubjects.filter(subject => {
         const row = studentAssessments.find(a => a.subjectId === subject.id);
