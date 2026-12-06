@@ -974,8 +974,11 @@ export function ReportCardManagement({
     try {
       // Newly issued reports must always print the exact approved snapshot.
       // Legacy reports retain the older dynamic renderer for backwards compatibility.
-      const issued = report.id
-        ? await apiRequest(`/api/admin/report-versions/${report.id}`).catch(() => null)
+      // A failed version lookup must NOT silently fall back to live scores.
+      // Batch-print preview objects use student.id as a temporary report ID.
+      const previewOnly = report.id === report.studentId;
+      const issued = !previewOnly && report.id
+        ? await apiRequest(`/api/admin/report-versions/${report.id}`)
         : null;
       if (issued?.current?.snapshot?.params) {
         const reportWindow = window.open("", "_blank", "width=900,height=1100");
