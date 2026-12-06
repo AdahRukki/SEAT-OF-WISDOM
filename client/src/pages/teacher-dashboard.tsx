@@ -3,13 +3,14 @@ import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
+import { SCORE_FIELDS, recordedScoreText } from "@shared/score-completion";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { BookOpen, Save } from "lucide-react";
 
 type ClassInfo = { id: string; name: string };
 type StudentInfo = { id: string; firstName?: string; lastName?: string; studentId?: string; user?: { firstName?: string; lastName?: string } };
 type SubjectInfo = { id: string; name: string; customName?: string | null };
-type Assessment = { studentId: string; firstCA?: number; secondCA?: number; exam?: number };
+type Assessment = { studentId: string; firstCA?: number | null; secondCA?: number | null; exam?: number | null; confirmedZeroMask?: number | null };
 
 async function teacherRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -73,9 +74,9 @@ export default function TeacherDashboard() {
       const values: typeof scores = {};
       for (const score of assessments) {
         values[score.studentId] = {
-          firstCA: String(score.firstCA ?? ""),
-          secondCA: String(score.secondCA ?? ""),
-          exam: String(score.exam ?? ""),
+          firstCA: recordedScoreText(score, "firstCA"),
+          secondCA: recordedScoreText(score, "secondCA"),
+          exam: recordedScoreText(score, "exam"),
         };
       }
       setScores(values);
@@ -99,7 +100,8 @@ export default function TeacherDashboard() {
         method: "POST",
         body: JSON.stringify({
           classId: assignedClass.id, studentId, subjectId, term, session,
-          firstCA: Number(value.firstCA || 0), secondCA: Number(value.secondCA || 0), exam: Number(value.exam || 0),
+          scoreEntryVersion: 2,
+          ...Object.fromEntries(SCORE_FIELDS.filter(field => value[field] !== "" && value[field] !== (originalScores[studentId]?.[field] ?? "")).map(field => [field, Number(value[field])])),
         }),
       });
       setOriginalScores(prev => ({ ...prev, [studentId]: value }));
@@ -114,7 +116,7 @@ export default function TeacherDashboard() {
     const current = scores[student.id];
     if (!current) return false;
     const saved = originalScores[student.id];
-    return (["firstCA", "secondCA", "exam"] as const).some(field => (current[field] || "") !== (saved?.[field] || ""));
+    return SCORE_FIELDS.some(field => current[field] !== "" && current[field] !== (saved?.[field] ?? ""));
   });
   async function saveAllScores() {
     if (busy || loadedContext !== context) return setError("Load scores for the selected subject and term before saving.");
@@ -135,7 +137,8 @@ export default function TeacherDashboard() {
         await teacherRequest("/api/teacher/assessments", token, {
           method: "POST",
           body: JSON.stringify({ classId: assignedClass?.id, studentId: student.id, subjectId, term, session,
-            firstCA: Number(v.firstCA || 0), secondCA: Number(v.secondCA || 0), exam: Number(v.exam || 0) }),
+            scoreEntryVersion: 2,
+            ...Object.fromEntries(SCORE_FIELDS.filter(field => v[field] !== "" && v[field] !== (originalScores[student.id]?.[field] ?? "")).map(field => [field, Number(v[field])])) }),
         });
         setOriginalScores(prev => ({...prev, [student.id]: v}));
         saved++;
@@ -167,6 +170,7 @@ export default function TeacherDashboard() {
   }
   const assessments = students.filter(student => originalScores[student.id]).map(student => ({
     studentId: student.id,
+    confirmedZeroMask: 7, // originalScores contains only verified values returned by the server
     ...Object.fromEntries((["firstCA","secondCA","exam"] as const).map(field => [field, originalScores[student.id][field] === "" ? null : Number(originalScores[student.id][field])])),
   }));
   if (!token) return <p className="p-6">Please sign in again.</p>;
