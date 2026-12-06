@@ -137,6 +137,7 @@ import { AttendanceManagement } from "@/components/attendance-management";
 import { InquiriesManagement } from "@/components/inquiries-management";
 import { ReportCardManagement } from "@/components/report-card-management";
 import { TeacherGradesInterface } from "@/components/teacher-grades-interface";
+import { ReportCommentSelector } from "@/components/report-comment-selector";
 import { ObjectUploader } from "@/components/ObjectUploader";
 import { NewsManagement } from "@/components/news-management";
 import { NotificationsManagement } from "@/components/notifications-management";
@@ -5470,6 +5471,20 @@ export default function AdminDashboard() {
                     </Select>
                   </div>
                 </div>
+
+                {/* Class teacher remarks are selected once per student/term,
+                    independent of the subject currently open in Score Entry. */}
+                {scoresClassId && scoresTerm && scoresSession && (
+                  <div className="mb-4">
+                    <ReportCommentSelector
+                      key={`${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                      classId={scoresClassId}
+                      term={scoresTerm}
+                      session={scoresSession}
+                      mode="teacher"
+                    />
+                  </div>
+                )}
 
                 <input
                   type="file"
