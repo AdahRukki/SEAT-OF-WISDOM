@@ -1466,7 +1466,7 @@ export function ReportCardManagement({
       for (const student of readyStudents) {
         try {
           // Create report card record for each student
-          await createReportMutation.mutateAsync({
+          const issuedReport = await createReportMutation.mutateAsync({
             studentId: student.id,
             classId: selectedClass,
             term: selectedTerm,
@@ -1481,7 +1481,7 @@ export function ReportCardManagement({
           // Generate and print individual report card
           await handleViewReportCard(
             {
-              id: student.id,
+              id: issuedReport.id,
               studentId: student.id,
               classId: selectedClass,
               term: selectedTerm,
