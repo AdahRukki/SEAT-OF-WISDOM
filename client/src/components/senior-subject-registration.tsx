@@ -44,9 +44,12 @@ export function SeniorSubjectRegistration({
   const [search, setSearch] = useState("");
   const [showCategories, setShowCategories] = useState(false);
   const selected = optional.find(s => s.id === selectedSubject);
-  const existingSelection = useMemo(() => data?.registrations
-    .filter(row => row.subjectIds.includes(selectedSubject)).map(row => row.studentId) || [],
-    [data, selectedSubject]);
+  const existingSelection = useMemo(() => {
+    const classStudentIds = new Set(students.map(st => st.id));
+    return data?.registrations
+      .filter(row => classStudentIds.has(row.studentId) && row.subjectIds.includes(selectedSubject))
+      .map(row => row.studentId) || [];
+  }, [data, selectedSubject, students]);
   const changed = [...selectedStudents].sort().join(",") !== [...existingSelection].sort().join(",");
   const filteredStudents = students.filter(st => (
     `${st.user.firstName} ${st.user.middleName || ""} ${st.user.lastName}`.toLowerCase().includes(search.toLowerCase())
