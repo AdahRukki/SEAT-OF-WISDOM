@@ -2591,6 +2591,94 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Overall score-entry progress for ONE class and academic period.
+  // One unit = one saved student-subject assessment row (not each CA field).
+  // Existing zero-only assessment rows are counted as saved records; the
+  // interface explicitly labels this as record coverage, not CA completeness.
+  app.get('/api/admin/score-entry/class-progress', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const { classId, term, session } = req.query as Record<string, string>;
+      if (!classId || !term || !session) {
+        return res.status(400).json({ error: "Class, term and academic session are required" });
+      }
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && actor.schoolId !== cls.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const academicInfo = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+      const historical = !!academicInfo.currentSession &&
+        (academicInfo.currentSession !== session || academicInfo.currentTerm !== term);
+      const [assignedSubjects, roster, storedScores, registrations] = await Promise.all([
+        storage.getClassSubjects(classId, session),
+        historical
+          ? storage.getStudentsByClassTermSession(classId, term, session)
+          : storage.getStudentsByClass(classId),
+        db.select({
+          studentId: assessments.studentId,
+          subjectId: assessments.subjectId,
+        }).from(assessments).where(and(
+          eq(assessments.classId, classId),
+          eq(assessments.term, term),
+          eq(assessments.session, session),
+        )),
+        db.select({
+          studentId: studentSubjectRegistrations.studentId,
+          subjectIds: studentSubjectRegistrations.subjectIds,
+        }).from(studentSubjectRegistrations).where(and(
+          eq(studentSubjectRegistrations.classId, classId),
+          eq(studentSubjectRegistrations.session, session),
+        )),
+      ]);
+
+      const studentIds = new Set(roster.map(student => student.id));
+      const optionalEnrolment = new Map<string, Set<string>>();
+      for (const registration of registrations) {
+        if (!studentIds.has(registration.studentId)) continue;
+        for (const subjectId of registration.subjectIds) {
+          if (!optionalEnrolment.has(subjectId)) optionalEnrolment.set(subjectId, new Set());
+          optionalEnrolment.get(subjectId)!.add(registration.studentId);
+        }
+      }
+      const scoredPairs = new Set(storedScores
+        .filter(row => studentIds.has(row.studentId))
+        .map(row => row.studentId + ':' + row.subjectId));
+      let expectedRecords = 0;
+      let savedRecords = 0;
+      const subjectsProgress = assignedSubjects.map(subject => {
+        const eligibleIds = subject.isOptional
+          ? optionalEnrolment.get(subject.id) || new Set<string>()
+          : studentIds;
+        const expected = eligibleIds.size;
+        let saved = 0;
+        for (const id of eligibleIds) {
+          if (scoredPairs.has(id + ':' + subject.id)) saved++;
+        }
+        expectedRecords += expected;
+        savedRecords += saved;
+        return {
+          subjectId: subject.id,
+          subjectName: subject.name,
+          isOptional: subject.isOptional,
+          expectedRecords: expected,
+          savedRecords: saved,
+          percent: expected ? Math.round(saved / expected * 100) : 0,
+        };
+      });
+      res.json({
+        classId, term, session, historical,
+        studentCount: studentIds.size,
+        subjectCount: assignedSubjects.length,
+        expectedRecords, savedRecords,
+        percent: expectedRecords ? Math.round(savedRecords / expectedRecords * 100) : 0,
+        subjects: subjectsProgress,
+      });
+    } catch (error) {
+      console.error("Class score-entry progress error:", error);
+      res.status(500).json({ error: "Unable to calculate class score-entry progress" });
+    }
+  });
+
   // Subject-scoped score-entry roster. Mandatory subjects include all students,
   // optional SS2/SS3 subjects include registered students only. Old scored rows
   // are surfaced separately for reconciliation, never silently erased.
