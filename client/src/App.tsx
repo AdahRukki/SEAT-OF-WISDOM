@@ -83,20 +83,20 @@ const isPortalPath = (path: string) => path === '/portal' || path.startsWith('/p
 function App() {
   const [path] = useLocation();
   const inPortal = isPortalPath(path);
-  const visitedPortal = useRef(inPortal);
-  // When leaving the portal, reload the public shell so private module-level
-  // caches/listeners cannot remain running in the public document.
-  const leavingPortal = visitedPortal.current && !inPortal;
+  const initialPortal = useRef(inPortal);
+  // Use a normal document navigation across the public/private boundary.
+  // This tears down portal listeners on exit and public analytics on entry.
+  const switchingSite = initialPortal.current !== inPortal;
   useEffect(() => {
-    if (inPortal) visitedPortal.current = true;
-    if (leavingPortal) {
-      if (localStorage.getItem('auth_token')) localStorage.setItem('portal_exit_timestamp', String(Date.now()));
-      window.location.reload();
+    if (!switchingSite) return;
+    if (!inPortal && localStorage.getItem('auth_token')) {
+      localStorage.setItem('portal_exit_timestamp', String(Date.now()));
     }
-  }, [inPortal, leavingPortal]);
+    window.location.reload();
+  }, [inPortal, switchingSite]);
 
   return <AppRenderBoundary><TooltipProvider><Suspense fallback={<PageLoading />}>
-    {leavingPortal ? <PageLoading /> : inPortal ? <Switch>
+    {switchingSite ? <PageLoading /> : inPortal ? <Switch>
       <Route path="/portal/portal"><Redirect to="/portal" replace /></Route>
       <Route path="/portal" nest><PortalApp /></Route>
     </Switch> : <QueryClientProvider client={publicQueryClient}>
