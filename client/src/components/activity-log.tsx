@@ -54,6 +54,7 @@ const ACTION_LABELS: Record<string, string> = {
   save_score: "Saved score",
   delete_score: "Deleted score",
   upload_scores: "Uploaded scores (Excel)",
+  save_student_subject_registration: "Updated student subject registration",
   // Students
   create_student: "Created student",
   update_student: "Edited student",
