@@ -2631,7 +2631,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         isOptional: eligibility.isOptional,
         classId, subjectId, session,
         students: eligibleStudents.map(brief),
+        registeredStudentIds: eligibility.isOptional ? eligibility.studentIds : classStudents.map(st => st.id),
         needsRegistration: missing.filter(st => marked.has(st.id)).map(brief),
+        needsRegistrationIds: [...marked],
       });
     } catch (error) {
       console.error("Score-entry roster error:", error);
@@ -3683,7 +3685,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/assessments/template-multi/:classId', authenticate, async (req, res) => {
     // Redirect to new bulletproof endpoint
     const { classId } = req.params;
-    return res.redirect(`/api/assessments/download-bulk/${classId}`);
+    const session = typeof req.query.session === "string" ? `?session=${encodeURIComponent(req.query.session)}` : "";
+    return res.redirect(`/api/assessments/download-bulk/${classId}${session}`);
   });
 
   // Report card template routes
