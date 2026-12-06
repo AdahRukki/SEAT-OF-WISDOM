@@ -7,6 +7,13 @@ on:
       - 'client/src/portal-app.tsx'
       - 'client/src/main.tsx'
       - 'client/src/lib/public-api.ts'
+      - 'client/src/lib/queryClient.ts'
+      - 'client/src/lib/query-persistence.ts'
+      - 'client/src/lib/background-sync.ts'
+      - 'client/src/components/offline-banner.tsx'
+      - 'client/src/pages/admin-dashboard.tsx'
+      - 'scripts/tests/private-cache.test.ts'
+      - 'scripts/tests/offline-reliability.test.ts'
       - 'client/src/hooks/use-auth.tsx'
       - 'client/src/pages/school-*.tsx'
       - 'client/src/pages/login.tsx'
@@ -33,6 +40,7 @@ jobs:
       - name: Resolve legacy package mirror URLs
         run: node -e 'const fs = require("fs"); const p = "package-lock.json"; fs.writeFileSync(p, fs.readFileSync(p, "utf8").replaceAll("http://package-firewall.replit.local/npm/", "https://registry.npmjs.org/"));'
       - run: npm ci --ignore-scripts
+      - run: node --import tsx --test scripts/tests/private-cache.test.ts scripts/tests/offline-reliability.test.ts scripts/tests/connectivity.test.ts
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: node --test scripts/tests/app-runtime.browser.mjs

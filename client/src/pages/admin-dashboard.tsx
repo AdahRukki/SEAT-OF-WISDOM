@@ -19,14 +19,14 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { apiRequest } from "@/lib/queryClient";
-import { queuedApiRequest, addSyncListener, getPendingCount, processOfflineQueue, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
+import { queuedApiRequest, addSyncListener, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
 import type { OfflineStudent } from "@/lib/offline-queue";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
 import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
 import { useLogo } from "@/hooks/use-logo";
-import { firebaseSync } from "@/lib/offline-firebase-sync";
+
 import { 
   Card, 
   CardContent, 
@@ -113,8 +113,6 @@ import {
   LogOut,
   User,
   School,
-  Wifi,
-  WifiOff,
   RefreshCw,
   Eye,
   EyeOff,
@@ -742,16 +740,29 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const queryClient = useQueryClient();
   const { canInstall, installApp } = usePwaInstall();
   
-  // Firebase sync status
-  const [syncStatus, setSyncStatus] = useState(firebaseSync.getSyncStatus());
-
-  // Offline status
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [offlineSyncState, setOfflineSyncState] = useState<{
-    syncing: boolean;
-    pendingCount: number;
-    justSynced: boolean;
-  }>({ syncing: false, pendingCount: getPendingCount(), justSynced: false });
+  // Only old pending Firebase writes need the legacy recovery path. Normal
+  // portal reads and writes use PostgreSQL through the authenticated HTTP API.
+  const legacyPendingCount = () => {
+    try {
+      const operations = JSON.parse(localStorage.getItem('sowa_sync_queue') || '[]');
+      return Array.isArray(operations)
+        ? operations.filter(op => op.ownerId === user?.id || op.ownerId === undefined).length : 0;
+    } catch { return 0; }
+  };
+  const [legacyPending, setLegacyPending] = useState(legacyPendingCount);
+  const [legacyRetrying, setLegacyRetrying] = useState(false);
+  const retryLegacyWrites = async () => {
+    setLegacyRetrying(true);
+    try {
+      const { firebaseSync } = await import("@/lib/offline-firebase-sync");
+      await firebaseSync.forcSync();
+    } catch {
+      toast({ title: "Legacy sync unavailable", description: "Older pending changes are still preserved on this device.", variant: "destructive" });
+    } finally {
+      setLegacyPending(legacyPendingCount());
+      setLegacyRetrying(false);
+    }
+  };
 
   // Password visibility
   const [showPassword, setShowPassword] = useState(false);
@@ -1287,23 +1298,19 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
   // Don't auto-select school for admin - let them choose manually
 
-  // Update sync status periodically
+  // Restore old pending Firebase writes only if they exist; do not start a
+  // second backend connection on an ordinary dashboard visit.
   useEffect(() => {
-    const interval = setInterval(() => {
-      setSyncStatus(firebaseSync.getSyncStatus());
-    }, 5000);
-    return () => clearInterval(interval);
-  }, []);
+    if (!user?.id) return;
+    const pending = legacyPendingCount();
+    setLegacyPending(pending);
+    if (pending && navigator.onLine) void retryLegacyWrites();
+  }, [user?.id]);
 
-  // Offline detection and sync listener
+  // Retain optimistic student reconciliation; the shared portal banner
+  // is the sole HTTP connectivity and pending-write indicator.
   useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
     const removeSyncListener = addSyncListener((status) => {
-      setOfflineSyncState(status);
       if (status.studentsChanged) {
         setOfflineStudents(getOfflineStudents());
         queryClient.invalidateQueries({ queryKey: ['/api/admin/students'] });
@@ -1337,8 +1344,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     });
 
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
       removeSyncListener();
     };
   }, []);
@@ -1471,7 +1476,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: selectedClassSubjects = [] } = useQuery<Subject[]>({ 
     queryKey: ['/api/admin/classes', selectedClassForDetails?.id, 'subjects'],
     queryFn: () => apiRequest(`/api/admin/classes/${selectedClassForDetails?.id}/subjects`),
-    enabled: !!selectedClassForDetails?.id 
+    enabled: isClassDetailsDialogOpen && classDetailsTab === "subjects" && !!selectedClassForDetails?.id 
   });
 
   // Subject registration belongs to Class Details, not score entry or reports.
@@ -1692,7 +1697,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: classStudents = [] } = useQuery<StudentWithDetails[]>({ 
     queryKey: ['/api/admin/classes', selectedClassForDetails?.id, 'students'],
     queryFn: () => apiRequest(`/api/admin/classes/${selectedClassForDetails?.id}/students`),
-    enabled: !!selectedClassForDetails?.id
+    enabled: isClassDetailsDialogOpen && !!selectedClassForDetails?.id
   });
 
   // Financial data queries
@@ -1705,18 +1710,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       return apiRequest(url);
     },
     enabled: financePageActive && (!!selectedSchoolId || user?.role === 'sub-admin')
-  });
-
-  const { data: studentFees = [] } = useQuery<any[]>({ 
-    queryKey: ['/api/admin/student-fees', selectedSchoolId, selectedFinanceTerm, selectedFinanceSession],
-    queryFn: () => {
-      let url = '/api/admin/student-fees?';
-      if (user?.role === 'admin' && selectedSchoolId) url += `schoolId=${selectedSchoolId}&`;
-      url += `term=${selectedFinanceTerm}&session=${selectedFinanceSession}`;
-      return apiRequest(url);
-    },
-    enabled: financePageActive && financeSection === 'fees' && !!selectedFinanceTerm && !!selectedFinanceSession
-      && (!!selectedSchoolId || user?.role === 'sub-admin')
   });
 
   const { data: financeLedger, isError: financeLedgerError } = useQuery(ledgerQueryOptions(
@@ -1739,8 +1732,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         }
       });
       
-      // Sync to Firebase
+      // Keep the existing class mirror on demand, not during dashboard startup.
+      const { firebaseSync } = await import("@/lib/offline-firebase-sync");
       await firebaseSync.saveClass(newClass);
+      setLegacyPending(legacyPendingCount());
       
       return newClass;
     },
@@ -4007,41 +4002,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
             {/* Right side - Status and User Actions */}
             <div className="flex items-center space-x-1 sm:space-x-4">
-              {/* Firebase Sync Status - Simplified on mobile */}
-              <div className="flex items-center space-x-1 sm:space-x-2">
-                <div className={`flex items-center space-x-1 px-1 sm:px-2 py-1 rounded-full text-xs ${
-                  syncStatus.isOnline 
-                    ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' 
-                    : 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200'
-                }`}>
-                  {syncStatus.isOnline ? (
-                    <Wifi className="h-3 w-3" />
-                  ) : (
-                    <WifiOff className="h-3 w-3" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {syncStatus.isOnline ? 'Online' : 'Offline'}
-                  </span>
-                </div>
-                {syncStatus.queueLength > 0 && (
-                  <div className="bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 px-1 sm:px-2 py-1 rounded-full text-xs hidden sm:block">
-                    {syncStatus.queueLength} pending
-                  </div>
-                )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => firebaseSync.forcSync()}
-                  disabled={!syncStatus.isOnline || syncStatus.syncInProgress}
-                  className="h-11 w-11 p-0"
-                  aria-label="Sync offline changes"
-                >
-                  <RefreshCw className={`h-3 w-3 sm:h-4 sm:w-4 ${syncStatus.syncInProgress ? 'animate-spin' : ''}`} />
+              {legacyPending > 0 && (
+                <Button variant="outline" size="sm" disabled={legacyRetrying}
+                  onClick={() => void retryLegacyWrites()} aria-label="Retry older Firebase changes">
+                  {legacyRetrying ? "Retrying…" : `Legacy sync (${legacyPending})`}
                 </Button>
-              </div>
-              
-
-
+              )}
               {/* User Info - Clickable Profile Link */}
               <a 
                 href="/portal/profile"
@@ -4132,30 +4098,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           )}
         </div>
       </header>
-
-      {/* Offline Status Banner */}
-      {(isOffline || offlineSyncState.syncing || offlineSyncState.justSynced) && (
-        <div className={`w-full px-4 py-2 text-sm font-medium text-center flex items-center justify-center gap-2 ${
-          offlineSyncState.justSynced
-            ? 'bg-green-500 text-white'
-            : offlineSyncState.syncing
-            ? 'bg-blue-500 text-white'
-            : 'bg-yellow-500 text-white'
-        }`}>
-          {offlineSyncState.justSynced ? (
-            <>✓ All changes synced successfully</>
-          ) : offlineSyncState.syncing ? (
-            <>⟳ Back online — syncing {offlineSyncState.pendingCount} pending change{offlineSyncState.pendingCount !== 1 ? 's' : ''}...</>
-          ) : (
-            <>
-              ⚠ You are offline — showing cached data
-              {offlineSyncState.pendingCount > 0 && (
-                <> · {offlineSyncState.pendingCount} change{offlineSyncState.pendingCount !== 1 ? 's' : ''} pending sync</>
-              )}
-            </>
-          )}
-        </div>
-      )}
 
       {/* Main Content */}
       <main className="mx-auto w-full min-w-0 px-2 py-4 sm:px-4 sm:py-6 lg:px-6">

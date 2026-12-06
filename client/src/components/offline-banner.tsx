@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@/hooks/use-auth";
 import { WifiOff, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
 import { getServerUnavailable, checkServerConnectivity } from "@/lib/connectivity";
 import {
@@ -14,6 +15,7 @@ type Feedback = {
 } | null;
 
 export function OfflineBanner() {
+  const { user } = useAuth();
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== "undefined" && navigator.onLine === false
   );
@@ -87,7 +89,7 @@ export function OfflineBanner() {
       window.removeEventListener("storage", refreshCount);
       unsubscribe();
     };
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!feedback) return;

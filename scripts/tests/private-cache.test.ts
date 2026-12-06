@@ -1,31 +1,32 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import ts from 'typescript';
 import vm from 'node:vm';
-import {QueryClient,dehydrate,hydrate,defaultShouldDehydrateQuery} from '@tanstack/react-query';
-class Storage {
-  data=new Map<string,string>();
-  getItem(key:string){return this.data.get(key)??null;}
-  setItem(key:string,value:string){this.data.set(key,value);}
-  removeItem(key:string){this.data.delete(key);}
-}
-test('persisted read caches isolate users and app builds without removing queued work',()=>{
-  const source=fs.readFileSync(new URL('../../client/src/lib/query-persistence.ts',import.meta.url),'utf8');
-  const code=ts.transpileModule(source.replace(/^import .*$/m,'').replace('import.meta.env.VITE_APP_BUILD_ID','"test-build"'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-  const storage=new Storage(); const window=new EventTarget(); const exported:any={};
-  new Function('exports','dehydrate','hydrate','defaultShouldDehydrateQuery','localStorage','window',code)(exported,dehydrate,hydrate,defaultShouldDehydrateQuery,storage,window);
-  const client=new QueryClient();storage.setItem('sowa_offline_queue','pending');storage.setItem('sowa_query_cache','old shared cache');
-  const setUser=exported.bindUserQueryCache(client,'a');
-  client.setQueryData(['/api/students'],['a-private']);client.setQueryData(['/api/auth/me'],{id:'a'});
-  setUser('b');assert.equal(client.getQueryData(['/api/students']),undefined);
-  client.setQueryData(['/api/students'],['b-private']);setUser('a');
-  assert.deepEqual(client.getQueryData(['/api/students']),['a-private']);
+import {QueryClient} from '@tanstack/react-query';
+import {bindUserQueryCache} from '../../client/src/lib/query-persistence';
+test('memory cache clears on account switch/logout without reading or mutating durable storage',()=>{
+  const storage=new Map([['sowa_offline_queue','pending'],['sowa-private-v4:a','old snapshot']]);
+  let storageCalls=0;
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:(key:string)=>{storageCalls++;return storage.get(key)??null;},
+    setItem:(key:string,value:string)=>{storageCalls++;storage.set(key,value);},
+    removeItem:(key:string)=>{storageCalls++;storage.delete(key);}
+  }});
+  const client=new QueryClient();
+  const setUser=bindUserQueryCache(client,'a');
+  client.setQueryData(['/api/students'],['a-private']);
+  client.setQueryData(['/api/auth/me'],{id:'a'});
+  setUser('b');
+  assert.equal(client.getQueryData(['/api/students']),undefined);
   assert.equal(client.getQueryData(['/api/auth/me']),undefined);
-  assert.equal(storage.getItem('sowa_query_cache'),null);assert.equal(storage.getItem('sowa_offline_queue'),'pending');
-  setUser(null);assert.equal(client.getQueryData(['/api/students']),undefined);
-  const saved=JSON.parse(storage.getItem('sowa-private-v4:a')!);saved.build='old-build';storage.setItem('sowa-private-v4:a',JSON.stringify(saved));
-  setUser('a');assert.equal(client.getQueryData(['/api/students']),undefined);setUser(null);
+  client.setQueryData(['/api/students'],['b-private']);
+  setUser('a');
+  assert.equal(client.getQueryData(['/api/students']),undefined,'No old user snapshot is restored');
+  setUser(null);
+  assert.equal(storageCalls,0);
+  assert.equal(storage.get('sowa_offline_queue'),'pending');
+  assert.equal(storage.get('sowa-private-v4:a'),'old snapshot');
+  client.clear();
 });
 
 function worker(storageUnavailable = false) {
