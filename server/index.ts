@@ -234,6 +234,18 @@ async function runMigrations() {
       CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_generated_report
         ON generated_report_cards (student_id, class_id, term, session) WHERE is_current = TRUE;
 
+      -- Session-specific subject classification: changing 2026/2027 must not affect 2025/2026.
+      CREATE TABLE IF NOT EXISTS class_subject_session_settings (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id UUID NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        session VARCHAR(20) NOT NULL,
+        is_optional BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_class_subject_session_settings
+        ON class_subject_session_settings (class_id, subject_id, session);
       -- Only optional subjects are held in student_subject_registrations.subject_ids.
       -- Mandatory subjects are automatically required for all SS2/SS3 students.
       -- Report integrity: explicit per-student subject registration for SS2/SS3.
