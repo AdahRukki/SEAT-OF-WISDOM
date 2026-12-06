@@ -16,7 +16,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { GraduationCap, ArrowLeft, Mail, Eye, EyeOff, Home, Shield, HelpCircle, Key, Download, WifiOff } from "lucide-react";
-import { auth } from "@/lib/firebase";
+import { auth, ensureFirebaseReady } from "@/lib/firebase";
 import { sendPasswordResetEmail } from "firebase/auth";
 import { SEO } from "@/components/SEO";
 
@@ -127,6 +127,7 @@ export default function Login() {
     setIsResetting(true);
     try {
       // Use Firebase password reset for all email addresses
+      await ensureFirebaseReady();
       await sendPasswordResetEmail(auth, resetEmail);
       toast({
         title: "Password Reset Email Sent",

@@ -36,11 +36,13 @@ function worker(storageUnavailable = false) {
     return {put:async(request:Request,response:Response)=>{cache.set(request.url,response.clone());},match:async(request:Request)=>cache.get(request.url)?.clone()};
   }};
   const source=fs.readFileSync(new URL('../../client/public/service-worker.js',import.meta.url),'utf8').replace('__SW_CACHE_VERSION__','sowa-test').replace('__SW_CRITICAL_ASSETS__','[]').replace('__SW_OPTIONAL_ASSETS__','[]');
-  vm.runInNewContext(source,{self:{addEventListener:(name:string,fn:Function)=>events[name]=fn,location:{origin:'https://school.test'},clients:{claim(){}}},caches:cacheStorage,Request,Response,URL,atob,
+  vm.runInNewContext(source,{self:{addEventListener:(name:string,fn:Function)=>events[name]=fn,location:{origin:'https://school.test'},clients:{claim(){}}},caches:cacheStorage,Request,Response,URL,atob,setTimeout,clearTimeout,
     fetch:async(request:Request)=>{if(!online)throw Error('offline');return Response.json({authorization:request.headers.get('Authorization')});}});
   const request=async(user:string)=>{
     const token='header.'+Buffer.from(JSON.stringify({userId:user})).toString('base64url')+'.signature';let response:Promise<Response>;
-    events.fetch({request:new Request('https://school.test/api/students',{headers:{Authorization:`Bearer ${token}`}}),respondWith:(p:Promise<Response>)=>response=p});return response!;
+    const work:Promise<unknown>[]=[];
+    events.fetch({request:new Request('https://school.test/api/students',{headers:{Authorization:`Bearer ${token}`}}),respondWith:(p:Promise<Response>)=>response=p,waitUntil:(p:Promise<unknown>)=>work.push(p)});
+    const result=await response!;await Promise.all(work);return result;
   };
   return {request,setOnline:(value:boolean)=>online=value,cachesByName};
 }

@@ -1,5 +1,4 @@
-import SubjectManagementDashboard from "@/components/subject-management-dashboard";
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from "react";
 import { Switch, Route, Redirect } from "wouter";
 import AdminSidebar from "@/components/admin-sidebar";
 import { queryClient } from "./lib/queryClient";
@@ -7,28 +6,31 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
-import Login from "@/pages/login";
-import AdminDashboard from "@/pages/admin-dashboard";
-import GeneralSchool, { SchoolSelection } from "@/pages/general-school";
-import AdminSchool from "@/pages/admin-school";
-import StudentDashboard from "@/pages/student-dashboard";
-import TeacherDashboard from "@/pages/teacher-dashboard";
-import UserManagement from "@/pages/user-management";
-import Profile from "@/pages/profile";
-import ResetPassword from "@/pages/reset-password";
 import NotFound from "@/pages/not-found";
 import SchoolHomepage from "@/pages/school-homepage";
-import SchoolAbout from "@/pages/school-about";
-import SchoolPrograms from "@/pages/school-programs";
-import SchoolAdmissions from "@/pages/school-admissions";
-import SchoolContact from "@/pages/school-contact";
-import SchoolCareers from "@/pages/school-careers";
-import NewsPage from "@/pages/news";
-import NewsDetailPage from "@/pages/news-detail";
 import { useEffect } from "react";
 import { usePwaUpdate } from "@/hooks/use-pwa-update";
 import { RefreshCw } from "lucide-react";
 import { OfflineBanner } from "@/components/offline-banner";
+
+const SubjectManagementDashboard = lazy(() => import("@/components/subject-management-dashboard"));
+const Login = lazy(() => import("@/pages/login"));
+const AdminDashboard = lazy(() => import("@/pages/admin-dashboard"));
+const GeneralSchool = lazy(() => import("@/pages/general-school"));
+const SchoolSelection = lazy(() => import("@/pages/general-school").then(module => ({default:module.SchoolSelection})));
+const AdminSchool = lazy(() => import("@/pages/admin-school"));
+const StudentDashboard = lazy(() => import("@/pages/student-dashboard"));
+const TeacherDashboard = lazy(() => import("@/pages/teacher-dashboard"));
+const UserManagement = lazy(() => import("@/pages/user-management"));
+const Profile = lazy(() => import("@/pages/profile"));
+const ResetPassword = lazy(() => import("@/pages/reset-password"));
+const SchoolAbout = lazy(() => import("@/pages/school-about"));
+const SchoolPrograms = lazy(() => import("@/pages/school-programs"));
+const SchoolAdmissions = lazy(() => import("@/pages/school-admissions"));
+const SchoolContact = lazy(() => import("@/pages/school-contact"));
+const SchoolCareers = lazy(() => import("@/pages/school-careers"));
+const NewsPage = lazy(() => import("@/pages/news"));
+const NewsDetailPage = lazy(() => import("@/pages/news-detail"));
 
 // Portal Routes Component for authenticated users
 function PortalRoutes() {
@@ -231,7 +233,7 @@ function App() {
         <AuthProvider>
           <Toaster />
           <OfflineBanner />
-          <AppRenderBoundary><AppRoutes /></AppRenderBoundary>
+          <AppRenderBoundary><Suspense fallback={<main role="status" aria-live="polite" className="flex min-h-[50vh] items-center justify-center p-6 text-muted-foreground">Opening page…</main>}><AppRoutes /></Suspense></AppRenderBoundary>
           <UpdateBanner />
         </AuthProvider>
       </TooltipProvider></AppRenderBoundary>

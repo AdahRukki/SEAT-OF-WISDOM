@@ -165,7 +165,17 @@
 
         // 3) Watchdog: the app never rendered past the initial spinner.
         setTimeout(function () {
-          if (!window.__APP_BOOTED__ && !window.__APP_START_ERROR__) showMessage('The app is taking longer to load.', 'Your offline work is preserved. Check the connection and try reloading.');
+          if (!window.__APP_BOOTED__ && !window.__APP_START_ERROR__) {
+            showMessage('The app is taking longer to load.', 'Your offline work is preserved. Check the connection and try reloading.');
+            var retry = document.createElement('button');
+            retry.textContent = 'Retry loading';
+            retry.style.cssText = 'display:block;margin:16px auto;padding:12px 20px;border:0;border-radius:8px;background:#2563eb;color:white;font:600 15px system-ui;';
+            retry.onclick = function () {
+              try { sessionStorage.removeItem(GUARD_KEY); } catch (e) {}
+              recover();
+            };
+            document.getElementById('root').appendChild(retry);
+          }
         }, 30000);
       })();
     </script>

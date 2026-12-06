@@ -64,11 +64,21 @@ self.addEventListener('message', (event) => {
 
 async function readCached(name, request) {
   if (!name) return null;
-  try { return await (await caches.open(name)).match(request); } catch { return null; }
+  let timer;
+  try {
+    return await Promise.race([
+      caches.open(name).then(cache => cache.match(request)),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), self.navigator?.onLine === false ? 10000 : 1500); }),
+    ]);
+  } catch { return null; }
+  finally { clearTimeout(timer); }
 }
 async function remember(name, request, response) {
   if (!name || !response.ok) return;
   try { await (await caches.open(name)).put(request, response.clone()); } catch { /* quota/private mode must not block network */ }
+}
+function rememberInBackground(event, name, request, response) {
+  if (name && response.ok) event.waitUntil(remember(name,request,response.clone()));
 }
 function offlineResponse() {
   return new Response(JSON.stringify({error:'offline',offline:true,cached:false}), {status:503,headers:{'Content-Type':'application/json'}});
@@ -93,7 +103,7 @@ self.addEventListener('fetch', event => {
     event.respondWith((async () => {
       try {
         const response = await fetch(new Request(request, {cache:'no-store'}));
-        await remember(name,request,response);
+        rememberInBackground(event,name,request,response);
         return response;
       } catch { return await readCached(name,request) || offlineResponse(); }
     })());
@@ -106,7 +116,7 @@ self.addEventListener('fetch', event => {
       if (cached) return cached;
       try {
         const response = await fetch(request);
-        if (!response.headers.get('content-type')?.includes('text/html')) await remember(CACHE_NAME,request,response);
+        if (!response.headers.get('content-type')?.includes('text/html')) rememberInBackground(event,CACHE_NAME,request,response);
         return response;
       } catch { return new Response('Asset unavailable offline',{status:503}); }
     })());
@@ -116,7 +126,7 @@ self.addEventListener('fetch', event => {
   event.respondWith((async () => {
     try {
       const response = await fetch(new Request(request,{cache:'no-store'}));
-      await remember(CACHE_NAME,request,response);
+      rememberInBackground(event,CACHE_NAME,request,response);
       return response;
     } catch {
       return await readCached(CACHE_NAME,request) || (navigation ? await readCached(CACHE_NAME,'/') : null) || offlineResponse();

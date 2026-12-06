@@ -56,6 +56,22 @@ function collectCriticalAssetsFromHtml(distRoot: string): string[] {
       if (url.startsWith('/assets/')) urls.add(url);
     }
   }
+  // Login is now a lazy route. Its complete static dependency graph is still
+  // required for a newly installed app to open the login screen offline.
+  const manifest = JSON.parse(fs.readFileSync(path.join(distRoot, '.vite/manifest.json'), 'utf8'));
+  const loginKey = Object.keys(manifest).find(key => key.endsWith('src/pages/login.tsx'));
+  if (!loginKey) throw new Error('Login route missing from the production asset manifest');
+  const visited = new Set<string>();
+  const addRoute = (key: string) => {
+    if (visited.has(key)) return;
+    visited.add(key);
+    const route = manifest[key];
+    if (!route) throw new Error(`Missing critical login dependency: ${key}`);
+    urls.add(`/${route.file}`);
+    for (const css of route.css || []) urls.add(`/${css}`);
+    for (const dependency of route.imports || []) addRoute(dependency);
+  };
+  addRoute(loginKey);
   return Array.from(urls);
 }
 
@@ -171,6 +187,7 @@ export default defineConfig({
   },
   root: path.resolve(import.meta.dirname, "client"),
   build: {
+    manifest: true,
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
   },

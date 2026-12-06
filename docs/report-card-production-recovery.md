@@ -33,7 +33,7 @@ The public site referenced in the repository was checked read-only: its HTML and
 - `npm run test:regression`: 194 pass, one existing PostgreSQL integration test skipped because its separate test database is not configured.
 - 16 focused offline/cache/legacy-contract/score tests pass and verify batching, ordering, 207/401/404/500 handling, pending-write preservation, user/build isolation, CacheStorage failure, reconnect ordering and no cross-school prefetch. Real score replay SQL runs in disposable PGlite.
 - `npm run test:sidebar:browser`: 23 passing desktop/mobile navigation and Finance checks. Fixtures select the branch's existing Finance sections instead of assuming all sections render together; warning-summary fixtures now use the shared ledger contract.
-- `node --test scripts/tests/app-runtime.browser.mjs`: two passing production MIME/cache headers, missing-asset 404, fresh-browser login with no runtime exceptions, installed offline shell after reload, pending queue preservation.
+- `node --test scripts/tests/app-runtime.browser.mjs`: three passing production MIME/cache headers, missing-asset 404, fresh-browser login with no runtime exceptions, installed offline shell after reload, pending queue preservation.
 - `npm run build`: passes. Rebuild with the production environment before deployment.
 - `npm run check`: 132 existing diagnostics versus 133 on `f850f55`; no new diagnostic categories, compared with `scripts/compare-sidebar-types.mjs`. The repository is not fully TypeScript-clean.
 
@@ -69,3 +69,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5000/assets/missing-r
 Expect login HTTP 200 with `Cache-Control: no-store` and missing asset HTTP 404. Check the public reverse-proxy URL too; proxy caching must not override HTML/API/service-worker `no-store` headers.
 
 Then verify a fresh incognito login, Finance Overview/Ledger/class breakdown, teacher score entry and report-card access. On a test account/device, queue scores and a payment while offline, restore connectivity, confirm one saved result/payment in the correct school/period, and verify pending work survives session expiry and remains invisible to another login. Test cross-device freshness after 30 seconds/focus. Install the offered app update/reload the installed app without clearing site data. Record the deployed commit and live outcomes before declaring production fixed.
+
+## Follow-up: public homepage startup
+
+A live follow-up check found the public homepage entry was 4,027,666 bytes and returned without compression. The downloaded live entry and public Firebase configuration rendered in a clean local browser, so the screenshot alone did not establish a JavaScript exception. Loading all management/reporting code before mounting the public page remained an unnecessary startup dependency.
+
+The public entry is now about 423 KB (roughly 89% smaller). Management, reporting and secondary pages load on demand through React Suspense without changing their URLs or permissions. React mounts immediately; optional Firebase initialization no longer gates rendering. Background Firebase rejection is handled, and password-reset actions explicitly await Firebase readiness.
+
+The production manifest makes the lazy login bundle and all its static dependencies critical offline assets. Offline login remains available after installation/reload. Service-worker cache writes run in the background and cache reads have bounded waits, so storage delays cannot hold an otherwise successful network response indefinitely. A stalled initial download offers **Retry loading**, preserving pending local work. An invalid cached Activity Log response now shows a loading error in that panel instead of crashing activity-only sub-admin sessions on refresh.
+
+Production tests additionally verify the homepage entry stays below 600 KB, no management bundles or Firebase are requested for the public homepage, login renders with a stalled Firebase request, and the lazy login bundle remains precached. Deployment commands and the no-migration requirement above are unchanged. Live-device performance remains subject to the connection and reverse-proxy configuration; verify the public homepage on the affected device after deploying this follow-up.

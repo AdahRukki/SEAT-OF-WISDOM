@@ -28,6 +28,29 @@ test('production entry assets have correct MIME/cache headers; missing bundles r
   for(const asset of assets){const response=await fetch(base+asset);assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/immutable/);assert.match(response.headers.get('content-type'),asset.endsWith('.js')?/javascript/:/css/);}
   const missing=await fetch(base+'/assets/missing-release.js');assert.equal(missing.status,404);assert.doesNotMatch(missing.headers.get('content-type'),/text\/html/);
   const sw=await fetch(base+'/service-worker.js');assert.equal(sw.status,200);assert.match(sw.headers.get('cache-control'),/no-store/);assert.doesNotMatch(await sw.text(),/__SW_/);
+  const script=assets.find(asset=>asset.endsWith('.js'));
+  assert.ok(fs.statSync(path.resolve('dist/public',script.slice(1))).size<600000,'Homepage entry must not include management/reporting bundles');
+  const manifest=JSON.parse(fs.readFileSync('dist/public/.vite/manifest.json','utf8'));
+  const login=Object.entries(manifest).find(([key])=>key.endsWith('src/pages/login.tsx'))[1];
+  const worker=await(await fetch(base+'/service-worker.js')).text();
+  assert.ok(worker.includes('/'+login.file),'Lazy login bundle must be precached for offline use');
+});
+
+test('public homepage renders without portal bundles or Firebase, and login renders even if Firebase stalls',async()=>{
+  const context=await browser.newContext({serviceWorkers:'block'});const page=await context.newPage();const requested=[];const errors=[];
+  page.on('request',request=>requested.push(new URL(request.url()).pathname));
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/api/firebase-config',()=>{});
+  try{
+    await page.goto(base+'/',{waitUntil:'domcontentloaded'});
+    await page.getByRole('heading',{name:'Nurturing Minds, Building Futures',exact:true}).waitFor({timeout:5000});
+    assert.equal(requested.includes('/api/firebase-config'),false);
+    assert.equal(requested.some(url=>/admin-dashboard|xlsx|html2canvas/.test(url)),false);
+    await page.goto(base+'/portal/login',{waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'Sign In',exact:true}).waitFor({timeout:5000});
+    assert.equal(await page.evaluate(()=>window.__APP_BOOTED__),true);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
 });
 
 test('fresh production browser boots login without runtime errors and retains offline login shell after reload',async()=>{
