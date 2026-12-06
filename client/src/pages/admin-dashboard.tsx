@@ -1,6 +1,7 @@
 import SubjectManagementDashboard from "@/components/subject-management-dashboard";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
+import { SCORE_FIELDS, recordedScoreText } from "@shared/score-completion";
 import { tuitionPeriodOrder } from "@shared/historical-tuition";
 import { FinanceDataDetails } from "@/components/finance-data-details";
 import { formatStudentName } from "@shared/student-name";
@@ -3406,35 +3407,20 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       return;
     }
 
-    // Collect scores for all students in the class, merging edited values with existing values
-    const studentsInClass = scoreSheetStudents;
-    
-    const scoresData = studentsInClass.map(student => {
-      const assessment = classAssessments.find(a => a.studentId === student.id);
-      const editedScores = scoreInputs[student.id] || {};
-      
-      // Use edited values if available, otherwise fall back to existing assessment values
-      return {
-        studentId: student.id,
-        subjectId: scoresSubjectId,
-        classId: scoresClassId,
-        term: scoresTerm,
-        session: scoresSession,
-        firstCA: editedScores.firstCA !== undefined && editedScores.firstCA !== '' 
-          ? parseInt(editedScores.firstCA) || 0 
-          : (assessment?.firstCA || 0),
-        secondCA: editedScores.secondCA !== undefined && editedScores.secondCA !== '' 
-          ? parseInt(editedScores.secondCA) || 0 
-          : (assessment?.secondCA || 0),
-        exam: editedScores.exam !== undefined && editedScores.exam !== '' 
-          ? parseInt(editedScores.exam) || 0 
-          : (assessment?.exam || 0)
-      };
-    }).filter(score => 
-      // Only include students that have at least one score value
-      score.firstCA > 0 || score.secondCA > 0 || score.exam > 0 || 
-      scoreInputs[score.studentId] !== undefined
-    );
+    // Send only edited, nonblank cells; never resubmit stored or fabricated zeros.
+    const scoresData = scoreSheetStudents.flatMap(student => {
+      const edits = scoreInputs[student.id];
+      if (!edits) return [];
+      const marks = Object.fromEntries(SCORE_FIELDS.filter(field => edits[field] !== undefined && edits[field].trim() !== '')
+        .map(field => [field, Number(edits[field])]));
+      if (!Object.keys(marks).length) return [];
+      return [{ studentId: student.id, subjectId: scoresSubjectId, classId: scoresClassId,
+        term: scoresTerm, session: scoresSession, scoreEntryVersion: 2, ...marks }];
+    });
+    if (!scoresData.length) {
+      toast({ title: "No changes to save", description: "Enter a mark, including 0 where appropriate." });
+      return;
+    }
 
     updateScoresMutation.mutate(scoresData);
   };
@@ -5250,7 +5236,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           classScoreProgressError ? "—" : `${classScoreProgress?.percent ?? 0}%`}
                       </span>
                     </div>
-                    <div role="progressbar" aria-label="Overall class score records saved"
+                    <div role="progressbar" aria-label="Overall class assessment components saved"
                       aria-valuemin={0} aria-valuemax={100}
                       aria-valuenow={classScoreProgress?.percent ?? 0}
                       className="h-3 sm:h-4 w-full rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
@@ -5261,7 +5247,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       {classScoreProgressError
                         ? "Unable to load class progress. Please refresh."
                         : isClassScoreProgressLoading && !classScoreProgress
-                          ? "Checking saved records across every class subject…"
+                          ? "Checking saved CA1, CA2 and exam marks across every subject…"
                           : "Progress updates automatically as scores are saved"}
                     </p>
                     {classScoreProgress?.historical && (
@@ -5270,8 +5256,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       </p>
                     )}
                     <p className="text-[11px] text-muted-foreground mt-1">
-                      Only server-saved records count. For SS2/SS3 optional subjects,
-                      only registered students are included. This measures saved records, not completion of each CA field.
+                      CA1, CA2 and Exam each count once when saved. Only registered students count for optional subjects.
+                      Older unconfirmed zeros must be reviewed and entered explicitly; blank inputs do not overwrite saved marks.
                     </p>
                   </div>
                 )}
@@ -5437,7 +5423,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     const filledCount = filteredStudents.filter(s => {
                       const sc = scoreInputs[s.id] || {};
                       const as = classAssessments.find(a => a.studentId === s.id);
-                      return fieldHasScore(sc.firstCA, as?.firstCA) || fieldHasScore(sc.secondCA, as?.secondCA) || fieldHasScore(sc.exam, as?.exam);
+                      return fieldHasScore(sc.firstCA, recordedScoreText(as, "firstCA") === "" ? null : as?.firstCA) || fieldHasScore(sc.secondCA, recordedScoreText(as, "secondCA") === "" ? null : as?.secondCA) || fieldHasScore(sc.exam, recordedScoreText(as, "exam") === "" ? null : as?.exam);
                     }).length;
 
                     return (

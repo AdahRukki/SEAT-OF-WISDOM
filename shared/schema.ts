@@ -239,6 +239,7 @@ export const assessments = pgTable("assessments", {
   firstCA: integer("first_ca").default(0),
   secondCA: integer("second_ca").default(0),
   exam: integer("exam").default(0),
+  confirmedZeroMask: integer("confirmed_zero_mask"), // explicitly entered zero marks; legacy zeros are ambiguous
   total: integer("total").default(0),
   grade: varchar("grade", { length: 2 }),
   remark: text("remark"),
@@ -1119,6 +1120,7 @@ export const addScoreSchema = z.object({
   firstCA: z.number().min(0).max(20).optional(),
   secondCA: z.number().min(0).max(20).optional(),
   exam: z.number().min(0).max(60).optional(),
+  scoreEntryVersion: z.literal(2).optional(),
 });
 
 export const insertAttendanceSchema = createInsertSchema(attendance).omit({ id: true, createdAt: true, updatedAt: true });
