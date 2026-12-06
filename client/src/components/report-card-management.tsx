@@ -73,6 +73,7 @@ import {
   UserX,
 } from "lucide-react";
 import { calculateGrade } from "@shared/schema";
+import { hasPermission } from "@shared/permissions";
 import { SeniorSubjectRegistration } from "./senior-subject-registration";
 import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
@@ -1819,13 +1820,14 @@ export function ReportCardManagement({
 
           {/* Principal chooses approved remarks; teacher comments can also be
               reviewed from the report-management screen before issuing. */}
-          {selectedClass && selectedTerm && selectedSession && (
+          {selectedClass && selectedTerm && selectedSession &&
+            hasPermission(user?.role, user?.permissions, "report_comments_teacher_access") && (
             <ReportCommentSelector
               key={`${selectedClass}-${selectedTerm}-${selectedSession}`}
               classId={selectedClass}
               term={selectedTerm}
               session={selectedSession}
-              mode="both"
+              mode={user?.role === "admin" ? "both" : "teacher"}
               canEditPrincipal={user?.role === "admin"}
               onSaved={() => {
                 // A changed remark may change report readiness. Discard prior
