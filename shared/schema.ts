@@ -199,6 +199,22 @@ export const studentSubjectRegistrations = pgTable("student_subject_registration
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+// Selected class-teacher and principal remarks for one student/class/term/session.
+// Stored by stable comment ID; the issued report snapshot freezes the full text.
+export const studentReportComments = pgTable("student_report_comments", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  studentId: uuid("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  term: varchar("term", { length: 20 }).notNull(),
+  session: varchar("session", { length: 20 }).notNull(),
+  teacherCommentId: varchar("teacher_comment_id", { length: 20 }),
+  principalCommentId: varchar("principal_comment_id", { length: 20 }),
+  teacherUpdatedBy: uuid("teacher_updated_by").references(() => users.id),
+  principalUpdatedBy: uuid("principal_updated_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
 // Published Scores table (tracks when scores are published for students to view)
 export const publishedScores = pgTable("published_scores", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -1108,6 +1124,7 @@ export type InsertAttendance = z.infer<typeof insertAttendanceSchema>;
 export type AddAttendance = z.infer<typeof addAttendanceSchema>;
 
 export type ReportCardVersion = typeof reportCardVersions.$inferSelect;
+export type StudentReportComment = typeof studentReportComments.$inferSelect;
 export type GeneratedReportCard = typeof generatedReportCards.$inferSelect;
 export type InsertGeneratedReportCard = z.infer<typeof insertGeneratedReportCardSchema>;
 
