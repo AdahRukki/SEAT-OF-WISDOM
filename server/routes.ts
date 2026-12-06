@@ -2595,18 +2595,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // One unit = one saved student-subject assessment row (not each CA field).
   // Existing zero-only assessment rows are counted as saved records; the
   // interface explicitly labels this as record coverage, not CA completeness.
-  app.get('/api/admin/score-entry/class-progress', authenticate, requirePermission('tab_scores'), async (req, res) => {
-    try {
-      const { classId, term, session } = req.query as Record<string, string>;
-      if (!classId || !term || !session) {
-        return res.status(400).json({ error: "Class, term and academic session are required" });
-      }
-      const actor = (req as any).user;
-      const cls = await storage.getClassById(classId);
-      if (!cls || (actor.role === 'sub-admin' && actor.schoolId !== cls.schoolId)) {
-        return res.status(403).json({ error: "Class is outside your school" });
-      }
-      const academicInfo = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+  // Both the selected-class bar and the class picker call one calculation,
+  // so their percentages cannot disagree.
+  const calculateClassScoreEntryProgress = async (
+    classId: string,
+    term: string,
+    session: string,
+    schoolId: string | null,
+    academicOverride?: { currentSession: string | null; currentTerm: string | null },
+  ) => {
+      const academicInfo = academicOverride ?? await storage.getCurrentAcademicInfo(schoolId || undefined);
       const historical = !!academicInfo.currentSession &&
         (academicInfo.currentSession !== session || academicInfo.currentTerm !== term);
       const [assignedSubjects, roster, storedScores, registrations] = await Promise.all([
@@ -2665,14 +2663,64 @@ export async function registerRoutes(app: Express): Promise<Server> {
           percent: expected ? Math.round(saved / expected * 100) : 0,
         };
       });
-      res.json({
+      return {
         classId, term, session, historical,
         studentCount: studentIds.size,
         subjectCount: assignedSubjects.length,
         expectedRecords, savedRecords,
         percent: expectedRecords ? Math.round(savedRecords / expectedRecords * 100) : 0,
         subjects: subjectsProgress,
-      });
+      };
+  };
+
+  // One request for the class picker, rather than a browser request per class.
+  // School isolation is checked before any progress data is queried.
+  app.get('/api/admin/score-entry/classes-progress', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const actor = (req as any).user;
+      const { term, session, schoolId: requestedSchoolId } = req.query as Record<string, string>;
+      if (!term || !session) return res.status(400).json({ error: "Term and session are required" });
+      if (actor.role !== "admin" && actor.role !== "sub-admin") {
+        return res.status(403).json({ error: "Admin access required" });
+      }
+      if (actor.role === "sub-admin" && requestedSchoolId && requestedSchoolId !== actor.schoolId) {
+        return res.status(403).json({ error: "School is outside your access" });
+      }
+      const schoolId: string | undefined = actor.role === "sub-admin"
+        ? actor.schoolId : requestedSchoolId;
+      if (!schoolId) return res.status(400).json({ error: "Select a school first" });
+      const classRows = await db.select({ id: classes.id, schoolId: classes.schoolId })
+        .from(classes).where(eq(classes.schoolId, schoolId));
+      const academicInfo = await storage.getCurrentAcademicInfo(schoolId);
+      const results: Array<{ classId: string; percent: number; expectedRecords: number }> = [];
+      // Cap concurrent query groups to avoid flooding PostgreSQL on busy schools.
+      for (let i = 0; i < classRows.length; i += 5) {
+        const batch = await Promise.all(classRows.slice(i, i + 5).map(async cls => {
+          const value = await calculateClassScoreEntryProgress(cls.id, term, session, cls.schoolId, academicInfo);
+          return { classId: value.classId, percent: value.percent, expectedRecords: value.expectedRecords };
+        }));
+        results.push(...batch);
+      }
+      res.json({ term, session, classes: results });
+    } catch (error) {
+      console.error("Failed to load class picker progress:", error);
+      res.status(500).json({ error: "Unable to load score entry percentages" });
+    }
+  });
+
+  app.get('/api/admin/score-entry/class-progress', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const { classId, term, session } = req.query as Record<string, string>;
+      if (!classId || !term || !session) {
+        return res.status(400).json({ error: "Class, term and academic session are required" });
+      }
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && actor.schoolId !== cls.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const progress = await calculateClassScoreEntryProgress(classId, term, session, cls.schoolId);
+      res.json(progress);
     } catch (error) {
       console.error("Class score-entry progress error:", error);
       res.status(500).json({ error: "Unable to calculate class score-entry progress" });
