@@ -55,7 +55,7 @@ import {
   calculateGrade,
 } from "@shared/schema";
 import {
-  buildIssuedReport, findCurrentIssuedVersion, issueReportVersion,
+  buildIssuedReport, createInitialIssuedReport, findCurrentIssuedVersion, issueReportVersion,
   getIssuedVersionHistory, ReportIssueError,
 } from "./report-card-versions";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
@@ -4744,23 +4744,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         storage.getClassById(classId),
       ]);
       if (!studentRecord[0] || !cls) return res.status(404).json({ error: "Student or class not found" });
-      const reportCard = await storage.createGeneratedReportCard({
-        studentId, classId, term, session,
-        studentName: payload?.params.studentName ||
-          [studentRecord[0].user.firstName, studentRecord[0].user.middleName, studentRecord[0].user.lastName].filter(Boolean).join(" "),
-        className: cls.name,
-        totalScore: payload ? String(payload.totalScore) : undefined,
-        averageScore: payload ? String(payload.averageScore) : undefined,
-        attendancePercentage: payload?.params.attendanceDays
-          ? String(Math.round(payload.params.attendanceDays.present / payload.params.attendanceDays.total * 100)) : undefined,
-        generatedBy: user.id,
-      });
-      if (payload) {
-        await issueReportVersion({
-          reportCardId: reportCard.id, payload, actorId: user.id,
-          reason: "Initial approved report issue", revision: false,
-        });
-      }
+      const reportCard = alreadyGenerated
+        ? await storage.createGeneratedReportCard({
+            studentId, classId, term, session,
+            studentName: [studentRecord[0].user.firstName, studentRecord[0].user.middleName, studentRecord[0].user.lastName].filter(Boolean).join(" "),
+            className: cls.name, generatedBy: user.id,
+          })
+        : await createInitialIssuedReport({
+            studentId, classId, term, session, actorId: user.id,
+            payload: payload!,
+          });
       const reportClass = await storage.getClassById(classId);
       await logActivity(req, {
         action: alreadyGenerated ? 'regenerate_report_card' : 'generate_report_card',
