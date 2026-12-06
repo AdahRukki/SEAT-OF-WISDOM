@@ -74,6 +74,7 @@ import {
 } from "lucide-react";
 import { calculateGrade } from "@shared/schema";
 import { SeniorSubjectRegistration } from "./senior-subject-registration";
+import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
 
 interface ReportCardManagementProps {
@@ -1815,6 +1816,19 @@ export function ReportCardManagement({
               </Select>
             </div>
           </div>
+
+          {/* Principal chooses approved remarks; teacher comments can also be
+              reviewed from the report-management screen before issuing. */}
+          {selectedClass && selectedTerm && selectedSession && (
+            <ReportCommentSelector
+              key={`${selectedClass}-${selectedTerm}-${selectedSession}`}
+              classId={selectedClass}
+              term={selectedTerm}
+              session={selectedSession}
+              mode="both"
+              canEditPrincipal={user?.role === "admin"}
+            />
+          )}
 
           {/* Step 2 & 3: Actions */}
           <div className="rounded-lg border bg-muted/30 p-3 space-y-3">
