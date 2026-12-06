@@ -4526,15 +4526,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   // Report Card Management routes
-  // Approved report comment library: available to staff with Score Entry or
-  // Reports access. Main admin controls principal remarks; class teachers use
-  // only the appropriate teacher options for the selected class and term.
+  // Comment access is denied to every teacher/sub-admin by default.
+  // Main administrators explicitly grant per-user access in Settings > Users >
+  // Manage Access; a Scores or Reports tab permission alone never grants it.
+  // The authenticated user is loaded from the database for each request, so
+  // revocation takes effect on the server immediately.
   const canAccessReportComments = (req: Request, res: Response, next: NextFunction) => {
     const actor = (req as any).user;
     if (!actor || !["admin", "sub-admin"].includes(actor.role) ||
+        !hasPermission(actor.role, actor.permissions, "report_comments_teacher_access") ||
         (!hasPermission(actor.role, actor.permissions, "tab_scores") &&
          !hasPermission(actor.role, actor.permissions, "tab_reports"))) {
-      return res.status(403).json({ error: "Score Entry or Reports access required" });
+      return res.status(403).json({ error: "Report comments are disabled for this account. Only the main administrator can enable access." });
     }
     next();
   };
@@ -4576,7 +4579,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         classCode,
         term, session, classId, historical,
         teacherOptions: getReportCommentOptions(classCode, "teacher"),
-        principalOptions: getReportCommentOptions(classCode, "principal"),
+        // Approved teachers may only see teacher comments, not principal options.
+        principalOptions: actor.role === "admin" ? getReportCommentOptions(classCode, "principal") : [],
         students: roster.map(st => {
           const records = classScores.filter(row => {
             if (row.studentId !== st.id) return false;
@@ -4594,8 +4598,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             rollNumber: st.studentId,
             name: [st.user.firstName, st.user.middleName, st.user.lastName].filter(Boolean).join(" "),
             teacherCommentId: current.get(st.id)?.teacherCommentId ?? null,
-            principalCommentId: current.get(st.id)?.principalCommentId ?? null,
-            principalSuggestedId: average === null ? null : getSuggestedPrincipalOption(classCode, average)?.id ?? null,
+            principalCommentId: actor.role === "admin" ? current.get(st.id)?.principalCommentId ?? null : null,
+            principalSuggestedId: actor.role === "admin" && average !== null
+              ? getSuggestedPrincipalOption(classCode, average)?.id ?? null : null,
           };
         }),
       });
