@@ -127,7 +127,12 @@ export function SeniorSubjectRegistration({
                     size="sm"
                     disabled={classification.isPending || save.isPending || changed}
                     variant={subject.isOptional ? "secondary" : "outline"}
-                    onClick={() => classification.mutate({ subjectId: subject.id, isOptional: !subject.isOptional })}
+                    onClick={() => {
+                      const nextType = subject.isOptional ? "mandatory" : "optional";
+                      if (window.confirm(`Change ${subject.customName || subject.name} to ${nextType}? This class-level setting may affect historical reports until report snapshots are implemented.`)) {
+                        classification.mutate({ subjectId: subject.id, isOptional: !subject.isOptional });
+                      }
+                    }}
                   >
                     {subject.isOptional ? "Optional — make mandatory" : "Mandatory — make optional"}
                   </Button>
@@ -157,6 +162,19 @@ export function SeniorSubjectRegistration({
               <p className="text-sm font-medium">{selectedStudents.length} / {students.length} students selected for {selected?.customName || selected?.name || "this subject"}</p>
               <Input value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Search student" className="w-full sm:w-56" />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm"
+                disabled={save.isPending || classification.isPending || filteredStudents.length === 0}
+                onClick={() => setSelectedStudents(current => [
+                  ...new Set([...current, ...filteredStudents.map(st => st.id)]),
+                ])}>Select all visible</Button>
+              <Button variant="outline" size="sm"
+                disabled={save.isPending || classification.isPending || filteredStudents.length === 0}
+                onClick={() => {
+                  const visible = new Set(filteredStudents.map(st => st.id));
+                  setSelectedStudents(current => current.filter(id => !visible.has(id)));
+                }}>Clear visible</Button>
             </div>
             <div className="max-h-72 overflow-y-auto border rounded-md divide-y">
               {isLoading ? (
