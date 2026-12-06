@@ -29,3 +29,15 @@ The green percentage at the top of **Score Entry** reports the percentage of **s
 
 ## Historical-data caveat
 Legacy assessments default CA1/CA2/Exam to zero. Existing assessment rows, including all-zero rows, count as saved records. That accurately measures whether a row was saved, **not** whether every CA/Exam field was deliberately filled. A separate field-level completion tracker would require explicit field entry markers and an appropriate migration/reconciliation plan.
+
+## Scores tab class dropdown percentages
+- [ ] Each class in the selected school's **Class** dropdown shows its green completion percentage alongside its name, without large record totals.
+- [ ] The percentage for the currently selected class matches the overall green progress bar for the same term/session.
+- [ ] Changing term/session changes percentages for all classes, not just the current class.
+- [ ] Save All, Excel upload and delete refresh dropdown percentages after confirmed server changes; offline queued scores remain excluded.
+- [ ] Another administrator's scores appear when the class progress list automatically refetches (at least once per minute).
+- [ ] SS2/SS3 optional-subject registration affects the expected records for each class independently.
+- [ ] A sub-admin cannot fetch percentages for a school they do not manage.
+- [ ] Dropdown remains usable while percentages are loading or fail to load; the UI shows an ellipsis or dash, never an invented percentage.
+- [ ] Verify dropdown text alignment, selected option display, and usability on a narrow mobile screen.
+- [ ] Verify acceptable query performance when the school has many classes; compare against the single-class percentage for accuracy.
