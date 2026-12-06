@@ -73,6 +73,7 @@ import {
 } from "lucide-react";
 import { calculateGrade } from "@shared/schema";
 import { SeniorSubjectRegistration } from "./senior-subject-registration";
+import { generateReportCardHtml } from "@/lib/report-card-template";
 
 interface ReportCardManagementProps {
   classes: any[];
@@ -922,6 +923,20 @@ export function ReportCardManagement({
     resumptionDate?: string,
   ) => {
     try {
+      // Newly issued reports must always print the exact approved snapshot.
+      // Legacy reports retain the older dynamic renderer for backwards compatibility.
+      const issued = report.id
+        ? await apiRequest(`/api/admin/report-versions/${report.id}`).catch(() => null)
+        : null;
+      if (issued?.current?.snapshot?.params) {
+        const reportWindow = window.open("", "_blank", "width=900,height=1100");
+        if (!reportWindow) throw new Error("Please allow pop-ups to view the report");
+        reportWindow.document.open();
+        reportWindow.document.write(generateReportCardHtml(issued.current.snapshot.params));
+        reportWindow.document.close();
+        return;
+      }
+
       // Fetch the student data first
       const allStudents = await apiRequest("/api/admin/students");
       const student = allStudents.find((s: any) => s.id === report.studentId);
