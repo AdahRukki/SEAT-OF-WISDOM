@@ -49,6 +49,7 @@ import {
   assessments,
   generatedReportCards,
   studentSubjectRegistrations,
+  calculateGrade,
 } from "@shared/schema";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
 import { db } from "./db";
@@ -2625,8 +2626,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             throw new Error(`Missing term or session for score ${i} - cannot save without term/session to prevent data loss`);
           }
           
-          const total = (scoreData.firstCA || 0) + (scoreData.secondCA || 0) + (scoreData.exam || 0);
-          const grade = total >= 80 ? 'A' : total >= 70 ? 'B' : total >= 60 ? 'C' : total >= 50 ? 'D' : 'F';
+          const ca1 = Number(scoreData.firstCA ?? 0);
+          const ca2 = Number(scoreData.secondCA ?? 0);
+          const exam = Number(scoreData.exam ?? 0);
+          if (![ca1, ca2, exam].every(Number.isInteger) ||
+              ca1 < 0 || ca1 > 20 || ca2 < 0 || ca2 > 20 || exam < 0 || exam > 60) {
+            throw new Error('CA1/CA2 must be 0–20 and exam must be 0–60');
+          }
+          const total = ca1 + ca2 + exam;
+          const grade = calculateGrade(total).grade;
           
           const assessment = await storage.createOrUpdateAssessment({
             ...scoreData,
@@ -2866,7 +2874,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const attendanceData = await storage.getAttendanceByStudent(
         student.id,
         term as string,
-        session as string
+        session as string,
+        useClassId
       );
       
       res.json(attendanceData || { presentDays: 0, absentDays: 0, totalDays: 0 });
@@ -2892,6 +2901,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const useClassId = classId as string || student.classId;
+      const enrolled = await storage.getStudentEnrolledClasses(student.id);
+      if (!enrolled.some(c => c.id === useClassId)) {
+        return res.status(403).json({ error: "Class is not in student's academic history" });
+      }
 
       // Get all assessments for this class/term/session
       const allAssessments = await storage.getAssessmentsByClassTermSession(
@@ -2924,8 +2937,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Sort by total descending to find position
         const sorted = [...scores].sort((a, b) => b.total - a.total);
         const studentScore = scores.find(s => s.studentId === student.id);
-        const position = studentScore 
-          ? sorted.findIndex(s => s.studentId === student.id) + 1 
+        const position = studentScore
+          ? 1 + scores.filter(s => s.total > studentScore.total).length
           : 0;
         
         subjectStats[subjectId] = { classAverage, position, totalStudents };
@@ -2976,8 +2989,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const classAverage = totalStudents > 0 ? Math.round(sum / totalStudents) : 0;
         const sorted = [...scores].sort((a, b) => b.total - a.total);
         const targetStudentId = studentId as string | undefined;
-        const position = targetStudentId
-          ? (sorted.findIndex(s => s.studentId === targetStudentId) + 1) || 0
+        const studentScore = scores.find(s => s.studentId === targetStudentId);
+        const position = studentScore
+          ? 1 + scores.filter(s => s.total > studentScore.total).length
           : 0;
         subjectStats[subjectId] = { classAverage, position, totalStudents };
       }
