@@ -1490,11 +1490,22 @@ export default function AdminDashboard() {
   });
 
   // Class subjects query for scores
-  const { data: classSubjects = [] } = useQuery<Subject[]>({ 
-    queryKey: ['/api/admin/classes', scoresClassId, 'subjects'],
-    queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects`),
-    enabled: !!scoresClassId 
+  const { data: classSubjects = [] } = useQuery<(Subject & { isOptional?: boolean })[]>({
+    queryKey: ['/api/admin/classes', scoresClassId, scoresSession, 'score-subjects'],
+    queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects?session=${encodeURIComponent(scoresSession)}`),
+    enabled: !!scoresClassId && !!scoresSession
   });
+  type ScoreEntryRosterResponse = {
+    isOptional: boolean;
+    registeredStudentIds: string[];
+    needsRegistrationIds: string[];
+  };
+  const { data: scoreEntryRoster, isLoading: isScoreRosterLoading, isError: scoreRosterError } =
+    useQuery<ScoreEntryRosterResponse>({
+      queryKey: ['/api/admin/score-entry/roster', scoresClassId, scoresSubjectId, scoresSession],
+      queryFn: () => apiRequest(`/api/admin/score-entry/roster?classId=${encodeURIComponent(scoresClassId)}&subjectId=${encodeURIComponent(scoresSubjectId)}&session=${encodeURIComponent(scoresSession)}`),
+      enabled: !!scoresClassId && !!scoresSubjectId && !!scoresSession,
+    });
 
   // Per-school academic info for the advance-term confirmation dialog
   const { data: advanceTermSchoolInfo } = useQuery<any>({
@@ -1557,6 +1568,16 @@ export default function AdminDashboard() {
         ? historicalScoresStudents
         : historicalScoresStudents.filter(s => s.user?.isActive !== false))
     : allStudents.filter(s => s.classId === scoresClassId);
+  // The score sheet is subject-scoped: only registered students appear for
+  // SS2/SS3 optional subjects. Mandatory subjects keep the normal class roster.
+  const scoreSheetStudents: StudentWithDetails[] = scoreEntryRoster?.isOptional
+    ? studentsForScores.filter(st => scoreEntryRoster.registeredStudentIds.includes(st.id))
+    : studentsForScores;
+  const unregisteredSubjectScores = scoreEntryRoster?.isOptional
+    ? classAssessments.filter(a =>
+        !scoreEntryRoster.registeredStudentIds.includes(a.studentId) &&
+        [a.firstCA, a.secondCA, a.exam].some((v: number | null) => Number(v ?? 0) > 0)
+      ) : [];
   const hiddenInactiveScoresCount = isHistoricalScores && !showInactiveInScores
     ? historicalScoresStudents.filter(s => s.user?.isActive === false).length
     : 0;
@@ -3333,17 +3354,17 @@ export default function AdminDashboard() {
     }
     
     // SAFETY CHECK: Prevent saving while assessments are still loading
-    if (isLoadingAssessments) {
+    if (isLoadingAssessments || isScoreRosterLoading || scoreRosterError || !scoreEntryRoster) {
       toast({
-        title: "Please Wait",
-        description: "Loading existing scores, please wait before saving",
+        title: "Cannot Save",
+        description: "Please wait until subject registration and existing scores have loaded.",
         variant: "destructive"
       });
       return;
     }
-    
+
     // Collect scores for all students in the class, merging edited values with existing values
-    const studentsInClass = studentsForScores;
+    const studentsInClass = scoreSheetStudents;
     
     const scoresData = studentsInClass.map(student => {
       const assessment = classAssessments.find(a => a.studentId === student.id);
@@ -3613,7 +3634,7 @@ export default function AdminDashboard() {
       const token = localStorage.getItem('auth_token');
       console.log('🔑 Auth token exists:', !!token);
       
-      const response = await fetch(`/api/assessments/template-single/${scoresClassId}/${scoresSubjectId}`, {
+      const response = await fetch(`/api/assessments/template-single/${scoresClassId}/${scoresSubjectId}?session=${encodeURIComponent(scoresSession)}`, {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -3679,7 +3700,7 @@ export default function AdminDashboard() {
       const token = localStorage.getItem('auth_token');
       console.log('🔑 Auth token exists:', !!token);
       
-      const response = await fetch(`/api/assessments/template-multi/${scoresClassId}`, {
+      const response = await fetch(`/api/assessments/template-multi/${scoresClassId}?session=${encodeURIComponent(scoresSession)}`, {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -5334,7 +5355,7 @@ export default function AdminDashboard() {
                       <SelectContent>
                         {classSubjects.map((subject) => (
                           <SelectItem key={subject.id} value={subject.id}>
-                            {subject.name.toUpperCase()}
+                            {subject.name.toUpperCase()}{subject.isOptional ? " (OPTIONAL)" : ""}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -5353,7 +5374,7 @@ export default function AdminDashboard() {
 
                 {scoresClassId && scoresSubjectId ? (
                   (() => {
-                    const filteredStudents = [...studentsForScores]
+                    const filteredStudents = [...(scoreEntryRoster ? scoreSheetStudents : [])]
                       .sort((a, b) => a.studentId.localeCompare(b.studentId));
                     // A field counts as scored if the user typed a value (non-empty),
                     // or (when untouched) the server has a saved value — 0 included.
@@ -5369,6 +5390,25 @@ export default function AdminDashboard() {
 
                     return (
                       <div key={scoresSubjectId} className="rounded-xl border border-border overflow-hidden">
+                        {isScoreRosterLoading && (
+                          <div className="p-3 text-sm text-muted-foreground">
+                            Loading registered students for the selected subject…
+                          </div>
+                        )}
+                        {scoreRosterError && (
+                          <div className="p-3 text-sm text-red-600">
+                            Could not load this subject's student register. Score entry is disabled until it is available.
+                          </div>
+                        )}
+                        {scoreEntryRoster?.isOptional && (
+                          <div className="px-3 py-2 bg-blue-50 dark:bg-blue-950/20 text-xs border-b">
+                            Optional subject: only students registered for this subject appear in the score sheet.
+                            {unregisteredSubjectScores.length > 0 &&
+                              <span className="text-amber-700 ml-1">
+                                {unregisteredSubjectScores.length} existing score record(s) require registration review.
+                              </span>}
+                          </div>
+                        )}
                         {/* Summary bar */}
                         <div className="flex items-center justify-between px-3 py-2 bg-muted/40 border-b text-xs text-muted-foreground">
                           <span className="font-medium text-foreground">{filteredStudents.length} students</span>
@@ -5532,7 +5572,8 @@ export default function AdminDashboard() {
                           <Button
                             className="w-full sm:w-auto h-9 px-6 font-medium"
                             onClick={handleSaveAllScores}
-                            disabled={updateScoresMutation.isPending || isLoadingAssessments || !scoresTerm || !scoresSession}
+                            disabled={updateScoresMutation.isPending || isLoadingAssessments || isScoreRosterLoading ||
+                              scoreRosterError || !scoreEntryRoster || !scoresTerm || !scoresSession}
                           >
                             {updateScoresMutation.isPending ? (
                               <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving…</>
