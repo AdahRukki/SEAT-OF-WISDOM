@@ -35,8 +35,14 @@ The approved source is `Seat_of_Wisdom_Report_Card_Comment_Library_Playgroup_to_
 - [ ] Existing historical/legacy report records remain available. No migration auto-backfills newly authored comments into past issued reports.
 
 ## Security, performance and deployment
-- [ ] Sub-admin with Scores permission can select teacher comments for their own school only.
-- [ ] A sub-admin without Scores/Reports permission is denied. A sub-admin from school 1 cannot fetch school 2's student selections.
+- [ ] **Default deny:** a brand-new teacher/sub-admin user, and a legacy user with null/empty permissions, does not see the Comments section even if they have the Scores tab.
+- [ ] Main admin can open Settings > Users > Manage Access on a specific staff account and approve the **Allow Teacher Report Card Comments** checkbox. After staff refreshes/signs in again, only that approved teacher can open the dropdown.
+- [ ] Sub-admin with only Scores or Reports permission (without the new approval flag) receives HTTP 403 from both GET and PUT report-comments routes, not merely a hidden UI.
+- [ ] Approved sub-admin with Scores or Reports plus report_comments_teacher_access can choose teacher remarks only within their own branch.
+- [ ] Approved sub-admin receives no principal option list, existing principal ID or principal suggestion data, and cannot write principal remarks even by directly calling the API.
+- [ ] Only main admin may approve or revoke the comments permission; sub-admins (even with Users tab) cannot enable it for themselves or colleagues via either user-update route.
+- [ ] Revoke the permission while a staff session is active: a new GET or PUT request must immediately return 403; refreshing the page should remove the Comments section.
+- [ ] A sub-admin without Scores/Reports permission is denied despite any stale approval flag. A sub-admin from school 1 cannot fetch school 2's student selections.
 - [ ] Check a 50-student class for usable dropdowns and adequate display on Android/mobile.
 - [ ] Run `npm ci`, `npm run check`, `npm run build`; test schema migration, report generation, and rollback on staging.
 - [ ] Do **not** merge or deploy this draft branch until full test coverage is completed.
