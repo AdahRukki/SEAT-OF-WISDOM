@@ -407,12 +407,12 @@ function ClassTuitionBreakdownDialog({
     (data?.classBreakdown ?? []).map(row => ({...row, name: row.className}))
   );
   const totals = {
-    activeStudentCount: data?.entries.length ?? 0,
-    expectedTuition: data?.summary.totalFees ?? 0,
-    tuitionCollected: data?.summary.actualTuitionCollected ?? 0,
-    outstanding: data?.summary.totalOutstanding ?? 0,
+    activeStudentCount: data?.entries?.length ?? 0,
+    expectedTuition: data?.summary?.totalFees ?? 0,
+    tuitionCollected: data?.summary?.actualTuitionCollected ?? 0,
+    outstanding: data?.summary?.totalOutstanding ?? 0,
   };
-  const totalRate = data?.summary.collectionRate ?? null;
+  const totalRate = data?.summary?.collectionRate ?? null;
 
   const fmt = (n: number) => `₦${n.toLocaleString()}`;
 

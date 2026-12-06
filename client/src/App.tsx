@@ -227,14 +227,14 @@ function AppRoutes() {
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
+      <AppRenderBoundary><TooltipProvider>
         <AuthProvider>
           <Toaster />
           <OfflineBanner />
           <AppRenderBoundary><AppRoutes /></AppRenderBoundary>
           <UpdateBanner />
         </AuthProvider>
-      </TooltipProvider>
+      </TooltipProvider></AppRenderBoundary>
     </QueryClientProvider>
   );
 }

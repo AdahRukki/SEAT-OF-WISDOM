@@ -148,6 +148,7 @@ const swVersionPlugin = (): Plugin => ({
 });
 
 export default defineConfig({
+  define: { "import.meta.env.VITE_APP_BUILD_ID": JSON.stringify(buildVersion) },
   plugins: [
     react(),
     runtimeErrorOverlay(),

@@ -1065,21 +1065,21 @@ export class DatabaseStorage implements IStorage {
 
 
 
-  async getScoreSubjectRegistration(classId: string, subjectId: string, session: string): Promise<{ isOptional: boolean; studentIds: string[] }> {
-    const [cls] = await db.select({ name: classes.name }).from(classes)
+  async getScoreSubjectRegistration(classId: string, subjectId: string, session: string, connection: Pick<typeof db, "select"> = db): Promise<{ isOptional: boolean; studentIds: string[] }> {
+    const [cls] = await connection.select({ name: classes.name }).from(classes)
       .where(eq(classes.id, classId)).limit(1);
     if (!cls) throw new Error("Class not found");
     if (!(/-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls.name))) {
       return { isOptional: false, studentIds: [] };
     }
-    const [rule] = await db.select({ isOptional: classSubjectSessionSettings.isOptional })
+    const [rule] = await connection.select({ isOptional: classSubjectSessionSettings.isOptional })
       .from(classSubjectSessionSettings).where(and(
         eq(classSubjectSessionSettings.classId, classId),
         eq(classSubjectSessionSettings.subjectId, subjectId),
         eq(classSubjectSessionSettings.session, session),
       )).limit(1);
     if (!rule?.isOptional) return { isOptional: false, studentIds: [] };
-    const selections = await db.select({
+    const selections = await connection.select({
       studentId: studentSubjectRegistrations.studentId,
       subjectIds: studentSubjectRegistrations.subjectIds,
     }).from(studentSubjectRegistrations).where(and(
@@ -1093,7 +1093,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment> {
-    const [assignedSubject] = await db.select({ id: classSubjects.id }).from(classSubjects)
+    return db.transaction(async tx => {
+      // Serialise the natural assessment key across devices/replays without
+      // changing existing records or requiring a destructive uniqueness migration.
+      const key = JSON.stringify([assessmentData.studentId,assessmentData.subjectId,assessmentData.term,assessmentData.session]);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`);
+    const [assignedSubject] = await tx.select({ id: classSubjects.id }).from(classSubjects)
       .where(and(
         eq(classSubjects.classId, assessmentData.classId),
         eq(classSubjects.subjectId, assessmentData.subjectId),
@@ -1102,7 +1107,7 @@ export class DatabaseStorage implements IStorage {
       throw new Error("This subject is not assigned to the selected class. Scores were not changed.");
     }
     const eligibility = await this.getScoreSubjectRegistration(
-      assessmentData.classId, assessmentData.subjectId, assessmentData.session,
+      assessmentData.classId, assessmentData.subjectId, assessmentData.session, tx,
     );
     if (eligibility.isOptional && !eligibility.studentIds.includes(assessmentData.studentId)) {
       throw new Error("Student is not registered for this optional SS2/SS3 subject. Register the student before recording or correcting scores.");
@@ -1111,7 +1116,7 @@ export class DatabaseStorage implements IStorage {
     console.log("[DEBUG] ClassId specifically:", assessmentData.classId);
     
     // Check if assessment already exists
-    const [existing] = await db
+    const [existing] = await tx
       .select()
       .from(assessments)
       .where(
@@ -1135,7 +1140,7 @@ export class DatabaseStorage implements IStorage {
           //    student+session says they were promoted FROM the stored class, keep it —
           //    even if the school's session hasn't been advanced yet (promotion happens
           //    at end of Third Term, before the session rolls over).
-          const [ledger] = await db
+          const [ledger] = await tx
             .select({ id: promotionRecords.id })
             .from(promotionRecords)
             .where(
@@ -1150,11 +1155,11 @@ export class DatabaseStorage implements IStorage {
             classIdToStore = existing.classId;
           } else {
             // 2) Otherwise, still never re-file scores from a PAST session.
-            const [cls] = await db
+            const [cls] = await tx
               .select({ schoolId: classes.schoolId })
               .from(classes)
               .where(eq(classes.id, existing.classId));
-            const info = await this.getCurrentAcademicInfo(cls?.schoolId);
+            const info = await this.getCurrentAcademicInfo(cls?.schoolId, tx);
             if (!info.currentSession || existing.session !== info.currentSession) {
               classIdToStore = existing.classId; // past session: keep original class
             }
@@ -1181,7 +1186,7 @@ export class DatabaseStorage implements IStorage {
       const grade = calculateGrade(total).grade;
 
       // Update existing assessment with merged values
-      const [updated] = await db
+      const [updated] = await tx
         .update(assessments)
         .set({
           classId: classIdToStore,
@@ -1212,7 +1217,7 @@ export class DatabaseStorage implements IStorage {
       const total = ca1 + ca2 + examMark;
       const grade = calculateGrade(total).grade;
       // Create new assessment
-      const [assessment] = await db
+      const [assessment] = await tx
         .insert(assessments)
         .values({
           ...assessmentData,
@@ -1222,6 +1227,7 @@ export class DatabaseStorage implements IStorage {
         .returning();
       return assessment;
     }
+    });
   }
 
   async deleteAssessment(assessmentId: string): Promise<void> {
@@ -2714,14 +2720,14 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
-  async getCurrentAcademicInfo(schoolId?: string): Promise<{
+  async getCurrentAcademicInfo(schoolId?: string, connection: Pick<typeof db, "select"> = db): Promise<{
     currentSession: string | null;
     currentTerm: string | null;
   }> {
     try {
       // If schoolId provided, use that school's own term/session
       if (schoolId) {
-        const [school] = await db
+        const [school] = await connection
           .select({ currentTerm: schools.currentTerm, currentSession: schools.currentSession })
           .from(schools)
           .where(eq(schools.id, schoolId));
@@ -2731,12 +2737,12 @@ export class DatabaseStorage implements IStorage {
       }
 
       // Fall back to global active flags
-      const [activeSession] = await db
+      const [activeSession] = await connection
         .select()
         .from(academicSessions)
         .where(eq(academicSessions.isActive, true));
 
-      const [activeTerm] = await db
+      const [activeTerm] = await connection
         .select({
           termName: academicTerms.termName,
           sessionYear: academicSessions.sessionYear

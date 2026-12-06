@@ -48,7 +48,9 @@ export function OfflineBanner() {
         const stillPending = status.stillPendingFailures ?? 0;
         const networkFails = status.networkFailures ?? 0;
 
-        if (succeeded === 0 && dropped === 0 && stillPending === 0 && networkFails > 0) {
+        if (status.authenticationRequired) {
+          setFeedback({ kind:'error', message:'Sign in again to sync. Pending actions are preserved.' });
+        } else if (succeeded === 0 && dropped === 0 && stillPending === 0 && networkFails > 0) {
           setFeedback({
             kind: "error",
             message: `Still offline — ${networkFails} action${networkFails === 1 ? "" : "s"} kept for retry.`,
