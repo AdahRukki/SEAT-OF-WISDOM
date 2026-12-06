@@ -350,7 +350,7 @@ export interface IStorage {
   getStudentAttendance(studentId: string, term?: string, session?: string): Promise<Attendance[]>;
   getClassAttendance(classId: string, term: string, session: string): Promise<(Attendance & { student: StudentWithDetails })[]>;
   upsertAttendance(attendanceData: InsertAttendance): Promise<Attendance>;
-  getAttendanceByStudent(studentId: string, term: string, session: string): Promise<Attendance | undefined>;
+  getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined>;
 
   // Report Card operations
   getAllGeneratedReportCards(schoolId?: string): Promise<GeneratedReportCard[]>;
@@ -3341,13 +3341,15 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
-  async getAttendanceByStudent(studentId: string, term: string, session: string): Promise<Attendance | undefined> {
+  async getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined> {
+    const conditions = [
+      eq(attendance.studentId, studentId),
+      eq(attendance.term, term),
+      eq(attendance.session, session),
+    ];
+    if (classId) conditions.push(eq(attendance.classId, classId));
     const result = await db.select().from(attendance)
-      .where(and(
-        eq(attendance.studentId, studentId),
-        eq(attendance.term, term),
-        eq(attendance.session, session)
-      ))
+      .where(and(...conditions))
       .limit(1);
     return result[0];
   }
