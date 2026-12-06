@@ -1517,6 +1517,30 @@ export default function AdminDashboard() {
       refetchInterval: 15000, // Include records saved by another teacher/admin.
       refetchOnWindowFocus: true,
     });
+  // Percentages for every class in the Scores dropdown use the same
+  // backend calculation as the green bar for the selected class.
+  type ClassPickerProgressResponse = {
+    classes: Array<{ classId: string; percent: number; expectedRecords: number }>;
+  };
+  const { data: classPickerProgress, isLoading: classPickerProgressLoading } =
+    useQuery<ClassPickerProgressResponse>({
+      queryKey: ['/api/admin/score-entry/classes-progress', selectedSchoolId || user?.schoolId, scoresTerm, scoresSession],
+      queryFn: () => {
+        const params = new URLSearchParams({
+          term: scoresTerm,
+          session: scoresSession,
+          schoolId: selectedSchoolId || user?.schoolId || '',
+        });
+        return apiRequest(`/api/admin/score-entry/classes-progress?${params}`);
+      },
+      enabled: !!scoresTerm && !!scoresSession && !!(selectedSchoolId || user?.schoolId) && activeTab === 'scores',
+      refetchInterval: 60000,
+      refetchOnWindowFocus: true,
+    });
+  const classPickerPercentages = new Map<string, number>(
+    (classPickerProgress?.classes ?? []).map(item => [item.classId, item.percent]),
+  );
+
   type ScoreEntryRosterResponse = {
     isOptional: boolean;
     registeredStudentIds: string[];
@@ -2144,6 +2168,7 @@ export default function AdminDashboard() {
       // Green class-wide progress bar only advances after the server confirms
       // a successful save (offline-queued scores do not count yet).
       queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
       setScoreInputs({}); // Clear the input state after successful save
     },
     onError: (error) => {
@@ -3436,6 +3461,7 @@ export default function AdminDashboard() {
         queryKey: ['/api/admin/assessments'],
       });
       queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
     },
     onError: (error) => {
       toast({
@@ -3515,6 +3541,7 @@ export default function AdminDashboard() {
       });
       // Include all subjects changed by a multi-subject Excel upload.
       queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
       
       // Also invalidate specific subject query if available
       if (scoresSubjectId) {
@@ -5404,7 +5431,16 @@ export default function AdminDashboard() {
                       <SelectContent>
                         {sortClassesByOrder(classes).map((classItem) => (
                           <SelectItem key={classItem.id} value={classItem.id}>
-                            {classItem.name}
+                            <span className="flex w-full min-w-[150px] items-center justify-between gap-4 pr-5">
+                              <span className="truncate">{classItem.name}</span>
+                              {scoresTerm && scoresSession && (
+                                <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400">
+                                  {classPickerPercentages.has(classItem.id)
+                                    ? `${classPickerPercentages.get(classItem.id)}%`
+                                    : classPickerProgressLoading ? "…" : "—"}
+                                </span>
+                              )}
+                            </span>
                           </SelectItem>
                         ))}
                       </SelectContent>
