@@ -50,6 +50,7 @@ import {
   generatedReportCards,
   studentSubjectRegistrations,
   classSubjects,
+  classSubjectSessionSettings,
   calculateGrade,
 } from "@shared/schema";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
@@ -1256,7 +1257,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/classes/:classId/subjects', authenticate, requireAdmin, async (req, res) => {
     try {
       const { classId } = req.params;
-      const subjects = await storage.getClassSubjects(classId);
+      const session = typeof req.query.session === 'string' ? req.query.session : undefined;
+      const subjects = await storage.getClassSubjects(classId, session);
       res.json(subjects);
     } catch (error) {
       console.error("Get class subjects error:", error);
@@ -2575,7 +2577,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/classes/:classId/subjects', authenticate, requireAdmin, async (req, res) => {
     try {
       const { classId } = req.params;
-      const subjects = await storage.getClassSubjects(classId);
+      const session = typeof req.query.session === 'string' ? req.query.session : undefined;
+      const subjects = await storage.getClassSubjects(classId, session);
       res.json(subjects);
     } catch (error) {
       console.error("Get class subjects error:", error);
@@ -4296,7 +4299,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "This register is for SS2 and SS3 only" });
       const [availableSubjects, registrations, classStudents] = await Promise.all([
-        storage.getClassSubjects(classId),
+        storage.getClassSubjects(classId, session),
         db.select().from(studentSubjectRegistrations).where(and(
           eq(studentSubjectRegistrations.classId, classId),
           eq(studentSubjectRegistrations.session, session),
@@ -4342,10 +4345,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // The class's subject classification determines which subjects get student checkboxes.
-  app.patch("/api/admin/report-subjects/:classId/optional/:subjectId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+  app.patch("/api/admin/report-subjects/:classId/:session/optional/:subjectId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
     try {
       const actor = (req as any).user;
-      const { classId, subjectId } = req.params;
+      const { classId, subjectId, session } = req.params;
+      if (!session || !/^20\d\d\/20\d\d$/.test(session)) {
+        return res.status(400).json({ error: "A valid academic session is required" });
+      }
       const parsed = z.object({ isOptional: z.boolean() }).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "isOptional must be true or false" });
       const cls = await storage.getClassById(classId);
@@ -4354,23 +4360,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Class is outside your school" });
       }
       if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "Only SS2 and SS3 support optional subjects" });
-      const assigned = await storage.getClassSubjects(classId);
+      const assigned = await storage.getClassSubjects(classId, session);
       const old = assigned.find(s => s.id === subjectId);
       if (!old) return res.status(404).json({ error: "Subject is not assigned to this class" });
 
-      await db.update(classSubjects).set({ isOptional: parsed.data.isOptional }).where(and(
-        eq(classSubjects.classId, classId),
-        eq(classSubjects.subjectId, subjectId),
-      ));
+      // The classification belongs only to this academic session.
+      const [previous] = await db.select().from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.subjectId, subjectId),
+        eq(classSubjectSessionSettings.session, session),
+      )).limit(1);
+      if (previous) {
+        await db.update(classSubjectSessionSettings)
+          .set({ isOptional: parsed.data.isOptional, updatedAt: new Date() })
+          .where(eq(classSubjectSessionSettings.id, previous.id));
+      } else {
+        await db.insert(classSubjectSessionSettings).values({
+          classId, subjectId, session, isOptional: parsed.data.isOptional,
+        });
+      }
       await logActivity(req, {
         action: "classify_senior_subject",
         entityType: "subject",
         entityId: subjectId,
         schoolId: cls.schoolId ?? undefined,
-        previousData: { isOptional: old.isOptional },
-        newData: { classId, subjectId, isOptional: parsed.data.isOptional },
+        previousData: { session, isOptional: old.isOptional },
+        newData: { classId, subjectId, session, isOptional: parsed.data.isOptional },
       });
-      res.json({ success: true, classId, subjectId, isOptional: parsed.data.isOptional });
+      res.json({ success: true, classId, subjectId, session, isOptional: parsed.data.isOptional });
     } catch (error) {
       console.error("Failed to classify optional subject:", error);
       res.status(500).json({ error: "Could not update subject category" });
@@ -4391,7 +4408,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Class is outside your school" });
       }
       if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "Only SS2 and SS3 support elective registration" });
-      const assigned = await storage.getClassSubjects(classId);
+      const assigned = await storage.getClassSubjects(classId, session);
       const subject = assigned.find(s => s.id === subjectId);
       if (!subject || !subject.isOptional) {
         return res.status(400).json({ error: "Student registration is allowed only for an optional class subject" });
