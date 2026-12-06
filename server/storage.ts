@@ -1142,7 +1142,11 @@ export class DatabaseStorage implements IStorage {
         .filter(({ assessments: row }) =>
           subjectMap.has(row.subjectId) && (
             !isSenior || !subjectMap.get(row.subjectId) ||
-            (registration ? selectedOptionalIds.has(row.subjectId) : true)
+            (registration
+              ? (selectedOptionalIds.has(row.subjectId) ||
+                // Never hide legacy marked optional scores before an admin reconciles registration.
+                [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0))
+              : true)
           )
         )
         .map(({ assessments: row, subjects: subject }) => ({ ...row, subject: subject! }));
@@ -3500,6 +3504,11 @@ export class DatabaseStorage implements IStorage {
     const requiredSubjects = classSubjectsQuery
       .filter(row => row.subject != null && (!senior || !row.isOptional || selectedOptional.has(row.subject.id)))
       .map(row => row.subject!);
+    const unregisteredWithMarks = senior ? classSubjectsQuery
+      .filter(row => row.subject != null && row.isOptional && !selectedOptional.has(row.subject.id))
+      .filter(row => studentAssessments.some(a => a.subjectId === row.subject!.id &&
+        [a.firstCA, a.secondCA, a.exam].some(v => Number(v ?? 0) > 0)))
+      .map(row => "Review unregistered optional subject: " + row.subject!.name) : [];
     const missingSubjects = requiredSubjects.filter(subject => {
       const row = studentAssessments.find(a => a.subjectId === subject.id);
       return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
@@ -3507,8 +3516,8 @@ export class DatabaseStorage implements IStorage {
         Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
         Number(row.exam) < 0 || Number(row.exam) > 60;
     }).map(subject => subject.name);
-    const hasAllScores = requiredSubjects.length > 0 && missingSubjects.length === 0;
-    const adjustedMissingSubjects = missingSubjects;
+    const adjustedMissingSubjects = [...unregisteredWithMarks, ...missingSubjects];
+    const hasAllScores = requiredSubjects.length > 0 && adjustedMissingSubjects.length === 0;
 
     // Check attendance data
     const attendanceRecord = await db
@@ -3643,6 +3652,11 @@ export class DatabaseStorage implements IStorage {
       const requiredSubjects = classSubjectsQuery
         .filter(row => row.subject != null && (!senior || !row.isOptional || selectedOptional.has(row.subject.id)))
         .map(row => row.subject!);
+      const unregisteredWithMarks = senior ? classSubjectsQuery
+        .filter(row => row.subject != null && row.isOptional && !selectedOptional.has(row.subject.id))
+        .filter(row => studentAssessments.some(a => a.subjectId === row.subject!.id &&
+          [a.firstCA, a.secondCA, a.exam].some(v => Number(v ?? 0) > 0)))
+        .map(row => "Review unregistered optional subject: " + row.subject!.name) : [];
       const missingSubjects = requiredSubjects.filter(subject => {
         const row = studentAssessments.find(a => a.subjectId === subject.id);
         return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
@@ -3650,8 +3664,8 @@ export class DatabaseStorage implements IStorage {
           Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
           Number(row.exam) < 0 || Number(row.exam) > 60;
       }).map(subject => subject.name);
-      const hasAllScores = requiredSubjects.length > 0 && missingSubjects.length === 0;
-      const adjustedMissing = missingSubjects;
+      const adjustedMissing = [...unregisteredWithMarks, ...missingSubjects];
+      const hasAllScores = requiredSubjects.length > 0 && adjustedMissing.length === 0;
 
       const studentAttendance = allAttendance.find(a => a.studentId === student.id);
       const hasAttendance = !!studentAttendance && studentAttendance.totalDays > 0;
