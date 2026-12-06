@@ -2643,6 +2643,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/assessments', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
       const { classId, subjectId, term, session } = req.query;
+      const scoreClass = await storage.getClassById(classId as string);
+      const actor = (req as any).user;
+      if (!scoreClass || (actor.role === 'sub-admin' && scoreClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
       const assessments = await storage.getClassAssessments(
         classId as string,
         subjectId as string,
@@ -2678,6 +2683,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
             throw new Error(`Missing required fields for score ${i}: studentId, subjectId, or classId`);
           }
           
+          // Class restrictions apply to score-entry APIs, not only the UI.
+          const scopedClass = await storage.getClassById(scoreData.classId);
+          const actor = (req as any).user;
+          if (!scopedClass || (actor.role === 'sub-admin' && scopedClass.schoolId !== actor.schoolId)) {
+            throw new Error('Class is outside your school');
+          }
+
           // CRITICAL: Validate term and session are not empty to prevent data loss
           if (!scoreData.term || !scoreData.session || scoreData.term === '' || scoreData.session === '') {
             throw new Error(`Missing term or session for score ${i} - cannot save without term/session to prevent data loss`);
@@ -3110,6 +3122,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/assessments/:classId/:term/:session', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
       const { classId, term, session } = req.params;
+      const actor = (req as any).user;
+      const scopedClass = await storage.getClassById(classId);
+      if (!scopedClass || (actor.role === 'sub-admin' && scopedClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       const assessments = await storage.getAssessmentsByClassTermSession(classId, term, session);
       res.json(assessments);
     } catch (error) {
@@ -3158,8 +3175,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(assessments)
         .where(eq(assessments.id, assessmentId))
         .limit(1);
-      await storage.deleteAssessment(assessmentId);
+      const actor = (req as any).user;
       const assessmentClass = assessmentBefore?.classId ? await storage.getClassById(assessmentBefore.classId) : undefined;
+      if (!assessmentBefore) return res.status(404).json({ error: 'Assessment not found' });
+      if (!assessmentClass || (actor.role === 'sub-admin' && assessmentClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Assessment is outside your school' });
+      }
+      await storage.deleteAssessment(assessmentId);
       await logActivity(req, {
         action: 'delete_score',
         entityType: 'assessment',
@@ -3177,6 +3199,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/admin/assessments', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
       const assessmentData = addScoreSchema.parse(req.body);
+      const actor = (req as any).user;
+      const scopedClass = await storage.getClassById(assessmentData.classId);
+      if (!scopedClass || (actor.role === 'sub-admin' && scopedClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       
       console.log("[DEBUG] Assessment data received:", assessmentData);
       console.log("[DEBUG] Frontend classId being sent:", req.body.classId);
@@ -3221,6 +3248,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { classId, subjectId, term, session } = req.body;
+      const uploadClass = classId ? await storage.getClassById(classId) : undefined;
+      if (!uploadClass || (user.role === 'sub-admin' && uploadClass.schoolId !== user.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       if (!classId || !term || !session) {
         return res.status(400).json({ 
           error: "Missing required fields: classId, term, session" 
@@ -3361,7 +3392,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ? `Processed ${sheetsProcessed} subject(s), ${allResults.length} student scores uploaded`
         : `Processed ${allResults.length} students successfully`;
 
-      const uploadClass = await storage.getClassById(classId);
       await logActivity(req, {
         action: 'upload_scores',
         entityType: 'assessment',
@@ -3403,6 +3433,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { classId } = req.params;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (user.role === 'sub-admin' && cls.schoolId !== user.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       
       // Get students from the class
       const studentsInClass = await storage.getStudentsByClass(classId);
