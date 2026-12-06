@@ -289,6 +289,20 @@ export const generatedReportCards = pgTable("generated_report_cards", {
   isCurrent: boolean("is_current").notNull().default(false),
 });
 
+// Immutable official report versions. The snapshot contains the complete
+// display-ready report (scores, comments, attendance, behavior, subject stats,
+// branding) as issued. Changing live assessments never changes prior versions.
+export const reportCardVersions = pgTable("report_card_versions", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  reportCardId: uuid("report_card_id").notNull().references(() => generatedReportCards.id),
+  version: integer("version").notNull(),
+  isCurrent: boolean("is_current").notNull().default(true),
+  reason: text("reason").notNull(),
+  snapshot: jsonb("snapshot").notNull().$type<Record<string, unknown>>(),
+  issuedBy: uuid("issued_by").notNull().references(() => users.id),
+  issuedAt: timestamp("issued_at").defaultNow().notNull(),
+});
+
 // Promotion records — audit trail + idempotency guard for third-term promotions.
 // One row per promoted/graduated student. A bulk promotion for a school+session
 // may only happen once; individual promotions (e.g. previously-skipped students)
@@ -1093,6 +1107,7 @@ export type Attendance = typeof attendance.$inferSelect;
 export type InsertAttendance = z.infer<typeof insertAttendanceSchema>;
 export type AddAttendance = z.infer<typeof addAttendanceSchema>;
 
+export type ReportCardVersion = typeof reportCardVersions.$inferSelect;
 export type GeneratedReportCard = typeof generatedReportCards.$inferSelect;
 export type InsertGeneratedReportCard = z.infer<typeof insertGeneratedReportCardSchema>;
 
