@@ -180,10 +180,11 @@ export const queryClient = new QueryClient({
     queries: {
       queryFn: getQueryFn({ on401: "throw" }),
       refetchInterval: false,
-      refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 60,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+      staleTime: 60_000,
       retry: false,
-      gcTime: 1000 * 60 * 60 * 24,
+      gcTime: 10 * 60_000,
     },
     mutations: {
       retry: false,
@@ -191,10 +192,26 @@ export const queryClient = new QueryClient({
   },
 });
 
+// Reference lists change infrequently. Do not treat nested student or
+// score queries as reference data.
+for (const key of [
+  '/api/admin/schools', '/api/admin/subjects',
+  '/api/admin/academic-sessions', '/api/admin/academic-terms',
+  '/api/admin/fee-types',
+]) {
+  queryClient.setQueryDefaults([key], { staleTime: 30 * 60_000, refetchOnWindowFocus: false });
+}
+
+// Persist only public news. Pending writes have a separate offline queue.
+export function mayPersistReadQuery(queryKey: readonly unknown[]): boolean {
+  return queryKey.length === 1 && queryKey[0] === '/api/news';
+}
 if (typeof window !== 'undefined') {
+  // Retire the broad read cache without deleting pending writes or auth.
+  try { window.localStorage.removeItem('sowa_query_cache'); } catch {}
   const localStoragePersister = createSyncStoragePersister({
     storage: window.localStorage,
-    key: 'sowa_query_cache',
+    key: 'sowa_public_query_cache_v1',
     throttleTime: 1000,
   });
 
@@ -202,12 +219,10 @@ if (typeof window !== 'undefined') {
     queryClient,
     persister: localStoragePersister,
     maxAge: 1000 * 60 * 60 * 24,
-    buster: 'sowa-ledger-v3',
+    buster: 'sowa-public-only-v1',
     dehydrateOptions: {
-      // Management reports include names and mutable financial figures. Always
-      // fetch them for the current authenticated user; don't persist them offline.
       shouldDehydrateQuery: query => defaultShouldDehydrateQuery(query)
-        && !(typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('/api/admin/analytics/')),
+        && mayPersistReadQuery(query.queryKey),
     },
   });
 }
