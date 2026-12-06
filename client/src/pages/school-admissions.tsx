@@ -15,7 +15,7 @@ import { Sheet, SheetContent, SheetTrigger, SheetHeader, SheetTitle } from "@/co
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { GraduationCap, FileText, Calendar, DollarSign, Clock, CheckCircle, Phone, Mail, MapPin, Menu, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { publicRequest } from "@/lib/public-api";
 import academyLogo from "@assets/academy-logo.png";
 
 const admissionsFormSchema = z.object({
@@ -64,7 +64,7 @@ export default function SchoolAdmissions() {
         parentEmail: data.parentEmail || undefined,
         specialNeeds: data.specialNeeds || undefined,
       };
-      return apiRequest("/api/public/admissions", { method: "POST", body: payload });
+      return publicRequest("/api/public/admissions", { method: "POST", body: payload });
     },
     onSuccess: () => {
       setSubmitted(true);

@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
 import { useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { publicRequest } from "@/lib/public-api";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ export default function ResetPassword() {
         description: "The password reset link is invalid or missing the token.",
         variant: "destructive",
       });
-      navigate('/login');
+      navigate('/portal/login');
     } else {
       setToken(resetToken);
     }
@@ -39,7 +39,7 @@ export default function ResetPassword() {
 
   const resetPasswordMutation = useMutation({
     mutationFn: async (data: { token: string; newPassword: string }) => {
-      return apiRequest('/api/auth/reset-password', {
+      return publicRequest('/api/auth/reset-password', {
         method: 'POST',
         body: data
       });
@@ -50,7 +50,7 @@ export default function ResetPassword() {
         title: "Password Reset Successful",
         description: "Your password has been reset successfully. Redirecting to login...",
       });
-      setTimeout(() => navigate('/login'), 2000);
+      setTimeout(() => navigate('/portal/login'), 2000);
     },
     onError: (error: any) => {
       toast({
@@ -270,7 +270,7 @@ export default function ResetPassword() {
                 <Button
                   type="button"
                   variant="ghost"
-                  onClick={() => navigate('/login')}
+                  onClick={() => navigate('/portal/login')}
                   className="text-sm text-gray-600 hover:text-blue-600 gap-2"
                   data-testid="link-back-to-login"
                 >

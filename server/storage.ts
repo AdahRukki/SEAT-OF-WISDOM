@@ -188,7 +188,7 @@ export interface IStorage {
   
   // News operations
   createNews(newsData: InsertNews): Promise<News>;
-  getAllNews(): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]>;
+  getAllNews(limit?: number): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]>;
   getAllPublishedNews(): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]>;
   deleteNews(newsId: string): Promise<void>;
   
@@ -3810,8 +3810,8 @@ export class DatabaseStorage implements IStorage {
     return newsItem;
   }
 
-  async getAllNews(): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]> {
-    const result = await db
+  async getAllNews(limit?: number): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]> {
+    const query = db
       .select({
         id: news.id,
         title: news.title,
@@ -3838,6 +3838,7 @@ export class DatabaseStorage implements IStorage {
       .leftJoin(users, eq(news.authorId, users.id))
       .orderBy(desc(news.publishedAt));
 
+    const result = await (limit === undefined ? query : query.limit(limit));
     return result.map(row => ({
       ...row,
       author: row.author as Omit<User, 'password' | 'passwordUpdatedAt'>

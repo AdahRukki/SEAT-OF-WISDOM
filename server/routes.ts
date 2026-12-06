@@ -5711,7 +5711,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const objectStorageService = new ObjectStorageService();
     
     try {
-      const newsItems = await storage.getAllNews();
+      // The homepage requests only six entries. Apply the bound in PostgreSQL
+      // before generating any image URLs, not after downloading all articles.
+      const rawLimit = req.query.limit;
+      const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+      if (rawLimit !== undefined && (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit) ||
+          !Number.isInteger(limit) || limit! < 1 || limit! > 50)) {
+        return res.status(400).json({ error: "limit must be an integer between 1 and 50" });
+      }
+      const newsItems = await storage.getAllNews(limit);
       
       // Generate signed URLs for images
       const newsWithSignedUrls = await Promise.all(
