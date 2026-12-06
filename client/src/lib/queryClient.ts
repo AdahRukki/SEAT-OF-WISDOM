@@ -1,7 +1,9 @@
-import { QueryClient, QueryFunction, defaultShouldDehydrateQuery } from "@tanstack/react-query";
-import { persistQueryClient } from "@tanstack/react-query-persist-client";
-import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
-import { enqueueOperation, generateClientRequestId } from "./offline-queue";
+import { QueryClient, QueryFunction, onlineManager } from "@tanstack/react-query";
+import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
+import { getSessionUserId, clearSessionCredentials } from './offline-session';
+import { fetchWithTimeout } from './request';
+import { reportApiFailure, reportApiResponse, shouldCheckConnectivity } from './connectivity';
+import { enqueueOperation, generateClientRequestId, processOfflineQueue } from "./offline-queue";
 
 export class OfflineQueuedError extends Error {
   queued = true;
@@ -23,18 +25,6 @@ async function throwIfResNotOk(res: Response) {
   }
 }
 
-function dispatchOffline() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('app:api-offline'));
-  }
-}
-
-function dispatchOnline() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('app:api-online'));
-  }
-}
-
 // Detects the offline stub returned by the service worker (503 + JSON marker).
 async function isOfflineStub(res: Response): Promise<boolean> {
   if (res.status !== 503) return false;
@@ -47,13 +37,7 @@ async function isOfflineStub(res: Response): Promise<boolean> {
   }
 }
 
-function clearAuthOnly() {
-  localStorage.removeItem('auth_token');
-  localStorage.removeItem('firebase_token');
-  localStorage.removeItem('user_data');
-  localStorage.removeItem('auth_user');
-  sessionStorage.clear();
-}
+const clearAuthOnly = clearSessionCredentials;
 
 export async function apiRequest(
   url: string,
@@ -85,15 +69,15 @@ export async function apiRequest(
 
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await fetchWithTimeout(url, {
       method,
       headers,
       body: isFormData ? options!.body as FormData : (requestBody ? JSON.stringify(requestBody) : undefined),
       credentials: "include",
     });
   } catch (err) {
-    if (err instanceof TypeError) {
-      dispatchOffline();
+    if (shouldCheckConnectivity(err)) {
+      reportApiFailure();
       if (isWriteMethod(method) && !isFormData) {
         enqueueOperation(url, method, requestBody, 'generic');
         throw new OfflineQueuedError();
@@ -102,14 +86,13 @@ export async function apiRequest(
     throw err;
   }
 
-  if (await isOfflineStub(res)) {
-    dispatchOffline();
+  const offlineStub = await isOfflineStub(res);
+  reportApiResponse(res, offlineStub);
+  if (offlineStub) {
     if (isWriteMethod(method) && !isFormData) {
       enqueueOperation(url, method, requestBody, 'generic');
       throw new OfflineQueuedError();
     }
-  } else if (res.ok) {
-    dispatchOnline();
   }
 
   if (res.status === 401) {
@@ -127,7 +110,7 @@ export const getQueryFn: <T>(options: {
   on401: UnauthorizedBehavior;
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
-  async ({ queryKey }) => {
+  async ({ queryKey, signal }) => {
     const token = localStorage.getItem('auth_token');
     const headers: Record<string, string> = {};
     
@@ -137,25 +120,21 @@ export const getQueryFn: <T>(options: {
 
     let res: Response;
     try {
-      res = await fetch(queryKey.join("") as string, {
+      res = await fetchWithTimeout(queryKey.join("") as string, {
+        signal,
         headers,
         credentials: "include",
       });
     } catch (err) {
-      // Only swallow genuine network/offline errors (TypeError: Failed to fetch).
-      // Rethrow anything unexpected so real bugs are not silently hidden.
-      if (err instanceof TypeError) {
-        dispatchOffline();
-        return undefined as T;
+      // React Query cancels obsolete requests on navigation. That is not a
+      // connectivity failure. A real timeout or transport error merits a probe.
+      if (shouldCheckConnectivity(err, signal)) {
+        reportApiFailure();
       }
       throw err;
     }
 
-    if (await isOfflineStub(res)) {
-      dispatchOffline();
-    } else if (res.ok) {
-      dispatchOnline();
-    }
+    if (!signal?.aborted) reportApiResponse(res, await isOfflineStub(res));
 
     if (res.status === 401) {
       clearAuthOnly();
@@ -179,11 +158,14 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       queryFn: getQueryFn({ on401: "throw" }),
+      // Poll only features that explicitly need live progress.
       refetchInterval: false,
-      refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 60,
+      refetchIntervalInBackground: false,
+      refetchOnReconnect: true,
+      refetchOnWindowFocus: true,
+      staleTime: DATA_FRESHNESS_MS,
       retry: false,
-      gcTime: 1000 * 60 * 60 * 24,
+      gcTime: 10 * 60_000,
     },
     mutations: {
       retry: false,
@@ -191,23 +173,29 @@ export const queryClient = new QueryClient({
   },
 });
 
-if (typeof window !== 'undefined') {
-  const localStoragePersister = createSyncStoragePersister({
-    storage: window.localStorage,
-    key: 'sowa_query_cache',
-    throttleTime: 1000,
-  });
-
-  persistQueryClient({
-    queryClient,
-    persister: localStoragePersister,
-    maxAge: 1000 * 60 * 60 * 24,
-    buster: 'sowa-ledger-v3',
-    dehydrateOptions: {
-      // Management reports include names and mutable financial figures. Always
-      // fetch them for the current authenticated user; don't persist them offline.
-      shouldDehydrateQuery: query => defaultShouldDehydrateQuery(query)
-        && !(typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('/api/admin/analytics/')),
-    },
+// Stable metadata need not compete with live operational records.
+for (const key of [
+  '/api/admin/schools', '/api/admin/subjects', '/api/admin/academic-sessions',
+  '/api/admin/academic-terms', '/api/admin/fee-types',
+]) {
+  queryClient.setQueryDefaults([key], {
+    staleTime: 30 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
   });
 }
+
+export const setQueryCacheUser = bindUserQueryCache(queryClient, getSessionUserId());
+
+// Replays get the first network opportunity on reconnect. Mounted queries then
+// refetch through React Query; failed local work remains queued for retry.
+onlineManager.setEventListener(setOnline => {
+  const online = () => { void processOfflineQueue().finally(() => setOnline(true)); };
+  const offline = () => setOnline(false);
+  window.addEventListener('online', online);
+  window.addEventListener('offline', offline);
+  return () => {
+    window.removeEventListener('online', online);
+    window.removeEventListener('offline', offline);
+  };
+});

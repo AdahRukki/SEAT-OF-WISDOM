@@ -10,7 +10,7 @@
 export interface PermissionDef {
   key: string;
   label: string;
-  group: "Tabs" | "Students" | "Finance";
+  group: "Tabs" | "Students" | "Finance" | "Reports";
 }
 
 // Tabs shown in the sub-admin dashboard nav. At least one must always be enabled.
@@ -38,12 +38,15 @@ export const FEATURE_PERMISSIONS: PermissionDef[] = [
   { key: "finance_class_tuition_breakdown", label: "Class Tuition Breakdown", group: "Finance" },
   { key: "finance_fee_types_management", label: "Fee Types Management", group: "Finance" },
   { key: "finance_bank_reconciliation", label: "Bank Statement Reconciliation", group: "Finance" },
+  { key: "report_comments_teacher_access", label: "Allow Teacher Report Card Comments", group: "Reports" },
 ];
 
 export const ALL_PERMISSIONS: PermissionDef[] = [...TAB_PERMISSIONS, ...FEATURE_PERMISSIONS];
 export const ALL_PERMISSION_KEYS: string[] = ALL_PERMISSIONS.map((p) => p.key);
 export const TAB_PERMISSION_KEYS: string[] = TAB_PERMISSIONS.map((p) => p.key);
 
+// Teacher report-card comment access is NEVER a legacy default. Only a main
+// administrator can grant the report_comments_teacher_access flag per account.
 // Matches the sub-admin experience prior to Task #152: Students/Scores/Grading/Finance
 // tabs visible, everything else (Overview, Reports, Users, News, Inquiries, and all
 // granular feature toggles) hidden.
