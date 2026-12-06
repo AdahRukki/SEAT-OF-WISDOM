@@ -5474,7 +5474,7 @@ export default function AdminDashboard() {
 
                 {/* Class teacher remarks are selected once per student/term,
                     independent of the subject currently open in Score Entry. */}
-                {scoresClassId && scoresTerm && scoresSession && (
+                {scoresClassId && scoresTerm && scoresSession && perm('report_comments_teacher_access') && (
                   <div className="mb-4">
                     <ReportCommentSelector
                       key={`${scoresClassId}-${scoresTerm}-${scoresSession}`}
@@ -6505,6 +6505,15 @@ export default function AdminDashboard() {
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-6 py-2">
+                  <div className="rounded-md border p-3 space-y-1">
+                    <p className="text-sm font-semibold">Teacher Report Card Comments</p>
+                    <p className="text-xs text-muted-foreground">
+                      Hidden from staff by default. Tick “Allow Teacher Report Card Comments”
+                      below only for the specific user you want to approve.
+                      This permission controls access separately from Scores and Reports.
+                      Principal remarks remain main-administrator only.
+                    </p>
+                  </div>
                   <div>
                     <h4 className="text-sm font-semibold mb-2">Tabs</h4>
                     <div className="grid grid-cols-2 gap-2">
