@@ -47,6 +47,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Calendar as DatePicker } from "@/components/ui/calendar";
 import {
   Popover,
@@ -110,6 +111,7 @@ interface GeneratedReportCard {
   attendancePercentage?: string;
   generatedAt: string;
   generatedBy: string;
+  issuedVersion?: number | null;
 }
 
 export function ReportCardManagement({
@@ -249,6 +251,24 @@ export function ReportCardManagement({
         variant: "destructive",
       });
     },
+  });
+
+  // A revision is a new immutable official copy, not an edit of the old report.
+  const reviseReportMutation = useMutation({
+    mutationFn: (input: { reportId: string; reason: string }) =>
+      apiRequest(`/api/admin/report-versions/${input.reportId}/revise`, {
+        method: "POST", body: { reason: input.reason },
+      }),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/admin/generated-reports", activeSchoolId] });
+      setRevisionReport(null);
+      setRevisionReason("");
+      toast({ title: "Revised report approved", description: `Issued version ${result.version}. Earlier versions are preserved.` });
+    },
+    onError: (error: Error) => toast({
+      title: "Revision failed", description: error.message || "Could not issue revised report",
+      variant: "destructive",
+    }),
   });
 
   // Bulk clear reports mutation
@@ -391,6 +411,8 @@ export function ReportCardManagement({
 
   // Tab state — resets on navigation away (component unmount/remount)
   const [activeTab, setActiveTab] = useState("validate");
+  const [revisionReport, setRevisionReport] = useState<GeneratedReportCard | null>(null);
+  const [revisionReason, setRevisionReason] = useState("");
 
   // Per-student validation list status filter
   const [studentStatusFilter, setStudentStatusFilter] = useState<"all" | "ready" | "incomplete">("all");
@@ -1520,6 +1542,32 @@ export function ReportCardManagement({
   return (
     <div className="space-y-4">
       {/* Date Selection Dialog — lives outside tabs so it can open from either tab */}
+      <Dialog open={!!revisionReport} onOpenChange={(open) => { if (!open && !reviseReportMutation.isPending) setRevisionReport(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Issue a revised report card</DialogTitle>
+            <DialogDescription>
+              {revisionReport?.studentName} · {revisionReport?.term} · {revisionReport?.session}.
+              This creates a new official version using the currently corrected scores.
+              Previously issued versions will remain in the audit history.
+            </DialogDescription>
+          </DialogHeader>
+          <Label htmlFor="report-revision-reason">Reason for correction (required)</Label>
+          <Textarea id="report-revision-reason" value={revisionReason}
+            onChange={(e) => setRevisionReason(e.target.value)}
+            placeholder="Describe the score or information corrected and who approved it."
+            rows={4} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevisionReport(null)}
+              disabled={reviseReportMutation.isPending}>Cancel</Button>
+            <Button disabled={!revisionReport || revisionReason.trim().length < 10 || reviseReportMutation.isPending}
+              onClick={() => revisionReport && reviseReportMutation.mutate({ reportId: revisionReport.id, reason: revisionReason.trim() })}>
+              {reviseReportMutation.isPending ? "Issuing…" : "Approve revised version"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={showResumptionDateDialog} onOpenChange={setShowResumptionDateDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -2355,6 +2403,17 @@ export function ReportCardManagement({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {report.issuedVersion ? (
+                          <span className="text-[10px] text-muted-foreground">Official v{report.issuedVersion}</span>
+                        ) : (
+                          <span className="text-[10px] text-amber-600">Legacy</span>
+                        )}
+                        {user?.role === "admin" && !!report.issuedVersion && (
+                          <Button variant="outline" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => { setRevisionReport(report); setRevisionReason(""); }}>
+                            Revise
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -2364,7 +2423,7 @@ export function ReportCardManagement({
                           <Eye className="w-3.5 h-3.5 sm:mr-1" />
                           <span className="hidden sm:inline">View</span>
                         </Button>
-                        <AlertDialog>
+                        {!report.issuedVersion && <AlertDialog>
                           <AlertDialogTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-red-500 hover:text-red-700 hover:bg-red-50">
                               <Trash2 className="w-3.5 h-3.5" />
@@ -2388,7 +2447,7 @@ export function ReportCardManagement({
                               </AlertDialogAction>
                             </AlertDialogFooter>
                           </AlertDialogContent>
-                        </AlertDialog>
+                        </AlertDialog>}
                       </div>
                     </div>
                   ))}
