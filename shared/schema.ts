@@ -90,6 +90,8 @@ export const classSubjects = pgTable("class_subjects", {
   classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
   subjectId: uuid("subject_id").notNull().references(() => subjects.id, { onDelete: "cascade" }),
   customName: text("custom_name"),
+  // Only relevant for SS2 and SS3. Mandatory subjects require no individual selection.
+  isOptional: boolean("is_optional").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -179,6 +181,7 @@ export const studentSubjectRegistrations = pgTable("student_subject_registration
   studentId: uuid("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
   classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
   session: varchar("session", { length: 20 }).notNull(),
+  // Stores only selected OPTIONAL subjects; mandatory subjects come from class_subjects.
   subjectIds: jsonb("subject_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
   updatedBy: uuid("updated_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
