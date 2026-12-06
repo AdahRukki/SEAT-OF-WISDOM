@@ -8,7 +8,6 @@ export async function migrateSubjectManagement() {
     "subject-history-protection.sql",
     "master-subject-configuration.sql",
     "subject-preservation.sql",
-    "score-completion.sql",
   ];
   const scripts = await Promise.all(files.map(async file =>
     (await readFile(new URL("../server/" + file, import.meta.url), "utf8"))
@@ -26,6 +25,13 @@ export async function migrateSubjectManagement() {
     if (!applied.rows.length) {
       for (const script of scripts) await client.query(script);
       await client.query("INSERT INTO subject_management_migrations(version) VALUES(1)");
+    }
+    // Existing installations already have version 1; apply this additive
+    // migration separately rather than editing the previously recorded version.
+    const scoreCompletionApplied = await client.query("SELECT version FROM subject_management_migrations WHERE version=2");
+    if (!scoreCompletionApplied.rows.length) {
+      await client.query(await readFile(new URL("../server/score-completion.sql", import.meta.url), "utf8"));
+      await client.query("INSERT INTO subject_management_migrations(version) VALUES(2)");
     }
     await client.query("COMMIT");
   } catch (error) {

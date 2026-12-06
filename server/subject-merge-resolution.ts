@@ -23,9 +23,16 @@ export async function checkSubjectMergeRecovery(operationId: string) {
     `,[operationId]);
     if (!result.rows.length) throw new Error("Merge operation not found");
     const r = result.rows[0];
+    const normalize = (row: any) => {
+      if (row.confirmed_zero_mask == null) {
+        const { confirmed_zero_mask, ...remaining } = row;
+        return remaining;
+      }
+      return row;
+    };
     const unchanged = (original: any[], current: any[], remap: boolean) =>
-      stable(original.map(o=>remap?{...o,subject_id:r.target_id}:o).sort((a,b)=>a.id.localeCompare(b.id))) ===
-      stable([...current].sort((a,b)=>a.id.localeCompare(b.id)));
+      stable(original.map(o=>normalize(remap?{...o,subject_id:r.target_id}:o)).sort((a,b)=>a.id.localeCompare(b.id))) ===
+      stable(current.map(normalize).sort((a,b)=>a.id.localeCompare(b.id)));
     const reasons: string[] = [];
     if (r.later_merges) reasons.push("A subsequent merge affects these subjects");
     if (!unchanged(r.snapshot.assessments.filter((v:any)=>!(r.snapshot.archivedAssessmentIds??[]).includes(v.id)),r.current_assessments,true)) reasons.push("Assessments changed since merge");

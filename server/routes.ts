@@ -3518,6 +3518,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         firstCA: score.firstCA,
         secondCA: score.secondCA,
         exam: score.exam,
+        confirmedZeroMask: score.confirmedZeroMask,
       })));
     } catch (error) {
       console.error('Teacher assessments error:', error);

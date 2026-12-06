@@ -20,7 +20,9 @@ export async function recoverSubjectMerge(operationId: string, actorId: string) 
     for (const table of ["assessments","class_subjects","subjects"] as const) {
       const field = table==="class_subjects"?"assignments":table;
       const selector = table==="subjects"?"id":"subject_id";
-      const expected = table==="subjects"?"v":"v || jsonb_build_object('subject_id',$2::uuid)";
+      // Treat a missing new metadata column in a pre-migration archive as NULL.
+      const original = table==="assessments"?"(jsonb_build_object('confirmed_zero_mask',NULL::integer) || v)":"v";
+      const expected = table==="subjects"?original:`${original} || jsonb_build_object('subject_id',$2::uuid)`;
       const removed=table==="assessments"?m.snapshot.archivedAssessmentIds??[]:table==="class_subjects"?m.snapshot.consolidatedAssignmentIds??[]:[];
       const check = await client.query(`
         WITH expected AS (SELECT ${expected} AS row FROM jsonb_array_elements($3::jsonb) v),
@@ -48,7 +50,8 @@ export async function recoverSubjectMerge(operationId: string, actorId: string) 
         [JSON.stringify(m.snapshot[field])]);
       const removed=table==="assessments"?m.snapshot.archivedAssessmentIds??[]:m.snapshot.consolidatedAssignmentIds??[];
       if(removed.length)await client.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)`,[JSON.stringify(m.snapshot[field].filter((v:any)=>removed.includes(v.id)))]);
-      const verified = await client.query(`WITH expected AS (SELECT v AS row FROM jsonb_array_elements($3::jsonb) v),
+      const original = table==="assessments"?"(jsonb_build_object('confirmed_zero_mask',NULL::integer) || v)":"v";
+      const verified = await client.query(`WITH expected AS (SELECT ${original} AS row FROM jsonb_array_elements($3::jsonb) v),
         actual AS (SELECT to_jsonb(t) AS row FROM ${table} t WHERE subject_id IN ($1::uuid,$2::uuid))
         SELECT EXISTS ((SELECT row FROM expected EXCEPT ALL SELECT row FROM actual)
           UNION ALL (SELECT row FROM actual EXCEPT ALL SELECT row FROM expected)) AS mismatch`,

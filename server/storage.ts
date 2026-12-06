@@ -3493,6 +3493,7 @@ export class DatabaseStorage implements IStorage {
         firstCA: assessments.firstCA,
         secondCA: assessments.secondCA,
         exam: assessments.exam,
+        confirmedZeroMask: assessments.confirmedZeroMask,
         total: assessments.total,
         grade: assessments.grade,
         remark: assessments.remark,
