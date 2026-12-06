@@ -2586,6 +2586,59 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Subject-scoped score-entry roster. Mandatory subjects include all students,
+  // optional SS2/SS3 subjects include registered students only. Old scored rows
+  // are surfaced separately for reconciliation, never silently erased.
+  app.get('/api/admin/score-entry/roster', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const { classId, subjectId, session } = req.query as Record<string, string>;
+      if (!classId || !subjectId || !session) return res.status(400).json({ error: "classId, subjectId and session are required" });
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && actor.schoolId !== cls.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const [classStudents, eligibility, subjectList] = await Promise.all([
+        storage.getStudentsByClass(classId),
+        storage.getScoreSubjectRegistration(classId, subjectId, session),
+        storage.getClassSubjects(classId, session),
+      ]);
+      if (!subjectList.some(subject => subject.id === subjectId)) {
+        return res.status(404).json({ error: "Subject is not assigned to this class" });
+      }
+      const allowed = new Set(eligibility.studentIds);
+      const eligibleStudents = classStudents.filter(st => !eligibility.isOptional || allowed.has(st.id));
+      const missing = classStudents.filter(st => eligibility.isOptional && !allowed.has(st.id));
+      const existingRows = missing.length ? await db.select({
+        studentId: assessments.studentId,
+        firstCA: assessments.firstCA,
+        secondCA: assessments.secondCA,
+        exam: assessments.exam,
+      }).from(assessments).where(and(
+        eq(assessments.classId, classId),
+        eq(assessments.subjectId, subjectId),
+        eq(assessments.session, session),
+        inArray(assessments.studentId, missing.map(st => st.id)),
+      )) : [];
+      const marked = new Set(existingRows.filter(row =>
+        [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0)
+      ).map(row => row.studentId));
+      const brief = (st: typeof classStudents[number]) => ({
+        id: st.id, studentId: st.studentId,
+        name: [st.user.firstName, st.user.middleName, st.user.lastName].filter(Boolean).join(' '),
+      });
+      res.json({
+        isOptional: eligibility.isOptional,
+        classId, subjectId, session,
+        students: eligibleStudents.map(brief),
+        needsRegistration: missing.filter(st => marked.has(st.id)).map(brief),
+      });
+    } catch (error) {
+      console.error("Score-entry roster error:", error);
+      res.status(500).json({ error: "Failed to fetch score-entry roster" });
+    }
+  });
+
   // Get assessments for class and subject
   app.get('/api/admin/assessments', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
