@@ -479,21 +479,9 @@ export default function StudentDashboard() {
     enabled: !!profile && !!selectedTerm && !!selectedClass && !!selectedSession
   });
 
-  const calculateGrade = (total: number) => {
-    if (total >= 75) return { grade: 'A1', color: 'bg-green-600', remark: 'Excellent' };
-    if (total >= 70) return { grade: 'B2', color: 'bg-green-500', remark: 'Very Good' };
-    if (total >= 65) return { grade: 'B3', color: 'bg-blue-600', remark: 'Good' };
-    if (total >= 60) return { grade: 'C4', color: 'bg-blue-500', remark: 'Credit' };
-    if (total >= 55) return { grade: 'C5', color: 'bg-blue-400', remark: 'Credit' };
-    if (total >= 50) return { grade: 'C6', color: 'bg-yellow-600', remark: 'Credit' };
-    if (total >= 45) return { grade: 'D7', color: 'bg-yellow-500', remark: 'Pass' };
-    if (total >= 40) return { grade: 'E8', color: 'bg-orange-500', remark: 'Pass' };
-    return { grade: 'F9', color: 'bg-red-500', remark: 'Fail' };
-  };
-
   const calculateOverallAverage = () => {
     if (assessments.length === 0) return 0;
-    const total = assessments.reduce((acc, assessment) => acc + Number(assessment.total), 0);
+    const total = assessments.reduce((acc, a) => acc + Number(a.firstCA ?? 0) + Number(a.secondCA ?? 0) + Number(a.exam ?? 0), 0);
     return Math.round(total / assessments.length);
   };
 
@@ -789,6 +777,7 @@ export default function StudentDashboard() {
       logoUrl: school?.logoUrl || currentLogoUrl || null,
       subjects: subjectRows,
       attendanceDays: (attendanceData && attendanceData.totalDays > 0)
+        && !selectedClassObj?.ignoreAttendance
         ? { total: attendanceData.totalDays, present: attendanceData.presentDays }
         : null,
       behavioralRating: behavioralRating || null,
@@ -1215,7 +1204,7 @@ export default function StudentDashboard() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-[10px] sm:text-xs text-muted-foreground">Subjects</p>
-                    <p className="text-lg sm:text-xl font-bold">{assessments.filter(a => a.total > 0).length}</p>
+                    <p className="text-lg sm:text-xl font-bold">{assessments.length}</p>
                   </div>
                   <BookOpen className="h-4 w-4 sm:h-5 sm:w-5 text-muted-foreground" />
                 </div>
