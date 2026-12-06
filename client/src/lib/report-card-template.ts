@@ -75,7 +75,8 @@ export function getBehavioralInterpretationText(rating: {
     rating.respectPoliteness,
     rating.participationTeamwork,
     rating.responsibility,
-  ].map(v => (v != null ? v : 3));
+  ].filter((v): v is number => v != null && v >= 1 && v <= 5);
+  if (vals.length === 0) return '';
   const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
   if (avg >= 4.5) return 'Excellent Behavior';
   if (avg >= 3.5) return 'Very Good Behavior';
@@ -148,11 +149,11 @@ export function generateReportCardHtml(params: ReportCardParams): string {
 
   const behavioralContent = behavioralRating ? `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Attendance/Punctuality</span><span style="font-weight:700;">${getRatingText(behavioralRating.attendancePunctuality || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Neatness/Organization</span><span style="font-weight:700;">${getRatingText(behavioralRating.neatnessOrganization || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Respect/Politeness</span><span style="font-weight:700;">${getRatingText(behavioralRating.respectPoliteness || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Participation/Teamwork</span><span style="font-weight:700;">${getRatingText(behavioralRating.participationTeamwork || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;"><span>Responsibility</span><span style="font-weight:700;">${getRatingText(behavioralRating.responsibility || 3)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Attendance/Punctuality</span><span style="font-weight:700;">${getRatingText(behavioralRating.attendancePunctuality ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Neatness/Organization</span><span style="font-weight:700;">${getRatingText(behavioralRating.neatnessOrganization ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Respect/Politeness</span><span style="font-weight:700;">${getRatingText(behavioralRating.respectPoliteness ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Participation/Teamwork</span><span style="font-weight:700;">${getRatingText(behavioralRating.participationTeamwork ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;"><span>Responsibility</span><span style="font-weight:700;">${getRatingText(behavioralRating.responsibility ?? 0)}</span></div>
     </div>
     ${behavioralInterpretation ? `<div style="text-align:center;margin-top:6px;font-size:9px;font-weight:700;color:#1e3a8a;">${behavioralInterpretation}</div>` : ''}
   ` : `<div style="font-size:9px;color:#64748b;font-style:italic;">No behavioral data recorded.</div>`;
