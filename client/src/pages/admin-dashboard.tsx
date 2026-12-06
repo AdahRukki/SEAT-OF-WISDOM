@@ -1473,22 +1473,35 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     enabled: !!selectedClassForDetails?.id 
   });
 
-  // Load the existing class-wide subject register only when requested in Scores.
-  // Keep its existing report-management authorization; teachers are not granted edits.
+  // Subject registration belongs to Class Details, not score entry or reports.
   const [openSubjectRegisterKey, setOpenSubjectRegisterKey] = useState("");
-  const selectedScoreClass = classes.find(cls => cls.id === scoresClassId);
-  const seniorScoreClass = !!selectedScoreClass && (
-    /-SS[23]$/i.test(selectedScoreClass.id) ||
-    /S\.?S\.?S?\.?\s*[23]\b/i.test(selectedScoreClass.name)
+  const registerClassId = selectedClassForDetails?.id || "";
+  const registerSchoolId = selectedClassForDetails?.schoolId;
+  const seniorRegisterClass = !!selectedClassForDetails && (
+    /-SS[23]$/i.test(selectedClassForDetails.id) ||
+    /S\.?S\.?S?\.?\s*[23]\b/i.test(selectedClassForDetails.name)
   );
-  const subjectRegisterKey = JSON.stringify([scoresClassId, scoresSession]);
-  const subjectRegisterAvailable = scoresPageActive && seniorScoreClass && !!scoresSession && perm('tab_reports');
-  const subjectRegisterOpen = subjectRegisterAvailable && openSubjectRegisterKey === subjectRegisterKey;
+  const subjectRegisterAvailable = isClassDetailsDialogOpen && classDetailsTab === "subjects" &&
+    seniorRegisterClass && perm('tab_reports');
+  const registerAcademicInfo = useQuery<{ currentSession: string | null; currentTerm: string | null }>({
+    queryKey: ['/api/current-academic-info', registerSchoolId],
+    queryFn: () => apiRequest(`/api/current-academic-info?schoolId=${encodeURIComponent(registerSchoolId || "")}`),
+    enabled: subjectRegisterAvailable && !!registerSchoolId,
+  });
+  // The existing registration API uses current class membership, not a historical roster.
+  // Use the selected school's current session; never guess or use the Scores filter.
+  const registerSession = registerAcademicInfo.data?.currentSession || "";
+  const subjectRegisterKey = JSON.stringify([registerClassId, registerSession]);
+  const subjectRegisterOpen = subjectRegisterAvailable && !!registerSession &&
+    openSubjectRegisterKey === subjectRegisterKey;
   const subjectRegisterStudentsQuery = useQuery<StudentWithDetails[]>({
-    queryKey: [`/api/admin/students/class/${scoresClassId}`],
-    queryFn: () => apiRequest(`/api/admin/students/class/${scoresClassId}`),
+    queryKey: [`/api/admin/students/class/${registerClassId}`],
+    queryFn: () => apiRequest(`/api/admin/students/class/${registerClassId}`),
     enabled: subjectRegisterOpen,
   });
+  useEffect(() => {
+    if (!subjectRegisterAvailable) setOpenSubjectRegisterKey("");
+  }, [subjectRegisterAvailable]);
 
   // Class subjects query for scores
   const { data: classSubjects = [] } = useQuery<(Subject & { isOptional?: boolean })[]>({
@@ -3788,6 +3801,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
   const openClassDetails = (classItem: Class) => {
     setSelectedClassForDetails(classItem);
+    setClassDetailsTab("subjects");
+    setOpenSubjectRegisterKey("");
     setIsClassDetailsDialogOpen(true);
   };
 
@@ -5385,45 +5400,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     </Select>
                   </div>
                 </div>
-
-                {subjectRegisterAvailable && (
-                  <div className="mb-4 space-y-3">
-                    <Button type="button" variant="outline" size="sm"
-                      data-testid="toggle-senior-subject-register"
-                      aria-expanded={subjectRegisterOpen}
-                      onClick={() => setOpenSubjectRegisterKey(subjectRegisterOpen ? "" : subjectRegisterKey)}>
-                      {subjectRegisterOpen ? "Close Subject Register" : "Manage Optional Subjects"}
-                    </Button>
-                    {subjectRegisterOpen && (
-                      subjectRegisterStudentsQuery.isError ? (
-                        <div role="alert" className="rounded-md border p-3 text-sm">
-                          Unable to load the class register.
-                          <Button variant="outline" size="sm" className="ml-2" onClick={() => void subjectRegisterStudentsQuery.refetch()}>Retry</Button>
-                        </div>
-                      ) : !subjectRegisterStudentsQuery.isSuccess ? (
-                        <div role="status" aria-label="Loading class register" className="space-y-2 rounded-md border p-3">
-                          {[0, 1, 2].map(i => <div key={i} className="h-5 w-full rounded bg-muted animate-pulse motion-reduce:animate-none" />)}
-                        </div>
-                      ) : (
-                        <SeniorSubjectRegistration
-                          key={subjectRegisterKey}
-                          classId={scoresClassId}
-                          session={scoresSession}
-                          students={subjectRegisterStudentsQuery.data}
-                          onSaved={() => {
-                            // Refresh the score sheet and both progress displays immediately.
-                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/classes', scoresClassId, scoresSession, 'score-subjects'] });
-                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/roster', scoresClassId] });
-                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress', scoresClassId] });
-                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
-                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/subjects'] });
-                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/score-entry'] });
-                          }}
-                        />
-                      )
-                    )}
-                  </div>
-                )}
 
                 {/* Class teacher remarks are selected once per student/term,
                     independent of the subject currently open in Score Entry. */}
@@ -7047,7 +7023,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
               {/* Subjects Section */}
               <div className={classDetailsTab === "subjects" ? "space-y-4" : "hidden"}>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <h3 className="text-lg font-semibold">Class Subjects</h3>
+                  <h3 className="text-lg font-semibold">Subject Overview</h3>
                   <div className="flex flex-wrap gap-2">
                     <TooltipProvider>
                       <Tooltip>
@@ -7096,6 +7072,55 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </div>
                 </div>
                 
+                {subjectRegisterAvailable && (
+                  <div className="space-y-3 rounded-lg border p-3">
+                    <Button type="button" variant="outline" size="sm"
+                      data-testid="toggle-senior-subject-register"
+                      aria-expanded={subjectRegisterOpen}
+                      disabled={!registerSession || registerAcademicInfo.isError}
+                      onClick={() => setOpenSubjectRegisterKey(subjectRegisterOpen ? "" : subjectRegisterKey)}>
+                      {subjectRegisterOpen ? "Close Subject Register" : "Manage Optional Subjects"}
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      {registerAcademicInfo.isError ? "Unable to load the academic session." :
+                        registerAcademicInfo.isLoading ? "Checking academic session…" :
+                        registerSession ? `Current academic session: ${registerSession}` : "Set the school's current academic session before registering optional subjects."}
+                    </p>
+                    {registerAcademicInfo.isError && (
+                      <Button variant="outline" size="sm" onClick={() => void registerAcademicInfo.refetch()}>Retry session</Button>
+                    )}
+                    {subjectRegisterOpen && (
+                      subjectRegisterStudentsQuery.isError ? (
+                        <div role="alert" className="rounded-md border p-3 text-sm">
+                          Unable to load the class register.
+                          <Button variant="outline" size="sm" className="ml-2" onClick={() => void subjectRegisterStudentsQuery.refetch()}>Retry</Button>
+                        </div>
+                      ) : !subjectRegisterStudentsQuery.isSuccess ? (
+                        <div role="status" aria-label="Loading class register" className="space-y-2 rounded-md border p-3">
+                          {[0, 1, 2].map(i => <div key={i} className="h-5 w-full rounded bg-muted animate-pulse motion-reduce:animate-none" />)}
+                        </div>
+                      ) : (
+                        <SeniorSubjectRegistration
+                          key={subjectRegisterKey}
+                          classId={registerClassId}
+                          session={registerSession}
+                          students={subjectRegisterStudentsQuery.data}
+                          onSaved={() => {
+                            // Refresh the class subjects, score rosters and report validation data.
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/classes', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/report-subjects', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/roster', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/subjects'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/score-entry'] });
+                          }}
+                        />
+                      )
+                    )}
+                  </div>
+                )}
+
                 {/* Display current subjects */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {selectedClassSubjects.map((subject) => (
