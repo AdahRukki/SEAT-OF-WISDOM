@@ -17,7 +17,17 @@ interface SubjectOption {
   isOptional: boolean;
 }
 interface Registration { studentId: string; subjectIds: string[] }
-interface RegistrationResponse { availableSubjects: SubjectOption[]; registrations: Registration[] }
+interface ExistingScoreEvidence {
+  studentId: string;
+  subjectId: string;
+  hasPositiveMark: boolean;
+  terms: string[];
+}
+interface RegistrationResponse {
+  availableSubjects: SubjectOption[];
+  registrations: Registration[];
+  existingScores: ExistingScoreEvidence[];
+}
 interface StudentOption { id: string; user: { firstName: string; lastName: string; middleName?: string | null } }
 
 export function SeniorSubjectRegistration({
@@ -50,6 +60,17 @@ export function SeniorSubjectRegistration({
       .filter(row => classStudentIds.has(row.studentId) && row.subjectIds.includes(selectedSubject))
       .map(row => row.studentId) || [];
   }, [data, selectedSubject, students]);
+  const evidence = useMemo(() => {
+    const rows = data?.existingScores || [];
+    return new Map(rows.filter(row => row.subjectId === selectedSubject)
+      .map(row => [row.studentId, row]));
+  }, [data, selectedSubject]);
+  const markedStudentIds = useMemo(
+    () => [...evidence.values()].filter(row => row.hasPositiveMark).map(row => row.studentId),
+    [evidence],
+  );
+  const zeroOnlyCount = [...evidence.values()].filter(row => !row.hasPositiveMark).length;
+  const markedNotSelected = markedStudentIds.filter(id => !selectedStudents.includes(id));
   const changed = [...selectedStudents].sort().join(",") !== [...existingSelection].sort().join(",");
   const filteredStudents = students.filter(st => (
     `${st.user.firstName} ${st.user.middleName || ""} ${st.user.lastName}`.toLowerCase().includes(search.toLowerCase())
@@ -163,6 +184,25 @@ export function SeniorSubjectRegistration({
               <Input value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Search student" className="w-full sm:w-56" />
             </div>
+            <div className="rounded-md border p-3 space-y-2">
+              <p className="text-sm font-medium">Previously recorded marks</p>
+              <p className="text-xs text-muted-foreground">
+                {markedStudentIds.length} student(s) have positive marks in this subject; {zeroOnlyCount}
+                have zero-only records that may be placeholders or genuine zero results.
+                No scores will be changed by subject registration.
+              </p>
+              {markedNotSelected.length > 0 && (
+                <p className="text-xs text-amber-700">
+                  {markedNotSelected.length} student(s) with recorded marks are unchecked.
+                  Saving is blocked until they are included or their scores are reviewed.
+                </p>
+              )}
+              <Button variant="outline" size="sm"
+                disabled={markedStudentIds.length === 0 || save.isPending || classification.isPending}
+                onClick={() => setSelectedStudents(current => [...new Set([...current, ...markedStudentIds])])}>
+                Suggest students from existing marks
+              </Button>
+            </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm"
                 disabled={save.isPending || classification.isPending || filteredStudents.length === 0}
@@ -186,7 +226,12 @@ export function SeniorSubjectRegistration({
                   <Checkbox checked={selectedStudents.includes(student.id)}
                     disabled={save.isPending || classification.isPending}
                     onCheckedChange={v => toggleStudent(student.id, v === true)} />
-                  <span>{student.user.firstName} {student.user.middleName || ""} {student.user.lastName}</span>
+                  <span className="flex-1">{student.user.firstName} {student.user.middleName || ""} {student.user.lastName}</span>
+                  {evidence.get(student.id)?.hasPositiveMark ? (
+                    <Badge variant="outline">Existing marks</Badge>
+                  ) : evidence.has(student.id) ? (
+                    <Badge variant="outline">Zero-only: review</Badge>
+                  ) : null}
                 </label>
               ))}
             </div>
@@ -194,7 +239,7 @@ export function SeniorSubjectRegistration({
               <p className="text-xs text-muted-foreground">
                 Unchecked students do not offer this optional subject. A recorded zero mark remains valid for selected students.
               </p>
-              <Button disabled={!selectedSubject || !changed || save.isPending || classification.isPending || isLoading}
+              <Button disabled={!selectedSubject || !changed || markedNotSelected.length > 0 || save.isPending || classification.isPending || isLoading}
                 onClick={() => save.mutate()}>
                 {save.isPending ? "Saving..." : "Save Subject Registration"}
               </Button>
