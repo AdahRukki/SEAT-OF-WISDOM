@@ -1,9 +1,9 @@
-import { QueryClient, QueryFunction, onlineManager } from "@tanstack/react-query";
+import { QueryClient, QueryFunction } from "@tanstack/react-query";
 import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
 import { getSessionUserId, clearSessionCredentials } from './offline-session';
 import { fetchWithTimeout } from './request';
 import { reportApiFailure, reportApiResponse, shouldCheckConnectivity } from './connectivity';
-import { enqueueOperation, generateClientRequestId, processOfflineQueue } from "./offline-queue";
+import { enqueueOperation, generateClientRequestId } from "./offline-queue";
 
 export class OfflineQueuedError extends Error {
   queued = true;
@@ -162,7 +162,7 @@ export const queryClient = new QueryClient({
       refetchInterval: false,
       refetchIntervalInBackground: false,
       refetchOnReconnect: true,
-      refetchOnWindowFocus: true,
+      refetchOnWindowFocus: false,
       staleTime: DATA_FRESHNESS_MS,
       retry: false,
       gcTime: 10 * 60_000,
@@ -186,20 +186,3 @@ for (const key of [
 }
 
 export const setQueryCacheUser = bindUserQueryCache(queryClient, getSessionUserId());
-
-// Replays get the first network opportunity on reconnect. Mounted queries then
-// refetch through React Query; failed local work remains queued for retry.
-onlineManager.setEventListener(setOnline => {
-  const online = () => {
-    // A portal module may briefly remain loaded during a route transition.
-    if (!/^\/portal(?:\/|$)/.test(window.location.pathname)) { setOnline(true); return; }
-    void processOfflineQueue().finally(() => setOnline(true));
-  };
-  const offline = () => setOnline(false);
-  window.addEventListener('online', online);
-  window.addEventListener('offline', offline);
-  return () => {
-    window.removeEventListener('online', online);
-    window.removeEventListener('offline', offline);
-  };
-});

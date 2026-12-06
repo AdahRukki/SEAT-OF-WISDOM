@@ -212,8 +212,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setOfflineUser(null);
 
         queryClient.setQueryData(['/api/auth/me'], data.user);
-
-        queryClient.invalidateQueries({ queryKey: ['/api/auth/me'] });
       }
     },
   });
@@ -259,7 +257,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Authentication is the authority for the new namespace. Retain this
     // freshly verified identity when switching away from a prior read cache.
     if (!isOfflineMode) queryClient.setQueryData(['/api/auth/me'], effectiveUser);
-    // Reconcile pending writes and active reads only; no warming unopened pages.
+    // Retry pending writes only; normal page reads are fetched on demand.
     return startBackgroundSync(queryClient);
   }, [effectiveUser?.id, token, queryClient]);
 

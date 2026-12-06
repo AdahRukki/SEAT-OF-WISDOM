@@ -35,7 +35,7 @@ test('production entry assets have correct MIME/cache headers; missing bundles r
   const login=Object.entries(manifest).find(([key])=>key.endsWith('src/pages/login.tsx'))[1];
   const worker=await(await fetch(base+'/service-worker.js')).text();
   assert.ok(worker.includes('/'+login.file),'Lazy login bundle must be precached for offline use');
-  const portal=Object.entries(manifest).find(([key])=>key.endsWith('src/portal-app.tsx'))[1];
+  const portal=Object.entries(manifest).find(([key,value])=>key.endsWith('src/portal-app.tsx') || value.src?.endsWith('src/portal-app.tsx') || /^assets\/portal-app-[^/]+\.js$/.test(value.file))[1];
   assert.ok(worker.includes('/'+portal.file),'Portal shell must be precached for offline login');
   assert.match(worker,/const OPTIONAL_ASSETS = \[\];/,'No bulk download of unused route chunks');
 });

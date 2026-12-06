@@ -46,7 +46,9 @@ function collectCriticalAssetsFromHtml(distRoot: string): string[] {
     for (const dependency of route.imports || []) addRoute(dependency);
   };
   addRoute(loginKey);
-  const portalKey = Object.keys(manifest).find(key => key.endsWith('src/portal-app.tsx'));
+  const portalKey = Object.keys(manifest).find(key =>
+    key.endsWith('src/portal-app.tsx') || manifest[key].src?.endsWith('src/portal-app.tsx') ||
+    /^assets\/portal-app-[^/]+\.js$/.test(manifest[key].file));
   if (!portalKey) throw new Error('Portal shell missing from the production asset manifest');
   addRoute(portalKey);
   return Array.from(urls);

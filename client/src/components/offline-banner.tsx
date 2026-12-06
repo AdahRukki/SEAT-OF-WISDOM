@@ -40,7 +40,7 @@ export function OfflineBanner() {
 
     const refreshCount = () => setPendingCount(getPendingCount());
     window.addEventListener("storage", refreshCount);
-    const interval = setInterval(refreshCount, 1500);
+    refreshCount();
 
     const unsubscribe = addSyncListener((status: SyncStatus) => {
       setSyncing(status.syncing);
@@ -85,7 +85,6 @@ export function OfflineBanner() {
       window.removeEventListener("online", goOnline);
       window.removeEventListener("app:server-status", updateServerStatus);
       window.removeEventListener("storage", refreshCount);
-      clearInterval(interval);
       unsubscribe();
     };
   }, []);
