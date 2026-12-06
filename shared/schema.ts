@@ -171,6 +171,20 @@ export const assessments = pgTable("assessments", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+// Explicit subject choices for senior students. One registration per student/class/session.
+// A missing registration means the subject choice has not yet been confirmed; it
+// must never be interpreted as a student taking every subject in the class.
+export const studentSubjectRegistrations = pgTable("student_subject_registrations", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  studentId: uuid("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  session: varchar("session", { length: 20 }).notNull(),
+  subjectIds: jsonb("subject_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  updatedBy: uuid("updated_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
 // Published Scores table (tracks when scores are published for students to view)
 export const publishedScores = pgTable("published_scores", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -1054,6 +1068,8 @@ export type InsertPasswordResetToken = z.infer<typeof insertPasswordResetTokenSc
 
 export type Student = typeof students.$inferSelect;
 export type InsertStudent = z.infer<typeof insertStudentSchema>;
+
+export type StudentSubjectRegistration = typeof studentSubjectRegistrations.$inferSelect;
 
 export type Assessment = typeof assessments.$inferSelect;
 export type InsertAssessment = z.infer<typeof insertAssessmentSchema>;
