@@ -5,6 +5,7 @@ import {
   classes,
   subjects,
   classSubjects,
+  studentSubjectRegistrations,
   assessments,
   attendance,
   reportCardTemplates,
@@ -1041,18 +1042,19 @@ export class DatabaseStorage implements IStorage {
 
       // MERGE new values with existing values - only update fields that have real values
       // This fixes the bug where editing one field (e.g., CA2) would clear others (CA1, Exam)
-      const mergedFirstCA = (assessmentData.firstCA !== undefined && assessmentData.firstCA !== null && Number(assessmentData.firstCA) > 0) 
-        ? Number(assessmentData.firstCA) 
-        : existing.firstCA;
-      const mergedSecondCA = (assessmentData.secondCA !== undefined && assessmentData.secondCA !== null && Number(assessmentData.secondCA) > 0) 
-        ? Number(assessmentData.secondCA) 
-        : existing.secondCA;
-      const mergedExam = (assessmentData.exam !== undefined && assessmentData.exam !== null && Number(assessmentData.exam) > 0) 
-        ? Number(assessmentData.exam) 
-        : existing.exam;
+      // Zero is a legitimate score; only omitted/null fields keep their existing value.
+      const mergedFirstCA = assessmentData.firstCA == null ? existing.firstCA : Number(assessmentData.firstCA);
+      const mergedSecondCA = assessmentData.secondCA == null ? existing.secondCA : Number(assessmentData.secondCA);
+      const mergedExam = assessmentData.exam == null ? existing.exam : Number(assessmentData.exam);
+      if ([mergedFirstCA, mergedSecondCA, mergedExam].some(v => v == null || !Number.isInteger(Number(v))) ||
+          Number(mergedFirstCA) < 0 || Number(mergedFirstCA) > 20 ||
+          Number(mergedSecondCA) < 0 || Number(mergedSecondCA) > 20 ||
+          Number(mergedExam) < 0 || Number(mergedExam) > 60) {
+        throw new Error('CA1/CA2 must be 0–20 and exam must be 0–60');
+      }
       
       const total = Number(mergedFirstCA || 0) + Number(mergedSecondCA || 0) + Number(mergedExam || 0);
-      const grade = total >= 75 ? 'A' : total >= 50 ? 'C' : total >= 40 ? 'P' : 'F';
+      const grade = calculateGrade(total).grade;
 
       // Update existing assessment with merged values
       const [updated] = await db
@@ -1076,10 +1078,15 @@ export class DatabaseStorage implements IStorage {
       return updated;
     } else {
       // For new assessments, use the provided values
-      const total = Number(assessmentData.firstCA || 0) + 
-                    Number(assessmentData.secondCA || 0) + 
-                    Number(assessmentData.exam || 0);
-      const grade = total >= 75 ? 'A' : total >= 50 ? 'C' : total >= 40 ? 'P' : 'F';
+      const ca1 = Number(assessmentData.firstCA ?? 0);
+      const ca2 = Number(assessmentData.secondCA ?? 0);
+      const examMark = Number(assessmentData.exam ?? 0);
+      if (![ca1, ca2, examMark].every(Number.isInteger) ||
+          ca1 < 0 || ca1 > 20 || ca2 < 0 || ca2 > 20 || examMark < 0 || examMark > 60) {
+        throw new Error('CA1/CA2 must be 0–20 and exam must be 0–60');
+      }
+      const total = ca1 + ca2 + examMark;
+      const grade = calculateGrade(total).grade;
       // Create new assessment
       const [assessment] = await db
         .insert(assessments)
@@ -1114,21 +1121,23 @@ export class DatabaseStorage implements IStorage {
       .leftJoin(subjects, eq(assessments.subjectId, subjects.id))
       .where(and(...conditions));
 
-    // Filter to only include subjects currently assigned to the class
+    // Registered senior subjects are authoritative across all terms of the session.
+    // Without a registration, keep existing class-mapping behaviour for legacy data.
     if (classId) {
-      const assignedSubjects = await db
-        .select({ subjectId: classSubjects.subjectId })
-        .from(classSubjects)
-        .where(eq(classSubjects.classId, classId));
-      
-      const assignedSubjectIds = new Set(assignedSubjects.map(s => s.subjectId));
-      
-      return assessmentData
-        .filter(({ assessments: assessment }) => assignedSubjectIds.has(assessment.subjectId))
-        .map(({ assessments: assessment, subjects: subject }) => ({
-          ...assessment,
-          subject: subject!
-        }));
+      const [registration] = await db.select().from(studentSubjectRegistrations).where(and(
+        eq(studentSubjectRegistrations.studentId, studentId),
+        eq(studentSubjectRegistrations.classId, classId),
+        eq(studentSubjectRegistrations.session, session),
+      )).limit(1);
+      if (registration) {
+        const selected = new Set(registration.subjectIds);
+        return assessmentData.filter(({ assessments: row }) => selected.has(row.subjectId))
+          .map(({ assessments: row, subjects: subject }) => ({ ...row, subject: subject! }));
+      }
+      const assigned = await db.select({ subjectId: classSubjects.subjectId }).from(classSubjects).where(eq(classSubjects.classId, classId));
+      const assignedIds = new Set(assigned.map(r => r.subjectId));
+      return assessmentData.filter(({ assessments: row }) => assignedIds.has(row.subjectId))
+        .map(({ assessments: row, subjects: subject }) => ({ ...row, subject: subject! }));
     }
 
     return assessmentData.map(({ assessments: assessment, subjects: subject }) => ({
@@ -3385,11 +3394,27 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createGeneratedReportCard(reportCardData: InsertGeneratedReportCard): Promise<GeneratedReportCard> {
-    const [newReportCard] = await db
-      .insert(generatedReportCards)
-      .values(reportCardData)
-      .returning();
-    return newReportCard;
+    // Re-generation refreshes the existing row instead of creating another.
+    // A database unique constraint can be added after legacy duplicates have
+    // been reviewed and safely reconciled.
+    const [existing] = await db.select().from(generatedReportCards).where(and(
+      eq(generatedReportCards.studentId, reportCardData.studentId),
+      eq(generatedReportCards.classId, reportCardData.classId),
+      eq(generatedReportCards.term, reportCardData.term),
+      eq(generatedReportCards.session, reportCardData.session),
+    )).orderBy(desc(generatedReportCards.generatedAt)).limit(1);
+    if (existing) {
+      const [updated] = await db.update(generatedReportCards).set({
+        studentName: reportCardData.studentName,
+        className: reportCardData.className,
+        // Never replace real summary information with placeholder zeroes.
+        generatedBy: reportCardData.generatedBy,
+        generatedAt: new Date(),
+      }).where(eq(generatedReportCards.id, existing.id)).returning();
+      return updated;
+    }
+    const [created] = await db.insert(generatedReportCards).values(reportCardData).returning();
+    return created;
   }
 
   async deleteGeneratedReportCard(reportCardId: string): Promise<void> {
@@ -3444,37 +3469,28 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    // Check which subjects have complete scores (first CA, second CA, and exam)
-    const subjectsWithCompleteScores = studentAssessments.filter(
-      assessment => 
-        assessment.firstCA !== null && 
-        assessment.secondCA !== null && 
-        assessment.exam !== null
-    );
-
-    const missingSubjects = assignedSubjects
-      .filter(subject => !subjectsWithCompleteScores.find(assessment => assessment.subjectId === subject.id))
-      .map(subject => subject.name);
-
-    // Special validation logic for SS2 and SS3 - they only need 9 subjects
-    const isSSClass = classInfo && (classInfo.name.includes('S.S.S 2') || classInfo.name.includes('S.S.S 3'));
-    const minimumRequiredSubjects = isSSClass ? 9 : assignedSubjects.length;
-    const completedSubjectsCount = subjectsWithCompleteScores.length;
-
-    let hasAllScores: boolean;
-    let adjustedMissingSubjects = missingSubjects;
-    
-    if (isSSClass) {
-      // For SS2/SS3: Pass if they have at least 9 subjects with complete scores
-      hasAllScores = completedSubjectsCount >= minimumRequiredSubjects;
-      // If they have 9+ subjects, ignore missing subjects for validation
-      if (hasAllScores) {
-        adjustedMissingSubjects = [];
-      }
-    } else {
-      // For other classes: Must have all assigned subjects
-      hasAllScores = missingSubjects.length === 0 && assignedSubjects.length > 0;
-    }
+    // For SS2/SS3, validate only the subjects explicitly selected for THIS student.
+    // An unconfigured registration is incomplete, never implicitly "all subjects".
+    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
+    const [registration] = senior ? await db.select().from(studentSubjectRegistrations).where(and(
+      eq(studentSubjectRegistrations.studentId, studentId),
+      eq(studentSubjectRegistrations.classId, classId),
+      eq(studentSubjectRegistrations.session, session),
+    )).limit(1) : [undefined];
+    const requiredSubjects = senior
+      ? (registration ? assignedSubjects.filter(s => registration.subjectIds.includes(s.id)) : [])
+      : assignedSubjects;
+    const missingSubjects = requiredSubjects.filter(subject => {
+      const row = studentAssessments.find(a => a.subjectId === subject.id);
+      return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
+        Number(row.firstCA) < 0 || Number(row.firstCA) > 20 ||
+        Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
+        Number(row.exam) < 0 || Number(row.exam) > 60;
+    }).map(subject => subject.name);
+    if (senior && !registration) missingSubjects.unshift('Subject registration not confirmed');
+    if (registration && requiredSubjects.length !== registration.subjectIds.length) missingSubjects.unshift('Registered subject no longer assigned to class');
+    const hasAllScores = requiredSubjects.length > 0 && missingSubjects.length === 0;
+    const adjustedMissingSubjects = missingSubjects;
 
     // Check attendance data
     const attendanceRecord = await db
@@ -3593,31 +3609,33 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    const isSSClass = classInfo && (classInfo.name.includes('S.S.S 2') || classInfo.name.includes('S.S.S 3'));
-    const minimumRequiredSubjects = isSSClass ? 9 : assignedSubjects.length;
-
+    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
+    const registrations = senior ? await db.select().from(studentSubjectRegistrations).where(and(
+      eq(studentSubjectRegistrations.classId, classId),
+      eq(studentSubjectRegistrations.session, session),
+      inArray(studentSubjectRegistrations.studentId, studentIds),
+    )) : [];
+    const registrationByStudent = new Map(registrations.map(r => [r.studentId, r]));
     const results: Record<string, { hasAllScores: boolean; hasAttendance: boolean; missingSubjects: string[] }> = {};
     let ready = 0, partial = 0, incomplete = 0;
 
     for (const student of classStudents) {
       const studentAssessments = allAssessments.filter(a => a.studentId === student.id);
-      const completeAssessments = studentAssessments.filter(
-        a => a.firstCA !== null && a.secondCA !== null && a.exam !== null
-      );
-
-      const missingSubjects = assignedSubjects
-        .filter(subject => !completeAssessments.find(a => a.subjectId === subject.id))
-        .map(subject => subject.name);
-
-      let hasAllScores: boolean;
-      let adjustedMissing = missingSubjects;
-
-      if (isSSClass) {
-        hasAllScores = completeAssessments.length >= minimumRequiredSubjects;
-        if (hasAllScores) adjustedMissing = [];
-      } else {
-        hasAllScores = missingSubjects.length === 0 && assignedSubjects.length > 0;
-      }
+      const registration = registrationByStudent.get(student.id);
+      const requiredSubjects = senior
+        ? (registration ? assignedSubjects.filter(s => registration.subjectIds.includes(s.id)) : [])
+        : assignedSubjects;
+      const missingSubjects = requiredSubjects.filter(subject => {
+        const row = studentAssessments.find(a => a.subjectId === subject.id);
+        return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
+          Number(row.firstCA) < 0 || Number(row.firstCA) > 20 ||
+          Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
+          Number(row.exam) < 0 || Number(row.exam) > 60;
+      }).map(subject => subject.name);
+      if (senior && !registration) missingSubjects.unshift('Subject registration not confirmed');
+      if (registration && requiredSubjects.length !== registration.subjectIds.length) missingSubjects.unshift('Registered subject no longer assigned to class');
+      const hasAllScores = requiredSubjects.length > 0 && missingSubjects.length === 0;
+      const adjustedMissing = missingSubjects;
 
       const studentAttendance = allAttendance.find(a => a.studentId === student.id);
       const hasAttendance = !!studentAttendance && studentAttendance.totalDays > 0;
@@ -3625,7 +3643,7 @@ export class DatabaseStorage implements IStorage {
       results[student.id] = { hasAllScores, hasAttendance, missingSubjects: adjustedMissing };
 
       if (hasAllScores) ready++;
-      else if (adjustedMissing.length < subjects.length) partial++;
+      else if (studentAssessments.length > 0) partial++;
       else incomplete++;
     }
 
