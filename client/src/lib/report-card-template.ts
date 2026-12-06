@@ -62,6 +62,12 @@ export function generateReportCardHtml(params: ReportCardParams): string {
     principalSignatureUrl,
   } = params;
 
+  // Approved comments are rendered as text; never let markup inside a
+  // saved comment become executable HTML in a print/report window.
+  const safeComment = (value: string | null | undefined) =>
+    String(value || "").replace(/[&<>"']/g, ch => (
+      { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" } as Record<string,string>
+    )[ch]);
   const totalMarks = subjects.reduce((s, sub) => s + sub.total, 0);
   const averagePercentage = subjects.length ? (totalMarks / (subjects.length * 100)) * 100 : 0;
   const hasClassStats = subjects.some(s => s.classAverage != null || s.position != null);
@@ -213,12 +219,12 @@ export function generateReportCardHtml(params: ReportCardParams): string {
 
         ${teacherComment ? `<div style="border-left:4px solid #64748b;padding:10px 14px;margin-bottom:12px;background:#f8faff;">
           <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:11px;color:#1e3a8a;margin-bottom:5px;">Class Teacher's Comment</div>
-          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${teacherComment}</p>
+          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${safeComment(teacherComment)}</p>
         </div>` : ""}
 
         <div style="border-left:4px solid #1e3a8a;padding:10px 14px;margin-bottom:16px;background:#f8faff;">
           <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:11px;color:#1e3a8a;margin-bottom:5px;">Principal's Comment</div>
-          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${principalComment}</p>
+          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${safeComment(principalComment)}</p>
         </div>
 
         ${promotionText ? `
