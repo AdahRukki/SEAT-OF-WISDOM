@@ -2,7 +2,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
 import {
-  assessments, attendance, classes, nonAcademicRatings, reportCardVersions,
+  assessments, attendance, classes, generatedReportCards, nonAcademicRatings, reportCardVersions,
   schools, studentSubjectRegistrations, students, users, calculateGrade,
 } from "@shared/schema";
 import { getPrincipalComment } from "@shared/report-principal-comment";
@@ -149,6 +149,37 @@ export async function buildIssuedReport(params: {
       promotionText: term === "Third Term" ? nextClass : null,
     },
   };
+}
+
+// Atomically insert the official report and its first archived version.
+// A failed transaction leaves neither an orphan marker nor a partial snapshot.
+export async function createInitialIssuedReport(args: {
+  studentId: string; classId: string; term: string; session: string;
+  actorId: string; payload: IssuedReportPayload;
+}) {
+  const { studentId, classId, term, session, actorId, payload } = args;
+  return db.transaction(async tx => {
+    const attendanceDays = payload.params.attendanceDays;
+    const [report] = await tx.insert(generatedReportCards).values({
+      studentId, classId, term, session,
+      studentName: payload.params.studentName,
+      className: payload.params.className,
+      totalScore: String(payload.totalScore),
+      averageScore: String(payload.averageScore),
+      attendancePercentage: attendanceDays && attendanceDays.total > 0
+        ? String(Math.round(attendanceDays.present / attendanceDays.total * 100)) : undefined,
+      generatedBy: actorId, isCurrent: true,
+    }).returning();
+    await tx.insert(reportCardVersions).values({
+      reportCardId: report.id,
+      version: 1,
+      reason: "Initial approved report issue",
+      snapshot: payload as unknown as Record<string, unknown>,
+      issuedBy: actorId,
+      isCurrent: true,
+    });
+    return report;
+  });
 }
 
 export async function findCurrentIssuedVersion(reportCardId: string) {
