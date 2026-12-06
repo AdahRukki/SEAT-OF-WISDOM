@@ -1786,7 +1786,7 @@ export function ReportCardManagement({
 
           {selectedClass && selectedSession && (
             /-SS[23]$/i.test(selectedClass) ||
-            /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(classes.find((cls: any) => cls.id === selectedClass)?.name || "")
+            /S\.?S\.?S?\.?\s*[23]\b/i.test(classes.find((cls: any) => cls.id === selectedClass)?.name || "")
           ) && (
             <SeniorSubjectRegistration
               classId={selectedClass}
