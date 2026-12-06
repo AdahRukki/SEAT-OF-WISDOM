@@ -1002,6 +1002,14 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment> {
+    const [assignedSubject] = await db.select({ id: classSubjects.id }).from(classSubjects)
+      .where(and(
+        eq(classSubjects.classId, assessmentData.classId),
+        eq(classSubjects.subjectId, assessmentData.subjectId),
+      )).limit(1);
+    if (!assignedSubject) {
+      throw new Error("This subject is not assigned to the selected class. Scores were not changed.");
+    }
     const eligibility = await this.getScoreSubjectRegistration(
       assessmentData.classId, assessmentData.subjectId, assessmentData.session,
     );
