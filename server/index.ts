@@ -232,6 +232,47 @@ async function runMigrations() {
       CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_generated_report
         ON generated_report_cards (student_id, class_id, term, session) WHERE is_current = TRUE;
 
+      -- Official issued reports: store immutable versioned copies of what students saw.
+      -- Existing generated reports remain legacy records and are not silently
+      -- backfilled with today's grades (which might differ from original grades).
+      CREATE TABLE IF NOT EXISTS report_card_versions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        report_card_id UUID NOT NULL REFERENCES generated_report_cards(id),
+        version INTEGER NOT NULL CHECK (version >= 1),
+        is_current BOOLEAN NOT NULL DEFAULT TRUE,
+        reason TEXT NOT NULL,
+        snapshot JSONB NOT NULL,
+        issued_by UUID NOT NULL REFERENCES users(id),
+        issued_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_report_card_versions_report_version
+        ON report_card_versions (report_card_id, version);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_report_card_versions_current
+        ON report_card_versions (report_card_id) WHERE is_current = TRUE;
+      CREATE OR REPLACE FUNCTION prevent_report_card_version_edits() RETURNS TRIGGER
+        LANGUAGE plpgsql AS $report_audit$
+      BEGIN
+        IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'Issued report versions cannot be deleted';
+        END IF;
+        IF NEW.report_card_id IS DISTINCT FROM OLD.report_card_id
+          OR NEW.version IS DISTINCT FROM OLD.version
+          OR NEW.reason IS DISTINCT FROM OLD.reason
+          OR NEW.snapshot IS DISTINCT FROM OLD.snapshot
+          OR NEW.issued_by IS DISTINCT FROM OLD.issued_by
+          OR NEW.issued_at IS DISTINCT FROM OLD.issued_at
+          OR (OLD.is_current = FALSE AND NEW.is_current = TRUE)
+        THEN
+          RAISE EXCEPTION 'Issued report version contents are immutable';
+        END IF;
+        RETURN NEW;
+      END;
+      $report_audit$;
+      DROP TRIGGER IF EXISTS trg_report_card_versions_immutable ON report_card_versions;
+      CREATE TRIGGER trg_report_card_versions_immutable
+        BEFORE UPDATE OR DELETE ON report_card_versions
+        FOR EACH ROW EXECUTE FUNCTION prevent_report_card_version_edits();
+
       -- Session-specific subject classification: changing 2026/2027 must not affect 2025/2026.
       CREATE TABLE IF NOT EXISTS class_subject_session_settings (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
