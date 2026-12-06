@@ -968,7 +968,10 @@ export function ReportCardManagement({
       const selectedOptionals = new Set<string>(registration?.subjectIds || []);
       const relevantSubjects = subjects.filter((subject: any) => {
         if (!isSeniorChoiceClass || !subject.isOptional) return true;
-        if (registration) return selectedOptionals.has(subject.id);
+        if (registration) return selectedOptionals.has(subject.id) ||
+          // Existing earned elective marks remain visible pending reconciliation.
+          assessments.some((a: any) => a.subjectId === subject.id &&
+            [a.firstCA, a.secondCA, a.exam].some((v: number | null) => Number(v ?? 0) > 0));
         // Legacy results created before elective registration was introduced.
         return assessments.some((a: any) => a.subjectId === subject.id);
       });
