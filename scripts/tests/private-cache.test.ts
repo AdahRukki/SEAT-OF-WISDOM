@@ -36,7 +36,7 @@ function worker(storageUnavailable = false) {
     return {put:async(request:Request,response:Response)=>{cache.set(request.url,response.clone());},match:async(request:Request)=>cache.get(request.url)?.clone()};
   }};
   const source=fs.readFileSync(new URL('../../client/public/service-worker.js',import.meta.url),'utf8').replace('__SW_CACHE_VERSION__','sowa-test').replace('__SW_CRITICAL_ASSETS__','[]').replace('__SW_OPTIONAL_ASSETS__','[]');
-  vm.runInNewContext(source,{self:{addEventListener:(name:string,fn:Function)=>events[name]=fn,location:{origin:'https://school.test'},clients:{claim(){}}},caches:cacheStorage,Request,Response,URL,atob,setTimeout,clearTimeout,
+  vm.runInNewContext(source,{self:{addEventListener:(name:string,fn:Function)=>events[name]=fn,location:{origin:'https://school.test'},clients:{claim(){}}},caches:cacheStorage,Request,Response,Headers,URL,atob,setTimeout,clearTimeout,
     fetch:async(request:Request)=>{if(!online)throw Error('offline');return Response.json({authorization:request.headers.get('Authorization')});}});
   const request=async(user:string)=>{
     const token='header.'+Buffer.from(JSON.stringify({userId:user})).toString('base64url')+'.signature';let response:Promise<Response>;
@@ -49,7 +49,9 @@ function worker(storageUnavailable = false) {
 test('service worker never serves another authenticated user cached private responses',async()=>{
   const w=worker();const a=await(await w.request('a')).json();w.setOnline(false);
   assert.equal((await w.request('b')).status,503);
-  assert.deepEqual(await(await w.request('a')).json(),a);
+  const cached = await w.request('a');
+  assert.equal(cached.headers.get('X-SOWA-Cached'), '1');
+  assert.deepEqual(await cached.json(),a);
   assert.equal(w.cachesByName.has('sowa-test-private-a'),true);
 });
 
