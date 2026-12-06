@@ -1,6 +1,5 @@
-import { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback } from "react";
+import { createContext, useContext, useState, useEffect, ReactNode, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { prefetchAllData } from "@/lib/prefetch-data";
 import { cacheAuthCredentials, attemptOfflineLogin, updateCachedUser, clearOfflineAuth } from "@/lib/offline-auth";
 import type { User, LoginData } from "@shared/schema";
 
@@ -327,24 +326,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.replace(`/portal/login?forced_logout=${timestamp}&reason=${reason}`);
   };
 
-  const lastPrefetchedUserId = useRef<string | null>(null);
-  useEffect(() => {
-    if (!effectiveUser?.id || !token) return;
-    if (lastPrefetchedUserId.current === effectiveUser.id) return;
-    lastPrefetchedUserId.current = effectiveUser.id;
-    prefetchAllData(queryClient, { role: effectiveUser.role, schoolId: effectiveUser.schoolId }).catch(() => {});
-  }, [effectiveUser?.id, token]);
-
-  const runPrefetchForCurrentUser = useCallback(() => {
-    if (effectiveUser?.id && token) {
-      prefetchAllData(queryClient, { role: effectiveUser.role, schoolId: effectiveUser.schoolId }).catch(() => {});
-    }
-  }, [effectiveUser, token, queryClient]);
-
-  useEffect(() => {
-    window.addEventListener('online', runPrefetchForCurrentUser);
-    return () => window.removeEventListener('online', runPrefetchForCurrentUser);
-  }, [runPrefetchForCurrentUser]);
+  // Fetch reads on demand; pending writes replay independently.
 
   useEffect(() => {
     if (!token || !effectiveUser) return;
