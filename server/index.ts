@@ -218,7 +218,21 @@ async function runMigrations() {
       -- can apply the 'new' rate for that term even after the flip has occurred.
       ALTER TABLE students ADD COLUMN IF NOT EXISTS student_type_flipped_term VARCHAR(50);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS student_type_flipped_session VARCHAR(20);
-      -- Task #234: sub-admin name-change approval workflow.
+      -- Report integrity: explicit per-student subject registration for SS2/SS3.
+      -- Idempotent and non-destructive; existing assessments/reports remain untouched.
+      CREATE TABLE IF NOT EXISTS student_subject_registrations (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        session VARCHAR(20) NOT NULL,
+        subject_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        updated_by UUID REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_student_subject_registrations_student_class_session
+        ON student_subject_registrations (student_id, class_id, session);
+            -- Task #234: sub-admin name-change approval workflow.
       -- Sub-admins cannot apply name edits directly; requests queue here for Main Admin review.
       CREATE TABLE IF NOT EXISTS student_name_change_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
