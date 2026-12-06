@@ -7,6 +7,7 @@ import {
   classSubjects,
   classSubjectSessionSettings,
   studentSubjectRegistrations,
+  studentReportComments,
   assessments,
   attendance,
   reportCardTemplates,
@@ -97,6 +98,7 @@ import {
   calculateGrade
 } from "@shared/schema";
 import { db } from "./db";
+import { resolveReportCommentClassCode, validateReportCommentId } from "@shared/report-comment-policy";
 import { eq, and, or, asc, desc, sql, inArray, ne, isNotNull, gte, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import bcrypt from "bcrypt";
@@ -3571,7 +3573,25 @@ export class DatabaseStorage implements IStorage {
         Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
         Number(row.exam) < 0 || Number(row.exam) > 60;
     }).map(subject => subject.name);
-    const adjustedMissingSubjects = [...unregisteredWithMarks, ...missingSubjects];
+    const commentClassCode = resolveReportCommentClassCode(classId, classInfo?.name || "");
+    const [selectedComments] = await db.select().from(studentReportComments).where(and(
+      eq(studentReportComments.studentId, studentId),
+      eq(studentReportComments.classId, classId),
+      eq(studentReportComments.term, term),
+      eq(studentReportComments.session, session),
+    )).limit(1);
+    const commentMissing = !commentClassCode
+      ? ["Class comment library level not configured"]
+      : [
+          ...(!selectedComments?.teacherCommentId ||
+            !validateReportCommentId(selectedComments.teacherCommentId, commentClassCode, "teacher")
+            ? ["Class Teacher's Comment"] : []),
+          ...(/^(PG|N[123]|KG[123])$/.test(commentClassCode) &&
+            (!selectedComments?.principalCommentId ||
+              !validateReportCommentId(selectedComments.principalCommentId, commentClassCode, "principal"))
+            ? ["Principal's developmental remark"] : []),
+        ];
+    const adjustedMissingSubjects = [...unregisteredWithMarks, ...missingSubjects, ...commentMissing];
     const hasAllScores = requiredSubjects.length > 0 && adjustedMissingSubjects.length === 0;
 
     // Check attendance data
@@ -3705,6 +3725,14 @@ export class DatabaseStorage implements IStorage {
       inArray(studentSubjectRegistrations.studentId, studentIds),
     )) : [];
     const registrationByStudent = new Map(registrations.map(r => [r.studentId, r]));
+    const commentClassCode = resolveReportCommentClassCode(classId, classInfo?.name || "");
+    const comments = await db.select().from(studentReportComments).where(and(
+      eq(studentReportComments.classId, classId),
+      eq(studentReportComments.term, term),
+      eq(studentReportComments.session, session),
+      inArray(studentReportComments.studentId, studentIds),
+    ));
+    const commentsByStudent = new Map(comments.map(c => [c.studentId, c]));
     const results: Record<string, { hasAllScores: boolean; hasAttendance: boolean; missingSubjects: string[] }> = {};
     let ready = 0, partial = 0, incomplete = 0;
 
@@ -3726,7 +3754,19 @@ export class DatabaseStorage implements IStorage {
           Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
           Number(row.exam) < 0 || Number(row.exam) > 60;
       }).map(subject => subject.name);
-      const adjustedMissing = [...unregisteredWithMarks, ...missingSubjects];
+      const selectedComments = commentsByStudent.get(student.id);
+      const commentMissing = !commentClassCode
+        ? ["Class comment library level not configured"]
+        : [
+            ...(!selectedComments?.teacherCommentId ||
+              !validateReportCommentId(selectedComments.teacherCommentId, commentClassCode, "teacher")
+              ? ["Class Teacher's Comment"] : []),
+            ...(/^(PG|N[123]|KG[123])$/.test(commentClassCode) &&
+              (!selectedComments?.principalCommentId ||
+                !validateReportCommentId(selectedComments.principalCommentId, commentClassCode, "principal"))
+              ? ["Principal's developmental remark"] : []),
+          ];
+      const adjustedMissing = [...unregisteredWithMarks, ...missingSubjects, ...commentMissing];
       const hasAllScores = requiredSubjects.length > 0 && adjustedMissing.length === 0;
 
       const studentAttendance = allAttendance.find(a => a.studentId === student.id);
