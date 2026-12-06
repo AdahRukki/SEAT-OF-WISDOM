@@ -1,3 +1,5 @@
+export { getBehavioralInterpretationText } from "@shared/report-behavior";
+export { getPrincipalComment } from "@shared/report-principal-comment";
 import { getRatingText } from "@shared/schema";
 
 export interface ReportSubjectRow {
@@ -32,6 +34,7 @@ export interface ReportCardParams {
     responsibility?: number | null;
   } | null;
   principalComment: string;
+  teacherComment?: string | null;
   behavioralInterpretation?: string | null;
   promotionText?: string | null;
   principalSignatureUrl?: string | null;
@@ -48,51 +51,23 @@ export function positionSuffix(pos: number | null | undefined): string {
   }
 }
 
-export function getPrincipalComment(avg: number): string {
-  if (avg >= 90) return "Outstanding performance! You have demonstrated excellent understanding and consistency. Keep up this remarkable standard.";
-  if (avg >= 80) return "A very good result! You are focused and hardworking. Maintain this level of commitment for even greater success.";
-  if (avg >= 75) return "Good work! You show clear understanding of your subjects. With a bit more effort, you can reach the top.";
-  if (avg >= 70) return "A fairly good performance. You are doing well, but there is still room for improvement. Aim higher next term.";
-  if (avg >= 65) return "You have tried, but you can do much better. Put in more effort and stay focused on your studies.";
-  if (avg >= 60) return "A fair attempt, but there is a need for greater dedication. Work harder to improve your overall performance.";
-  if (avg >= 50) return "You passed, but this performance is not satisfactory. More seriousness and consistent study habits are required.";
-  if (avg >= 45) return "You barely passed. Try to be more attentive in class and spend more time revising your work.";
-  if (avg >= 40) return "A poor result. You need to put in significant effort and seek help from teachers to strengthen weak areas.";
-  return "Very poor performance. You must work very hard and take your studies seriously. Consistent supervision is advised.";
-}
 
-export function getBehavioralInterpretationText(rating: {
-  attendancePunctuality?: number | null;
-  neatnessOrganization?: number | null;
-  respectPoliteness?: number | null;
-  participationTeamwork?: number | null;
-  responsibility?: number | null;
-} | null | undefined): string {
-  if (!rating) return '';
-  const vals = [
-    rating.attendancePunctuality,
-    rating.neatnessOrganization,
-    rating.respectPoliteness,
-    rating.participationTeamwork,
-    rating.responsibility,
-  ].map(v => (v != null ? v : 3));
-  const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
-  if (avg >= 4.5) return 'Excellent Behavior';
-  if (avg >= 3.5) return 'Very Good Behavior';
-  if (avg >= 2.5) return 'Good Behavior';
-  if (avg >= 1.5) return 'Fair Behavior - Needs Improvement';
-  return 'Poor Behavior - Urgent Attention Required';
-}
 
 export function generateReportCardHtml(params: ReportCardParams): string {
   const {
     studentName, studentId, className, gender, ageDisplay,
     term, session, nextTermDate, logoUrl,
     subjects, attendanceDays, behavioralRating,
-    principalComment, behavioralInterpretation, promotionText,
+    principalComment, teacherComment, behavioralInterpretation, promotionText,
     principalSignatureUrl,
   } = params;
 
+  // Approved comments are rendered as text; never let markup inside a
+  // saved comment become executable HTML in a print/report window.
+  const safeComment = (value: string | null | undefined) =>
+    String(value || "").replace(/[&<>"']/g, ch => (
+      { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" } as Record<string,string>
+    )[ch]);
   const totalMarks = subjects.reduce((s, sub) => s + sub.total, 0);
   const averagePercentage = subjects.length ? (totalMarks / (subjects.length * 100)) * 100 : 0;
   const hasClassStats = subjects.some(s => s.classAverage != null || s.position != null);
@@ -148,11 +123,11 @@ export function generateReportCardHtml(params: ReportCardParams): string {
 
   const behavioralContent = behavioralRating ? `
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Attendance/Punctuality</span><span style="font-weight:700;">${getRatingText(behavioralRating.attendancePunctuality || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Neatness/Organization</span><span style="font-weight:700;">${getRatingText(behavioralRating.neatnessOrganization || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Respect/Politeness</span><span style="font-weight:700;">${getRatingText(behavioralRating.respectPoliteness || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Participation/Teamwork</span><span style="font-weight:700;">${getRatingText(behavioralRating.participationTeamwork || 3)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;"><span>Responsibility</span><span style="font-weight:700;">${getRatingText(behavioralRating.responsibility || 3)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Attendance/Punctuality</span><span style="font-weight:700;">${getRatingText(behavioralRating.attendancePunctuality ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Neatness/Organization</span><span style="font-weight:700;">${getRatingText(behavioralRating.neatnessOrganization ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Respect/Politeness</span><span style="font-weight:700;">${getRatingText(behavioralRating.respectPoliteness ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;border-bottom:1px solid rgba(212,175,55,0.15);"><span>Participation/Teamwork</span><span style="font-weight:700;">${getRatingText(behavioralRating.participationTeamwork ?? 0)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:9px;padding:4px 0;"><span>Responsibility</span><span style="font-weight:700;">${getRatingText(behavioralRating.responsibility ?? 0)}</span></div>
     </div>
     ${behavioralInterpretation ? `<div style="text-align:center;margin-top:6px;font-size:9px;font-weight:700;color:#1e3a8a;">${behavioralInterpretation}</div>` : ''}
   ` : `<div style="font-size:9px;color:#64748b;font-style:italic;">No behavioral data recorded.</div>`;
@@ -242,9 +217,14 @@ export function generateReportCardHtml(params: ReportCardParams): string {
           </div>
         </div>
 
+        ${teacherComment ? `<div style="border-left:4px solid #64748b;padding:10px 14px;margin-bottom:12px;background:#f8faff;">
+          <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:11px;color:#1e3a8a;margin-bottom:5px;">Class Teacher's Comment</div>
+          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${safeComment(teacherComment)}</p>
+        </div>` : ""}
+
         <div style="border-left:4px solid #1e3a8a;padding:10px 14px;margin-bottom:16px;background:#f8faff;">
           <div style="font-family:'Playfair Display',serif;font-weight:700;font-size:11px;color:#1e3a8a;margin-bottom:5px;">Principal's Comment</div>
-          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${principalComment}</p>
+          <p style="font-size:9px;font-style:italic;line-height:1.6;color:#1e3a8a;">${safeComment(principalComment)}</p>
         </div>
 
         ${promotionText ? `
