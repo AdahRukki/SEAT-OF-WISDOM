@@ -11,6 +11,7 @@ import {
   attendance,
   reportCardTemplates,
   generatedReportCards,
+  reportCardVersions,
   promotionRecords,
   feeTypes,
   tuitionClassAmounts,
@@ -3465,14 +3466,8 @@ export class DatabaseStorage implements IStorage {
       eq(generatedReportCards.isCurrent, true),
     )).orderBy(desc(generatedReportCards.generatedAt)).limit(1);
     if (existing) {
-      const [updated] = await db.update(generatedReportCards).set({
-        studentName: reportCardData.studentName,
-        className: reportCardData.className,
-        // Never replace real summary information with placeholder zeroes.
-        generatedBy: reportCardData.generatedBy,
-        generatedAt: new Date(),
-      }).where(eq(generatedReportCards.id, existing.id)).returning();
-      return updated;
+      // Repeated Generate is idempotent. Even issue metadata is preserved.
+      return existing;
     }
     // Concurrent creation will be rejected by uq_one_current_generated_report.
     // The calling API may safely retry if a second request won the race.
@@ -3483,6 +3478,9 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteGeneratedReportCard(reportCardId: string): Promise<void> {
+    const [archived] = await db.select({ id: reportCardVersions.id })
+      .from(reportCardVersions).where(eq(reportCardVersions.reportCardId, reportCardId)).limit(1);
+    if (archived) throw new Error("An issued report cannot be deleted. Issue a correction instead.");
     await db.delete(generatedReportCards).where(eq(generatedReportCards.id, reportCardId));
   }
 
@@ -3501,6 +3499,14 @@ export class DatabaseStorage implements IStorage {
     if (term) conditions.push(eq(generatedReportCards.term, term));
     if (session) conditions.push(eq(generatedReportCards.session, session));
 
+    // Bulk clear must never erase a report with an immutable issued version.
+    const target = await db.select({ id: generatedReportCards.id }).from(generatedReportCards)
+      .where(and(...conditions));
+    if (target.length) {
+      const [issued] = await db.select({ id: reportCardVersions.id })
+        .from(reportCardVersions).where(inArray(reportCardVersions.reportCardId, target.map(r => r.id))).limit(1);
+      if (issued) throw new Error("One or more reports have official issued versions. Cannot clear them.");
+    }
     const deleted = await db.delete(generatedReportCards).where(and(...conditions)).returning({ id: generatedReportCards.id });
     return deleted.length;
   }
