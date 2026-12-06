@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -6,15 +6,18 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 
-interface SubjectOption { id: string; name: string; customName?: string | null }
-interface Registration { studentId: string; subjectIds: string[] }
-interface RegistrationResponse {
-  availableSubjects: SubjectOption[];
-  registrations: Registration[];
+interface SubjectOption {
+  id: string;
+  name: string;
+  customName?: string | null;
+  isOptional: boolean;
 }
+interface Registration { studentId: string; subjectIds: string[] }
+interface RegistrationResponse { availableSubjects: SubjectOption[]; registrations: Registration[] }
 interface StudentOption { id: string; user: { firstName: string; lastName: string; middleName?: string | null } }
 
 export function SeniorSubjectRegistration({
@@ -27,97 +30,156 @@ export function SeniorSubjectRegistration({
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [studentId, setStudentId] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
   const queryKey = ["/api/admin/report-subjects", classId, session];
   const { data, isLoading } = useQuery<RegistrationResponse>({
     queryKey,
     queryFn: () => apiRequest(`/api/admin/report-subjects/${classId}/${encodeURIComponent(session)}`),
     enabled: !!classId && !!session,
   });
+  const subjects = data?.availableSubjects || [];
+  const mandatory = subjects.filter(subject => !subject.isOptional);
+  const optional = subjects.filter(subject => subject.isOptional);
+  const [selectedSubject, setSelectedSubject] = useState("");
+  const [selectedStudents, setSelectedStudents] = useState<string[]>([]);
+  const [search, setSearch] = useState("");
+  const [showCategories, setShowCategories] = useState(false);
+  const selected = optional.find(s => s.id === selectedSubject);
+  const existingSelection = useMemo(() => data?.registrations
+    .filter(row => row.subjectIds.includes(selectedSubject)).map(row => row.studentId) || [],
+    [data, selectedSubject]);
+  const changed = [...selectedStudents].sort().join(",") !== [...existingSelection].sort().join(",");
+  const filteredStudents = students.filter(st => (
+    `${st.user.firstName} ${st.user.middleName || ""} ${st.user.lastName}`.toLowerCase().includes(search.toLowerCase())
+  ));
 
   useEffect(() => {
-    if (!students.some(s => s.id === studentId)) {
-      setStudentId(students[0]?.id || "");
-    }
-  }, [students, studentId]);
+    if (!optional.some(s => s.id === selectedSubject)) setSelectedSubject(optional[0]?.id || "");
+  }, [data, selectedSubject, classId, session]);
 
-  const registration = data?.registrations.find(r => r.studentId === studentId);
   useEffect(() => {
-    // Changing the student must never carry the previous student's choices over.
-    setSelected(registration?.subjectIds || []);
-  }, [studentId, data]);
+    setSelectedStudents(existingSelection);
+  }, [existingSelection, classId, session]);
 
   const save = useMutation({
     mutationFn: () => apiRequest(
-      `/api/admin/report-subjects/${classId}/${encodeURIComponent(session)}/${studentId}`,
-      { method: "PUT", body: { subjectIds: selected } },
+      `/api/admin/report-subjects/${classId}/${encodeURIComponent(session)}/optional/${selectedSubject}`,
+      { method: "PUT", body: { studentIds: selectedStudents } },
     ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey });
       onSaved?.();
-      toast({ title: "Subject registration saved" });
+      toast({ title: "Optional subject registration saved" });
     },
-    onError: () => toast({ title: "Unable to save subject registration", variant: "destructive" }),
+    onError: (error: Error) => toast({
+      title: "Unable to save optional subject registration",
+      description: error.message, variant: "destructive",
+    }),
   });
-
-  const configuredCount = data?.registrations.filter(r => students.some(s => s.id === r.studentId)).length || 0;
+  const classification = useMutation({
+    mutationFn: (input: { subjectId: string; isOptional: boolean }) => apiRequest(
+      `/api/admin/report-subjects/${classId}/optional/${input.subjectId}`,
+      { method: "PATCH", body: { isOptional: input.isOptional } },
+    ),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey });
+      onSaved?.();
+      toast({ title: "Subject category updated" });
+    },
+    onError: (error: Error) => toast({ title: "Unable to change subject category", description: error.message, variant: "destructive" }),
+  });
+  const toggleStudent = (id: string, checked: boolean) => {
+    setSelectedStudents(current => checked ? [...new Set([...current, id])] : current.filter(s => s !== id));
+  };
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">SS2 / SS3 Subject Registration</CardTitle>
+        <CardTitle className="text-base">SS2 / SS3 Subject Register</CardTitle>
         <CardDescription>
-          Select the subjects each student actually studies for {session}. Unselected
-          electives are excluded from report validation and results; zero scores in
-          selected subjects remain valid. Register students before generating reports.
+          Mandatory subjects automatically apply to everyone. Choose an optional subject and tick
+          only the students offering it for {session}. Other classes are unaffected.
         </CardDescription>
-        <div><Badge variant="outline">{configuredCount} / {students.length} students registered</Badge></div>
+        <div className="flex flex-wrap gap-2">
+          <Badge variant="outline">{mandatory.length} mandatory</Badge>
+          <Badge variant="outline">{optional.length} optional</Badge>
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="space-y-1">
-          <Label>Student</Label>
-          <Select value={studentId} onValueChange={setStudentId}>
-            <SelectTrigger><SelectValue placeholder="Choose student" /></SelectTrigger>
-            <SelectContent>
-              {students.map(student => (
-                <SelectItem key={student.id} value={student.id}>
-                  {student.user.firstName} {student.user.middleName || ""} {student.user.lastName}
-                  {data?.registrations.some(r => r.studentId === student.id) ? " (Registered)" : " (Not registered)"}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        {isLoading ? (
-          <p className="text-sm text-muted-foreground">Loading available subjects...</p>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {(data?.availableSubjects || []).map(subject => (
-              <label key={subject.id} className="flex items-center gap-2 rounded-md border p-2 text-sm cursor-pointer">
-                <Checkbox
-                  checked={selected.includes(subject.id)}
-                  onCheckedChange={checked => setSelected(current =>
-                    checked === true
-                      ? [...new Set([...current, subject.id])]
-                      : current.filter(id => id !== subject.id)
-                  )}
-                />
-                <span>{subject.customName || subject.name}</span>
-              </label>
-            ))}
+        <div className="rounded-md border p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold">Subject categories</p>
+            <Button variant="outline" size="sm" onClick={() => setShowCategories(v => !v)}>
+              {showCategories ? "Hide categories" : "Set optional subjects"}
+            </Button>
           </div>
-        )}
-        <div className="flex justify-between gap-3 items-center flex-wrap">
           <p className="text-xs text-muted-foreground">
-            {selected.length} selected. A blank elective is not a failed subject.
+            All subjects start as mandatory. Only mark subjects that students choose as optional.
+            Classifications apply to the whole class; confirm before changing an established subject.
           </p>
-          <Button
-            onClick={() => save.mutate()}
-            disabled={!studentId || selected.length === 0 || save.isPending || isLoading}
-          >
-            {save.isPending ? "Saving..." : "Save Student Subjects"}
-          </Button>
+          {showCategories && (
+            <div className="space-y-2">
+              {subjects.map(subject => (
+                <div key={subject.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                  <span className="text-sm">{subject.customName || subject.name}</span>
+                  <Button
+                    size="sm"
+                    disabled={classification.isPending || save.isPending || changed}
+                    variant={subject.isOptional ? "secondary" : "outline"}
+                    onClick={() => classification.mutate({ subjectId: subject.id, isOptional: !subject.isOptional })}
+                  >
+                    {subject.isOptional ? "Optional — make mandatory" : "Mandatory — make optional"}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
+        {optional.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No optional subjects are configured. Mandatory subjects apply automatically.
+          </p>
+        ) : (
+          <>
+            <div className="space-y-1">
+              <Label>Optional subject</Label>
+              <Select value={selectedSubject} onValueChange={setSelectedSubject}>
+                <SelectTrigger><SelectValue placeholder="Choose optional subject" /></SelectTrigger>
+                <SelectContent>
+                  {optional.map(subject => (
+                    <SelectItem key={subject.id} value={subject.id}>{subject.customName || subject.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 items-center">
+              <p className="text-sm font-medium">{selectedStudents.length} / {students.length} students selected for {selected?.customName || selected?.name || "this subject"}</p>
+              <Input value={search} onChange={e => setSearch(e.target.value)}
+                placeholder="Search student" className="w-full sm:w-56" />
+            </div>
+            <div className="max-h-72 overflow-y-auto border rounded-md divide-y">
+              {isLoading ? (
+                <p className="p-3 text-sm">Loading students and subjects...</p>
+              ) : filteredStudents.length === 0 ? (
+                <p className="p-3 text-sm text-muted-foreground">No matching students.</p>
+              ) : filteredStudents.map(student => (
+                <label key={student.id} className="flex gap-3 items-center p-3 text-sm cursor-pointer">
+                  <Checkbox checked={selectedStudents.includes(student.id)}
+                    disabled={save.isPending || classification.isPending}
+                    onCheckedChange={v => toggleStudent(student.id, v === true)} />
+                  <span>{student.user.firstName} {student.user.middleName || ""} {student.user.lastName}</span>
+                </label>
+              ))}
+            </div>
+            <div className="flex gap-2 flex-wrap justify-between items-center">
+              <p className="text-xs text-muted-foreground">
+                Unchecked students do not offer this optional subject. A recorded zero mark remains valid for selected students.
+              </p>
+              <Button disabled={!selectedSubject || !changed || save.isPending || classification.isPending || isLoading}
+                onClick={() => save.mutate()}>
+                {save.isPending ? "Saving..." : "Save Subject Registration"}
+              </Button>
+            </div>
+          </>
+        )}
       </CardContent>
     </Card>
   );
