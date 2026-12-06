@@ -1126,7 +1126,7 @@ export class DatabaseStorage implements IStorage {
     // visible when no optional registration exists for an old academic session.
     if (classId) {
       const [cls] = await db.select({ name: classes.name }).from(classes).where(eq(classes.id, classId)).limit(1);
-      const isSenior = /-SS[23]$/i.test(classId) || /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(cls?.name || '');
+      const isSenior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls?.name || '');
       const subjectLinks = await db.select({
         subjectId: classSubjects.subjectId,
         isOptional: classSubjects.isOptional,
@@ -3490,7 +3490,7 @@ export class DatabaseStorage implements IStorage {
 
     // SS2/SS3: mandatory subjects always count. Only chosen optionals are required.
     // Blank subjects that were not chosen never block report generation.
-    const senior = /-SS[23]$/i.test(classId) || /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(classInfo?.name || '');
+    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
     const [registration] = senior ? await db.select().from(studentSubjectRegistrations).where(and(
       eq(studentSubjectRegistrations.studentId, studentId),
       eq(studentSubjectRegistrations.classId, classId),
@@ -3627,7 +3627,7 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    const senior = /-SS[23]$/i.test(classId) || /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(classInfo?.name || '');
+    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
     const registrations = senior ? await db.select().from(studentSubjectRegistrations).where(and(
       eq(studentSubjectRegistrations.classId, classId),
       eq(studentSubjectRegistrations.session, session),
