@@ -149,6 +149,7 @@ export interface IStorage {
   getClassAssessments(classId: string, subjectId: string, term: string, session: string): Promise<(Assessment & { student: StudentWithDetails })[]>;
   
   // Assessment operations
+  getScoreSubjectRegistration(classId: string, subjectId: string, session: string): Promise<{ isOptional: boolean; studentIds: string[] }>;
   createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment>;
   deleteAssessment(assessmentId: string): Promise<void>;
   getStudentAssessments(studentId: string, term: string, session: string, classId?: string): Promise<(Assessment & { subject: Subject })[]>;
@@ -973,7 +974,40 @@ export class DatabaseStorage implements IStorage {
 
 
 
+  async getScoreSubjectRegistration(classId: string, subjectId: string, session: string): Promise<{ isOptional: boolean; studentIds: string[] }> {
+    const [cls] = await db.select({ name: classes.name }).from(classes)
+      .where(eq(classes.id, classId)).limit(1);
+    if (!cls) throw new Error("Class not found");
+    if (!(/-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls.name))) {
+      return { isOptional: false, studentIds: [] };
+    }
+    const [rule] = await db.select({ isOptional: classSubjectSessionSettings.isOptional })
+      .from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.subjectId, subjectId),
+        eq(classSubjectSessionSettings.session, session),
+      )).limit(1);
+    if (!rule?.isOptional) return { isOptional: false, studentIds: [] };
+    const selections = await db.select({
+      studentId: studentSubjectRegistrations.studentId,
+      subjectIds: studentSubjectRegistrations.subjectIds,
+    }).from(studentSubjectRegistrations).where(and(
+      eq(studentSubjectRegistrations.classId, classId),
+      eq(studentSubjectRegistrations.session, session),
+    ));
+    return {
+      isOptional: true,
+      studentIds: selections.filter(row => row.subjectIds.includes(subjectId)).map(row => row.studentId),
+    };
+  }
+
   async createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment> {
+    const eligibility = await this.getScoreSubjectRegistration(
+      assessmentData.classId, assessmentData.subjectId, assessmentData.session,
+    );
+    if (eligibility.isOptional && !eligibility.studentIds.includes(assessmentData.studentId)) {
+      throw new Error("Student is not registered for this optional SS2/SS3 subject. Register the student before recording or correcting scores.");
+    }
     console.log("[DEBUG] Storage createOrUpdateAssessment called with:", assessmentData);
     console.log("[DEBUG] ClassId specifically:", assessmentData.classId);
     
