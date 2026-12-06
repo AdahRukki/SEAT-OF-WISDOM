@@ -272,6 +272,7 @@ export const generatedReportCards = pgTable("generated_report_cards", {
   nextTermResume: timestamp("next_term_resume"), // Next term resumption date
   generatedBy: uuid("generated_by").notNull().references(() => users.id),
   generatedAt: timestamp("generated_at").defaultNow(),
+  isCurrent: boolean("is_current").notNull().default(false),
 });
 
 // Promotion records — audit trail + idempotency guard for third-term promotions.
