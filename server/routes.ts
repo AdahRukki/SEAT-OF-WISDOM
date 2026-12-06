@@ -3482,9 +3482,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Class or subject not found" });
       }
       
-      // Get students from the class
-      const studentsInClass = await storage.getStudentsByClass(classId);
-      console.log(`👥 Students count: ${studentsInClass.length}`);
+      // Filter the score sheet to registered students for optional SS2/SS3 subjects.
+      // A missing session falls back to the school's current academic session.
+      const academic = await storage.getCurrentAcademicInfo(classInfo.schoolId || undefined);
+      const templateSession = typeof req.query.session === "string" ? req.query.session : academic.currentSession;
+      if (!templateSession) return res.status(400).json({ error: "Academic session is required" });
+      if (user.role === "sub-admin" && classInfo.schoolId !== user.schoolId) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const eligibility = await storage.getScoreSubjectRegistration(classId, subjectId, templateSession);
+      const selectedIds = new Set(eligibility.studentIds);
+      const studentsInClass = (await storage.getStudentsByClass(classId))
+        .filter(st => !eligibility.isOptional || selectedIds.has(st.id));
+      console.log(`👥 Eligible students count: ${studentsInClass.length}`);
       
       // Sort students by Student ID numerically
       const sortedStudents = [...studentsInClass].sort((a, b) => {
@@ -3554,6 +3564,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Class not found" });
       }
       
+      if (user.role === 'sub-admin' && classInfo.schoolId !== user.schoolId) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
+      const academic = await storage.getCurrentAcademicInfo(classInfo.schoolId || undefined);
+      const templateSession = typeof req.query.session === "string" ? req.query.session : academic.currentSession;
+      if (!templateSession) return res.status(400).json({ error: "Academic session is required" });
       const studentsInClass = await storage.getStudentsByClass(classId);
       if (studentsInClass.length === 0) {
         return res.status(404).json({ error: "No students in this class" });
@@ -3567,7 +3583,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       
       // Get subjects and deduplicate by NAME (not ID) for Excel compatibility
-      const allSubjects = await storage.getClassSubjects(classId);
+      const allSubjects = await storage.getClassSubjects(classId, templateSession);
       const nameMap = new Map<string, typeof allSubjects[0]>();
       allSubjects.forEach(subject => {
         if (!nameMap.has(subject.name)) {
@@ -3583,15 +3599,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const workbook = XLSX.utils.book_new();
       
       for (const subject of uniqueSubjects) {
-        const studentRows = sortedStudents.map(student => ({
+        const eligibility = await storage.getScoreSubjectRegistration(classId, subject.id, templateSession);
+        const selectedIds = new Set(eligibility.studentIds);
+        const eligibleStudents = sortedStudents.filter(st => !eligibility.isOptional || selectedIds.has(st.id));
+        const studentRows = eligibleStudents.map(student => ({
           'Student ID': student.studentId,
           'Student Name': `${student.user.firstName} ${student.user.lastName}`,
           'First CA': '',
           'Second CA': '',
           'Exam': ''
         }));
-
-        const sheet = XLSX.utils.json_to_sheet(studentRows);
+        const sheet = studentRows.length
+          ? XLSX.utils.json_to_sheet(studentRows)
+          : XLSX.utils.aoa_to_sheet([['Student ID', 'Student Name', 'First CA', 'Second CA', 'Exam']]);
         sheet['!cols'] = [
           { width: 15 },
           { width: 25 },
