@@ -47,11 +47,22 @@ import {
   bankTransactions,
   feePaymentRecords,
   assessments,
-  generatedReportCards
+  generatedReportCards,
+  reportCardVersions,
+  studentSubjectRegistrations,
+  studentReportComments,
+  classSubjects,
+  classSubjectSessionSettings,
+  calculateGrade,
 } from "@shared/schema";
+import {
+  buildIssuedReport, createInitialIssuedReport, findCurrentIssuedVersion, issueReportVersion,
+  getIssuedVersionHistory, ReportIssueError,
+} from "./report-card-versions";
+import { resolveReportCommentClassCode, getReportCommentOptions, validateReportCommentId, getSuggestedPrincipalOption } from "@shared/report-comment-policy";
 import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
 import { db } from "./db";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { Request, Response, NextFunction } from "express";
 import { z } from "zod";
@@ -1253,7 +1264,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/classes/:classId/subjects', authenticate, requireAdmin, async (req, res) => {
     try {
       const { classId } = req.params;
-      const subjects = await storage.getClassSubjects(classId);
+      const session = typeof req.query.session === 'string' ? req.query.session : undefined;
+      const subjects = await storage.getClassSubjects(classId, session);
       res.json(subjects);
     } catch (error) {
       console.error("Get class subjects error:", error);
@@ -2572,7 +2584,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/classes/:classId/subjects', authenticate, requireAdmin, async (req, res) => {
     try {
       const { classId } = req.params;
-      const subjects = await storage.getClassSubjects(classId);
+      const session = typeof req.query.session === 'string' ? req.query.session : undefined;
+      const subjects = await storage.getClassSubjects(classId, session);
       res.json(subjects);
     } catch (error) {
       console.error("Get class subjects error:", error);
@@ -2580,10 +2593,206 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Overall score-entry progress for ONE class and academic period.
+  // One unit = one saved student-subject assessment row (not each CA field).
+  // Existing zero-only assessment rows are counted as saved records; the
+  // interface explicitly labels this as record coverage, not CA completeness.
+  // Both the selected-class bar and the class picker call one calculation,
+  // so their percentages cannot disagree.
+  const calculateClassScoreEntryProgress = async (
+    classId: string,
+    term: string,
+    session: string,
+    schoolId: string | null,
+    academicOverride?: { currentSession: string | null; currentTerm: string | null },
+  ) => {
+      const academicInfo = academicOverride ?? await storage.getCurrentAcademicInfo(schoolId || undefined);
+      const historical = !!academicInfo.currentSession &&
+        (academicInfo.currentSession !== session || academicInfo.currentTerm !== term);
+      const [assignedSubjects, roster, storedScores, registrations] = await Promise.all([
+        storage.getClassSubjects(classId, session),
+        historical
+          ? storage.getStudentsByClassTermSession(classId, term, session)
+          : storage.getStudentsByClass(classId),
+        db.select({
+          studentId: assessments.studentId,
+          subjectId: assessments.subjectId,
+        }).from(assessments).where(and(
+          eq(assessments.classId, classId),
+          eq(assessments.term, term),
+          eq(assessments.session, session),
+        )),
+        db.select({
+          studentId: studentSubjectRegistrations.studentId,
+          subjectIds: studentSubjectRegistrations.subjectIds,
+        }).from(studentSubjectRegistrations).where(and(
+          eq(studentSubjectRegistrations.classId, classId),
+          eq(studentSubjectRegistrations.session, session),
+        )),
+      ]);
+
+      const studentIds = new Set(roster.map(student => student.id));
+      const optionalEnrolment = new Map<string, Set<string>>();
+      for (const registration of registrations) {
+        if (!studentIds.has(registration.studentId)) continue;
+        for (const subjectId of registration.subjectIds) {
+          if (!optionalEnrolment.has(subjectId)) optionalEnrolment.set(subjectId, new Set());
+          optionalEnrolment.get(subjectId)!.add(registration.studentId);
+        }
+      }
+      const scoredPairs = new Set(storedScores
+        .filter(row => studentIds.has(row.studentId))
+        .map(row => row.studentId + ':' + row.subjectId));
+      let expectedRecords = 0;
+      let savedRecords = 0;
+      const subjectsProgress = assignedSubjects.map(subject => {
+        const eligibleIds = subject.isOptional
+          ? optionalEnrolment.get(subject.id) || new Set<string>()
+          : studentIds;
+        const expected = eligibleIds.size;
+        let saved = 0;
+        for (const id of eligibleIds) {
+          if (scoredPairs.has(id + ':' + subject.id)) saved++;
+        }
+        expectedRecords += expected;
+        savedRecords += saved;
+        return {
+          subjectId: subject.id,
+          subjectName: subject.name,
+          isOptional: subject.isOptional,
+          expectedRecords: expected,
+          savedRecords: saved,
+          percent: expected ? Math.round(saved / expected * 100) : 0,
+        };
+      });
+      return {
+        classId, term, session, historical,
+        studentCount: studentIds.size,
+        subjectCount: assignedSubjects.length,
+        expectedRecords, savedRecords,
+        percent: expectedRecords ? Math.round(savedRecords / expectedRecords * 100) : 0,
+        subjects: subjectsProgress,
+      };
+  };
+
+  // One request for the class picker, rather than a browser request per class.
+  // School isolation is checked before any progress data is queried.
+  app.get('/api/admin/score-entry/classes-progress', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const actor = (req as any).user;
+      const { term, session, schoolId: requestedSchoolId } = req.query as Record<string, string>;
+      if (!term || !session) return res.status(400).json({ error: "Term and session are required" });
+      if (actor.role !== "admin" && actor.role !== "sub-admin") {
+        return res.status(403).json({ error: "Admin access required" });
+      }
+      if (actor.role === "sub-admin" && requestedSchoolId && requestedSchoolId !== actor.schoolId) {
+        return res.status(403).json({ error: "School is outside your access" });
+      }
+      const schoolId: string | undefined = actor.role === "sub-admin"
+        ? actor.schoolId : requestedSchoolId;
+      if (!schoolId) return res.status(400).json({ error: "Select a school first" });
+      const classRows = await db.select({ id: classes.id, schoolId: classes.schoolId })
+        .from(classes).where(eq(classes.schoolId, schoolId));
+      const academicInfo = await storage.getCurrentAcademicInfo(schoolId);
+      const results: Array<{ classId: string; percent: number; expectedRecords: number }> = [];
+      // Cap concurrent query groups to avoid flooding PostgreSQL on busy schools.
+      for (let i = 0; i < classRows.length; i += 5) {
+        const batch = await Promise.all(classRows.slice(i, i + 5).map(async cls => {
+          const value = await calculateClassScoreEntryProgress(cls.id, term, session, cls.schoolId, academicInfo);
+          return { classId: value.classId, percent: value.percent, expectedRecords: value.expectedRecords };
+        }));
+        results.push(...batch);
+      }
+      res.json({ term, session, classes: results });
+    } catch (error) {
+      console.error("Failed to load class picker progress:", error);
+      res.status(500).json({ error: "Unable to load score entry percentages" });
+    }
+  });
+
+  app.get('/api/admin/score-entry/class-progress', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const { classId, term, session } = req.query as Record<string, string>;
+      if (!classId || !term || !session) {
+        return res.status(400).json({ error: "Class, term and academic session are required" });
+      }
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && actor.schoolId !== cls.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const progress = await calculateClassScoreEntryProgress(classId, term, session, cls.schoolId);
+      res.json(progress);
+    } catch (error) {
+      console.error("Class score-entry progress error:", error);
+      res.status(500).json({ error: "Unable to calculate class score-entry progress" });
+    }
+  });
+
+  // Subject-scoped score-entry roster. Mandatory subjects include all students,
+  // optional SS2/SS3 subjects include registered students only. Old scored rows
+  // are surfaced separately for reconciliation, never silently erased.
+  app.get('/api/admin/score-entry/roster', authenticate, requirePermission('tab_scores'), async (req, res) => {
+    try {
+      const { classId, subjectId, session } = req.query as Record<string, string>;
+      if (!classId || !subjectId || !session) return res.status(400).json({ error: "classId, subjectId and session are required" });
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && actor.schoolId !== cls.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const [classStudents, eligibility, subjectList] = await Promise.all([
+        storage.getStudentsByClass(classId),
+        storage.getScoreSubjectRegistration(classId, subjectId, session),
+        storage.getClassSubjects(classId, session),
+      ]);
+      if (!subjectList.some(subject => subject.id === subjectId)) {
+        return res.status(404).json({ error: "Subject is not assigned to this class" });
+      }
+      const allowed = new Set(eligibility.studentIds);
+      const eligibleStudents = classStudents.filter(st => !eligibility.isOptional || allowed.has(st.id));
+      const missing = classStudents.filter(st => eligibility.isOptional && !allowed.has(st.id));
+      const existingRows = missing.length ? await db.select({
+        studentId: assessments.studentId,
+        firstCA: assessments.firstCA,
+        secondCA: assessments.secondCA,
+        exam: assessments.exam,
+      }).from(assessments).where(and(
+        eq(assessments.classId, classId),
+        eq(assessments.subjectId, subjectId),
+        eq(assessments.session, session),
+        inArray(assessments.studentId, missing.map(st => st.id)),
+      )) : [];
+      const marked = new Set(existingRows.filter(row =>
+        [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0)
+      ).map(row => row.studentId));
+      const brief = (st: typeof classStudents[number]) => ({
+        id: st.id, studentId: st.studentId,
+        name: [st.user.firstName, st.user.middleName, st.user.lastName].filter(Boolean).join(' '),
+      });
+      res.json({
+        isOptional: eligibility.isOptional,
+        classId, subjectId, session,
+        students: eligibleStudents.map(brief),
+        registeredStudentIds: eligibility.isOptional ? eligibility.studentIds : classStudents.map(st => st.id),
+        needsRegistration: missing.filter(st => marked.has(st.id)).map(brief),
+        needsRegistrationIds: [...marked],
+      });
+    } catch (error) {
+      console.error("Score-entry roster error:", error);
+      res.status(500).json({ error: "Failed to fetch score-entry roster" });
+    }
+  });
+
   // Get assessments for class and subject
   app.get('/api/admin/assessments', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
       const { classId, subjectId, term, session } = req.query;
+      const scoreClass = await storage.getClassById(classId as string);
+      const actor = (req as any).user;
+      if (!scoreClass || (actor.role === 'sub-admin' && scoreClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
       const assessments = await storage.getClassAssessments(
         classId as string,
         subjectId as string,
@@ -2619,13 +2828,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
             throw new Error(`Missing required fields for score ${i}: studentId, subjectId, or classId`);
           }
           
+          // Class restrictions apply to score-entry APIs, not only the UI.
+          const scopedClass = await storage.getClassById(scoreData.classId);
+          const actor = (req as any).user;
+          if (!scopedClass || (actor.role === 'sub-admin' && scopedClass.schoolId !== actor.schoolId)) {
+            throw new Error('Class is outside your school');
+          }
+
           // CRITICAL: Validate term and session are not empty to prevent data loss
           if (!scoreData.term || !scoreData.session || scoreData.term === '' || scoreData.session === '') {
             throw new Error(`Missing term or session for score ${i} - cannot save without term/session to prevent data loss`);
           }
           
-          const total = (scoreData.firstCA || 0) + (scoreData.secondCA || 0) + (scoreData.exam || 0);
-          const grade = total >= 80 ? 'A' : total >= 70 ? 'B' : total >= 60 ? 'C' : total >= 50 ? 'D' : 'F';
+          const ca1 = Number(scoreData.firstCA ?? 0);
+          const ca2 = Number(scoreData.secondCA ?? 0);
+          const exam = Number(scoreData.exam ?? 0);
+          if (![ca1, ca2, exam].every(Number.isInteger) ||
+              ca1 < 0 || ca1 > 20 || ca2 < 0 || ca2 > 20 || exam < 0 || exam > 60) {
+            throw new Error('CA1/CA2 must be 0–20 and exam must be 0–60');
+          }
+          const total = ca1 + ca2 + exam;
+          const grade = calculateGrade(total).grade;
           
           const assessment = await storage.createOrUpdateAssessment({
             ...scoreData,
@@ -2800,6 +3023,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Return the approved, immutable report version. For legacy records there
+  // is no archive and the client can display its existing legacy report view.
+  app.get("/api/student/issued-report", authenticate, async (req, res) => {
+    const actor = (req as any).user;
+    if (actor.role !== "student") return res.status(403).json({ error: "Student access required" });
+    try {
+      const { classId, term, session } = req.query as Record<string, string>;
+      if (!classId || !term || !session) return res.status(400).json({ error: "Class, term and session required" });
+      const student = await storage.getStudentByUserId(actor.id);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      if (!(await storage.checkIfScoresPublished(classId, term, session))) {
+        return res.status(403).json({ error: "Scores are not published" });
+      }
+      const [report] = await db.select().from(generatedReportCards).where(and(
+        eq(generatedReportCards.studentId, student.id),
+        eq(generatedReportCards.classId, classId),
+        eq(generatedReportCards.term, term),
+        eq(generatedReportCards.session, session),
+        eq(generatedReportCards.isCurrent, true),
+      )).limit(1);
+      if (!report) return res.json({ current: null, legacy: false });
+      const version = await findCurrentIssuedVersion(report.id);
+      res.json({ current: version, legacy: !version });
+    } catch (error) {
+      console.error("Student issued report error:", error);
+      res.status(500).json({ error: "Unable to retrieve issued report" });
+    }
+  });
+
   // Get student behavioral ratings
   app.get('/api/student/behavioral-ratings', authenticate, async (req, res) => {
     try {
@@ -2865,7 +3117,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const attendanceData = await storage.getAttendanceByStudent(
         student.id,
         term as string,
-        session as string
+        session as string,
+        useClassId
       );
       
       res.json(attendanceData || { presentDays: 0, absentDays: 0, totalDays: 0 });
@@ -2891,6 +3144,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const useClassId = classId as string || student.classId;
+      const enrolled = await storage.getStudentEnrolledClasses(student.id);
+      if (!enrolled.some(c => c.id === useClassId)) {
+        return res.status(403).json({ error: "Class is not in student's academic history" });
+      }
 
       // Get all assessments for this class/term/session
       const allAssessments = await storage.getAssessmentsByClassTermSession(
@@ -2923,8 +3180,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Sort by total descending to find position
         const sorted = [...scores].sort((a, b) => b.total - a.total);
         const studentScore = scores.find(s => s.studentId === student.id);
-        const position = studentScore 
-          ? sorted.findIndex(s => s.studentId === student.id) + 1 
+        const position = studentScore
+          ? 1 + scores.filter(s => s.total > studentScore.total).length
           : 0;
         
         subjectStats[subjectId] = { classAverage, position, totalStudents };
@@ -2975,8 +3232,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const classAverage = totalStudents > 0 ? Math.round(sum / totalStudents) : 0;
         const sorted = [...scores].sort((a, b) => b.total - a.total);
         const targetStudentId = studentId as string | undefined;
-        const position = targetStudentId
-          ? (sorted.findIndex(s => s.studentId === targetStudentId) + 1) || 0
+        const studentScore = scores.find(s => s.studentId === targetStudentId);
+        const position = studentScore
+          ? 1 + scores.filter(s => s.total > studentScore.total).length
           : 0;
         subjectStats[subjectId] = { classAverage, position, totalStudents };
       }
@@ -3038,6 +3296,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/assessments/:classId/:term/:session', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
       const { classId, term, session } = req.params;
+      const actor = (req as any).user;
+      const scopedClass = await storage.getClassById(classId);
+      if (!scopedClass || (actor.role === 'sub-admin' && scopedClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       const assessments = await storage.getAssessmentsByClassTermSession(classId, term, session);
       res.json(assessments);
     } catch (error) {
@@ -3086,8 +3349,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(assessments)
         .where(eq(assessments.id, assessmentId))
         .limit(1);
-      await storage.deleteAssessment(assessmentId);
+      const actor = (req as any).user;
       const assessmentClass = assessmentBefore?.classId ? await storage.getClassById(assessmentBefore.classId) : undefined;
+      if (!assessmentBefore) return res.status(404).json({ error: 'Assessment not found' });
+      if (!assessmentClass || (actor.role === 'sub-admin' && assessmentClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Assessment is outside your school' });
+      }
+      await storage.deleteAssessment(assessmentId);
       await logActivity(req, {
         action: 'delete_score',
         entityType: 'assessment',
@@ -3105,6 +3373,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/admin/assessments', authenticate, requirePermission('tab_scores'), async (req, res) => {
     try {
       const assessmentData = addScoreSchema.parse(req.body);
+      const actor = (req as any).user;
+      const scopedClass = await storage.getClassById(assessmentData.classId);
+      if (!scopedClass || (actor.role === 'sub-admin' && scopedClass.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       
       console.log("[DEBUG] Assessment data received:", assessmentData);
       console.log("[DEBUG] Frontend classId being sent:", req.body.classId);
@@ -3149,6 +3422,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { classId, subjectId, term, session } = req.body;
+      const uploadClass = classId ? await storage.getClassById(classId) : undefined;
+      if (!uploadClass || (user.role === 'sub-admin' && uploadClass.schoolId !== user.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       if (!classId || !term || !session) {
         return res.status(400).json({ 
           error: "Missing required fields: classId, term, session" 
@@ -3289,7 +3566,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ? `Processed ${sheetsProcessed} subject(s), ${allResults.length} student scores uploaded`
         : `Processed ${allResults.length} students successfully`;
 
-      const uploadClass = await storage.getClassById(classId);
       await logActivity(req, {
         action: 'upload_scores',
         entityType: 'assessment',
@@ -3331,6 +3607,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const { classId } = req.params;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (user.role === 'sub-admin' && cls.schoolId !== user.schoolId)) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
       
       // Get students from the class
       const studentsInClass = await storage.getStudentsByClass(classId);
@@ -3410,9 +3690,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Class or subject not found" });
       }
       
-      // Get students from the class
-      const studentsInClass = await storage.getStudentsByClass(classId);
-      console.log(`👥 Students count: ${studentsInClass.length}`);
+      // Filter the score sheet to registered students for optional SS2/SS3 subjects.
+      // A missing session falls back to the school's current academic session.
+      const academic = await storage.getCurrentAcademicInfo(classInfo.schoolId || undefined);
+      const templateSession = typeof req.query.session === "string" ? req.query.session : academic.currentSession;
+      if (!templateSession) return res.status(400).json({ error: "Academic session is required" });
+      if (user.role === "sub-admin" && classInfo.schoolId !== user.schoolId) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const eligibility = await storage.getScoreSubjectRegistration(classId, subjectId, templateSession);
+      const selectedIds = new Set(eligibility.studentIds);
+      const studentsInClass = (await storage.getStudentsByClass(classId))
+        .filter(st => !eligibility.isOptional || selectedIds.has(st.id));
+      console.log(`👥 Eligible students count: ${studentsInClass.length}`);
       
       // Sort students by Student ID numerically
       const sortedStudents = [...studentsInClass].sort((a, b) => {
@@ -3482,6 +3772,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Class not found" });
       }
       
+      if (user.role === 'sub-admin' && classInfo.schoolId !== user.schoolId) {
+        return res.status(403).json({ error: 'Class is outside your school' });
+      }
+      const academic = await storage.getCurrentAcademicInfo(classInfo.schoolId || undefined);
+      const templateSession = typeof req.query.session === "string" ? req.query.session : academic.currentSession;
+      if (!templateSession) return res.status(400).json({ error: "Academic session is required" });
       const studentsInClass = await storage.getStudentsByClass(classId);
       if (studentsInClass.length === 0) {
         return res.status(404).json({ error: "No students in this class" });
@@ -3495,7 +3791,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       
       // Get subjects and deduplicate by NAME (not ID) for Excel compatibility
-      const allSubjects = await storage.getClassSubjects(classId);
+      const allSubjects = await storage.getClassSubjects(classId, templateSession);
       const nameMap = new Map<string, typeof allSubjects[0]>();
       allSubjects.forEach(subject => {
         if (!nameMap.has(subject.name)) {
@@ -3511,15 +3807,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const workbook = XLSX.utils.book_new();
       
       for (const subject of uniqueSubjects) {
-        const studentRows = sortedStudents.map(student => ({
+        const eligibility = await storage.getScoreSubjectRegistration(classId, subject.id, templateSession);
+        const selectedIds = new Set(eligibility.studentIds);
+        const eligibleStudents = sortedStudents.filter(st => !eligibility.isOptional || selectedIds.has(st.id));
+        const studentRows = eligibleStudents.map(student => ({
           'Student ID': student.studentId,
           'Student Name': `${student.user.firstName} ${student.user.lastName}`,
           'First CA': '',
           'Second CA': '',
           'Exam': ''
         }));
-
-        const sheet = XLSX.utils.json_to_sheet(studentRows);
+        const sheet = studentRows.length
+          ? XLSX.utils.json_to_sheet(studentRows)
+          : XLSX.utils.aoa_to_sheet([['Student ID', 'Student Name', 'First CA', 'Second CA', 'Exam']]);
         sheet['!cols'] = [
           { width: 15 },
           { width: 25 },
@@ -3557,7 +3857,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/assessments/template-multi/:classId', authenticate, async (req, res) => {
     // Redirect to new bulletproof endpoint
     const { classId } = req.params;
-    return res.redirect(`/api/assessments/download-bulk/${classId}`);
+    const session = typeof req.query.session === "string" ? `?session=${encodeURIComponent(req.query.session)}` : "";
+    return res.redirect(`/api/assessments/download-bulk/${classId}${session}`);
   });
 
   // Report card template routes
@@ -4216,7 +4517,155 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Branch authorization for every report-related student/class lookup.
+  const mayAccessReportClass = async (actor: any, classId: string): Promise<boolean> => {
+    if (actor.role === 'admin') return true;
+    if (actor.role !== 'sub-admin' || !actor.schoolId) return false;
+    const cls = await storage.getClassById(classId);
+    return !!cls && cls.schoolId === actor.schoolId;
+  };
+
   // Report Card Management routes
+  // Comment access is denied to every teacher/sub-admin by default.
+  // Main administrators explicitly grant per-user access in Settings > Users >
+  // Manage Access; a Scores or Reports tab permission alone never grants it.
+  // The authenticated user is loaded from the database for each request, so
+  // revocation takes effect on the server immediately.
+  const canAccessReportComments = (req: Request, res: Response, next: NextFunction) => {
+    const actor = (req as any).user;
+    if (!actor || !["admin", "sub-admin"].includes(actor.role) ||
+        !hasPermission(actor.role, actor.permissions, "report_comments_teacher_access") ||
+        (!hasPermission(actor.role, actor.permissions, "tab_scores") &&
+         !hasPermission(actor.role, actor.permissions, "tab_reports"))) {
+      return res.status(403).json({ error: "Report comments are disabled for this account. Only the main administrator can enable access." });
+    }
+    next();
+  };
+
+  app.get("/api/admin/report-comments/:classId/:term/:session", authenticate, canAccessReportComments, async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, term, session } = req.params;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const classCode = resolveReportCommentClassCode(classId, cls.name);
+      if (!classCode) return res.status(400).json({ error: "Class needs a recognised Playgroup, Nursery, KG, Basic, JSS or SS level before comments can be assigned" });
+      const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+      const historical = !!academic.currentSession &&
+        (academic.currentSession !== session || academic.currentTerm !== term);
+      const [roster, existing, classScores, classSubjectList, selections] = await Promise.all([
+        historical ? storage.getStudentsByClassTermSession(classId, term, session) : storage.getStudentsByClass(classId),
+        db.select().from(studentReportComments).where(and(
+          eq(studentReportComments.classId, classId), eq(studentReportComments.term, term), eq(studentReportComments.session, session),
+        )),
+        db.select({
+          studentId: assessments.studentId, subjectId: assessments.subjectId,
+          firstCA: assessments.firstCA, secondCA: assessments.secondCA, exam: assessments.exam,
+        }).from(assessments).where(and(
+          eq(assessments.classId, classId), eq(assessments.term, term), eq(assessments.session, session),
+        )),
+        storage.getClassSubjects(classId, session),
+        db.select({ studentId: studentSubjectRegistrations.studentId, subjectIds: studentSubjectRegistrations.subjectIds })
+          .from(studentSubjectRegistrations).where(and(
+            eq(studentSubjectRegistrations.classId, classId), eq(studentSubjectRegistrations.session, session),
+          )),
+      ]);
+      const assignedSubjects = new Map(classSubjectList.map(subject => [subject.id, subject]));
+      const optionalByStudent = new Map(selections.map(row => [row.studentId, new Set(row.subjectIds)]));
+      const current = new Map(existing.map(row => [row.studentId, row]));
+      res.json({
+        classCode,
+        term, session, classId, historical,
+        teacherOptions: getReportCommentOptions(classCode, "teacher"),
+        // Approved teachers may only see teacher comments, not principal options.
+        principalOptions: actor.role === "admin" ? getReportCommentOptions(classCode, "principal") : [],
+        students: roster.map(st => {
+          const records = classScores.filter(row => {
+            if (row.studentId !== st.id) return false;
+            const subject = assignedSubjects.get(row.subjectId);
+            if (!subject) return false;
+            return !subject.isOptional || optionalByStudent.get(st.id)?.has(row.subjectId);
+          });
+          const validScores = records.filter(row =>
+            row.firstCA != null && row.secondCA != null && row.exam != null
+          ).map(row => Number(row.firstCA) + Number(row.secondCA) + Number(row.exam));
+          const average = validScores.length
+            ? validScores.reduce((a, b) => a + b, 0) / validScores.length : null;
+          return {
+            studentId: st.id,
+            rollNumber: st.studentId,
+            name: [st.user.firstName, st.user.middleName, st.user.lastName].filter(Boolean).join(" "),
+            teacherCommentId: current.get(st.id)?.teacherCommentId ?? null,
+            principalCommentId: actor.role === "admin" ? current.get(st.id)?.principalCommentId ?? null : null,
+            principalSuggestedId: actor.role === "admin" && average !== null
+              ? getSuggestedPrincipalOption(classCode, average)?.id ?? null : null,
+          };
+        }),
+      });
+    } catch (error) {
+      console.error("Could not load report comments:", error);
+      res.status(500).json({ error: "Could not load report comment selections" });
+    }
+  });
+
+  app.put("/api/admin/report-comments/:classId/:term/:session/:studentId", authenticate, canAccessReportComments, async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, term, session, studentId } = req.params;
+      const input = z.object({
+        role: z.enum(["teacher", "principal"]),
+        commentId: z.string().max(20).nullable(),
+      }).safeParse(req.body);
+      if (!input.success) return res.status(400).json({ error: "A valid comment type and ID are required" });
+      if (input.data.role === "principal" && actor.role !== "admin") {
+        return res.status(403).json({ error: "Only the main administrator can approve principal remarks" });
+      }
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const classCode = resolveReportCommentClassCode(classId, cls.name);
+      if (!classCode) return res.status(400).json({ error: "Class level is not recognised by the approved comment library" });
+      if (input.data.commentId && !validateReportCommentId(input.data.commentId, classCode, input.data.role)) {
+        return res.status(400).json({ error: "The selected comment does not belong to this class and remark type" });
+      }
+      const [student] = await db.select({ id: students.id, classId: students.classId })
+        .from(students).where(eq(students.id, studentId)).limit(1);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      if (student.classId !== classId) {
+        // Allow a previous year's class only when academic evidence exists for
+        // that student. Avoid assigning comments to unrelated classes.
+        const evidence = await db.select({ id: assessments.id }).from(assessments).where(and(
+          eq(assessments.studentId, studentId), eq(assessments.classId, classId),
+          eq(assessments.term, term), eq(assessments.session, session),
+        )).limit(1);
+        if (!evidence.length) return res.status(403).json({ error: "Student is not in this class for the selected period" });
+      }
+      const values = input.data.role === "teacher"
+        ? { teacherCommentId: input.data.commentId, teacherUpdatedBy: actor.id, updatedAt: new Date() }
+        : { principalCommentId: input.data.commentId, principalUpdatedBy: actor.id, updatedAt: new Date() };
+      await db.insert(studentReportComments).values({
+        studentId, classId, term, session,
+        ...values,
+      }).onConflictDoUpdate({
+        target: [studentReportComments.studentId, studentReportComments.classId,
+          studentReportComments.term, studentReportComments.session],
+        set: values,
+      });
+      await logActivity(req, {
+        action: input.data.role === "teacher" ? "save_teacher_comment" : "save_principal_remark",
+        entityType: "report_card", schoolId: cls.schoolId ?? undefined,
+        newData: { studentId, classId, term, session, commentId: input.data.commentId },
+      });
+      res.json({ success: true, ...values });
+    } catch (error) {
+      console.error("Unable to save report comment:", error);
+      res.status(500).json({ error: "Unable to save report comment" });
+    }
+  });
+
   app.get("/api/admin/generated-reports", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
     const user = (req as any).user;
     
@@ -4227,10 +4676,83 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const schoolId = user.role === 'sub-admin' ? user.schoolId : (req.query.schoolId as string | undefined);
       const reportCards = await storage.getAllGeneratedReportCards(schoolId || undefined);
-      res.json(reportCards);
+      const activeVersions = reportCards.length
+        ? await db.select({
+          reportCardId: reportCardVersions.reportCardId,
+          version: reportCardVersions.version,
+        }).from(reportCardVersions).where(and(
+          inArray(reportCardVersions.reportCardId, reportCards.map(r => r.id)),
+          eq(reportCardVersions.isCurrent, true),
+        )) : [];
+      const versionsByReport = new Map(activeVersions.map(v => [v.reportCardId, v.version]));
+      res.json(reportCards.map(r => ({ ...r, issuedVersion: versionsByReport.get(r.id) ?? null })));
     } catch (error) {
       console.error("Error fetching generated report cards:", error);
       res.status(500).json({ error: "Failed to fetch report cards" });
+    }
+  });
+
+  // Bulk PDF exports must read *only* the current immutable official versions.
+  // The browser downloads A4 PDF pages; this route returns at most 80 approved
+  // report snapshots per request, with branch-level authorization on each row.
+  // Never silently regenerate legacy reports using today's changed marks.
+  app.post("/api/admin/generated-reports/export-snapshots", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const parsed = z.object({
+        reportIds: z.array(z.string().uuid()).min(1).max(80),
+      }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({
+        error: "Select between 1 and 80 report IDs per export request",
+      });
+      const uniqueIds = Array.from(new Set(parsed.data.reportIds));
+      const rows = await db.select({
+        report: generatedReportCards,
+        version: reportCardVersions,
+        schoolId: classes.schoolId,
+      }).from(generatedReportCards)
+        .innerJoin(classes, eq(generatedReportCards.classId, classes.id))
+        .leftJoin(reportCardVersions, and(
+          eq(reportCardVersions.reportCardId, generatedReportCards.id),
+          eq(reportCardVersions.isCurrent, true),
+        ))
+        .where(inArray(generatedReportCards.id, uniqueIds));
+      if (rows.length !== uniqueIds.length) return res.status(404).json({
+        error: "One or more selected reports no longer exist. Refresh the list before downloading.",
+      });
+      if (rows.some(row => !row.report.isCurrent)) return res.status(409).json({
+        error: "One or more selected reports are no longer current. Refresh the list.",
+      });
+      if (rows.some(row => actor.role === "sub-admin" && (
+        !actor.schoolId || row.schoolId !== actor.schoolId
+      ))) return res.status(403).json({
+        error: "One or more selected reports belong to another school.",
+      });
+      const missingArchive = rows.filter(row => !row.version || !row.version.snapshot ||
+        typeof row.version.snapshot !== "object" ||
+        !("params" in row.version.snapshot));
+      if (missingArchive.length > 0) return res.status(409).json({
+        error: `${missingArchive.length} selected report(s) have no official snapshot. Review and archive these legacy reports before bulk downloading.`,
+        legacyCount: missingArchive.length,
+      });
+      const byId = new Map(rows.map(row => [row.report.id, row]));
+      const reports = uniqueIds.map(id => {
+        const row = byId.get(id)!;
+        return {
+          reportId: row.report.id,
+          studentName: row.report.studentName,
+          className: row.report.className,
+          term: row.report.term,
+          session: row.report.session,
+          version: row.version!.version,
+          params: (row.version!.snapshot as { params: unknown }).params,
+        };
+      });
+      res.setHeader("Cache-Control", "no-store, private");
+      res.json({ reports });
+    } catch (error) {
+      console.error("Bulk report snapshot export error:", error);
+      res.status(500).json({ error: "Unable to prepare official report cards for bulk download" });
     }
   });
 
@@ -4244,10 +4766,215 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const reportCards = await storage.getGeneratedReportCardsByStudent(studentId);
-      res.json(reportCards);
+      const scopedReports = user.role === 'admin' ? reportCards
+        : (await Promise.all(reportCards.map(async report =>
+            await mayAccessReportClass(user, report.classId) ? report : null
+          ))).filter(Boolean);
+      res.json(scopedReports);
     } catch (error) {
       console.error("Error fetching student report cards:", error);
       res.status(500).json({ error: "Failed to fetch student report cards" });
+    }
+  });
+
+
+  // SS2/SS3 only: mandatory class subjects need no student registration.
+  // For an optional subject, register the students who take it for this session.
+  const isSeniorElectiveClass = (cls: { id: string; name: string }) =>
+    /-SS[23]$/i.test(cls.id) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls.name);
+
+  app.get("/api/admin/report-subjects/:classId/:session", authenticate, requirePermission('tab_reports'), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, session } = req.params;
+      if (actor.role !== "admin" && actor.role !== "sub-admin") return res.status(403).json({ error: "Admin access required" });
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "This register is for SS2 and SS3 only" });
+      const [availableSubjects, registrations, classStudents] = await Promise.all([
+        storage.getClassSubjects(classId, session),
+        db.select().from(studentSubjectRegistrations).where(and(
+          eq(studentSubjectRegistrations.classId, classId),
+          eq(studentSubjectRegistrations.session, session),
+        )),
+        storage.getStudentsByClass(classId),
+      ]);
+      // Read-only evidence: existing scores may imply an optional-subject choice.
+      // Do not auto-select: zero-only rows may be empty placeholders or true zero marks.
+      const studentIds = classStudents.map(st => st.id);
+      const scoreRows = studentIds.length ? await db.select({
+        studentId: assessments.studentId,
+        subjectId: assessments.subjectId,
+        term: assessments.term,
+        firstCA: assessments.firstCA,
+        secondCA: assessments.secondCA,
+        exam: assessments.exam,
+      }).from(assessments).where(and(
+        eq(assessments.classId, classId),
+        eq(assessments.session, session),
+        inArray(assessments.studentId, studentIds),
+      )) : [];
+      const availableIds = new Set(availableSubjects.filter(s => s.isOptional).map(s => s.id));
+      const evidence = new Map<string, {
+        studentId: string; subjectId: string; hasPositiveMark: boolean; terms: string[];
+      }>();
+      for (const row of scoreRows) {
+        if (!availableIds.has(row.subjectId)) continue;
+        const key = row.studentId + ":" + row.subjectId;
+        const old = evidence.get(key);
+        const hasPositive = [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0);
+        evidence.set(key, {
+          studentId: row.studentId,
+          subjectId: row.subjectId,
+          hasPositiveMark: !!old?.hasPositiveMark || hasPositive,
+          terms: [...new Set([...(old?.terms || []), row.term])],
+        });
+      }
+      res.json({ availableSubjects, registrations, existingScores: [...evidence.values()] });
+    } catch (error) {
+      console.error("Failed to fetch elective registrations:", error);
+      res.status(500).json({ error: "Could not fetch elective registrations" });
+    }
+  });
+
+  // The class's subject classification determines which subjects get student checkboxes.
+  app.patch("/api/admin/report-subjects/:classId/:session/optional/:subjectId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, subjectId, session } = req.params;
+      if (!session || !/^20\d\d\/20\d\d$/.test(session)) {
+        return res.status(400).json({ error: "A valid academic session is required" });
+      }
+      const parsed = z.object({ isOptional: z.boolean() }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "isOptional must be true or false" });
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && actor.role !== "sub-admin") ||
+          (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "Only SS2 and SS3 support optional subjects" });
+      const assigned = await storage.getClassSubjects(classId, session);
+      const old = assigned.find(s => s.id === subjectId);
+      if (!old) return res.status(404).json({ error: "Subject is not assigned to this class" });
+
+      // The classification belongs only to this academic session.
+      const [previous] = await db.select().from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.subjectId, subjectId),
+        eq(classSubjectSessionSettings.session, session),
+      )).limit(1);
+      if (previous) {
+        await db.update(classSubjectSessionSettings)
+          .set({ isOptional: parsed.data.isOptional, updatedAt: new Date() })
+          .where(eq(classSubjectSessionSettings.id, previous.id));
+      } else {
+        await db.insert(classSubjectSessionSettings).values({
+          classId, subjectId, session, isOptional: parsed.data.isOptional,
+        });
+      }
+      await logActivity(req, {
+        action: "classify_senior_subject",
+        entityType: "subject",
+        entityId: subjectId,
+        schoolId: cls.schoolId ?? undefined,
+        previousData: { session, isOptional: old.isOptional },
+        newData: { classId, subjectId, session, isOptional: parsed.data.isOptional },
+      });
+      res.json({ success: true, classId, subjectId, session, isOptional: parsed.data.isOptional });
+    } catch (error) {
+      console.error("Failed to classify optional subject:", error);
+      res.status(500).json({ error: "Could not update subject category" });
+    }
+  });
+
+  // One optional subject -> check all students who take it. The save is atomic,
+  // updates only this optional ID, and preserves choices for other electives.
+  app.put("/api/admin/report-subjects/:classId/:session/optional/:subjectId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    try {
+      const actor = (req as any).user;
+      const { classId, session, subjectId } = req.params;
+      const parsed = z.object({ studentIds: z.array(z.string().uuid()) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "studentIds must be an array of student IDs" });
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && actor.role !== "sub-admin") ||
+          (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      if (!isSeniorElectiveClass(cls)) return res.status(400).json({ error: "Only SS2 and SS3 support elective registration" });
+      const assigned = await storage.getClassSubjects(classId, session);
+      const subject = assigned.find(s => s.id === subjectId);
+      if (!subject || !subject.isOptional) {
+        return res.status(400).json({ error: "Student registration is allowed only for an optional class subject" });
+      }
+      const classStudents = await storage.getStudentsByClass(classId);
+      const allIds = new Set(classStudents.map(s => s.id));
+      const chosen = new Set(parsed.data.studentIds);
+      if (chosen.size !== parsed.data.studentIds.length || [...chosen].some(id => !allIds.has(id))) {
+        return res.status(400).json({ error: "Selected students must belong to this class and cannot be repeated" });
+      }
+
+      const before = await db.select().from(studentSubjectRegistrations).where(and(
+        eq(studentSubjectRegistrations.classId, classId),
+        eq(studentSubjectRegistrations.session, session),
+      ));
+      const byId = new Map(before.map(r => [r.studentId, r]));
+      const uncheckedIds = classStudents.filter(st => !chosen.has(st.id)).map(st => st.id);
+      if (uncheckedIds.length > 0) {
+        // Do not silently exclude an optional subject that has earned marks
+        // even when no registration existed before. Zero-only legacy records
+        // require human review but do not prove the subject was taken.
+        const rows = await db.select({
+          studentId: assessments.studentId,
+          firstCA: assessments.firstCA,
+          secondCA: assessments.secondCA,
+          exam: assessments.exam,
+        }).from(assessments).where(and(
+          eq(assessments.classId, classId),
+          eq(assessments.session, session),
+          eq(assessments.subjectId, subjectId),
+          inArray(assessments.studentId, uncheckedIds),
+        ));
+        const withMarks = [...new Set(rows.filter(row =>
+          [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0)
+        ).map(row => row.studentId))];
+        if (withMarks.length > 0) {
+          return res.status(409).json({
+            error: "Some unchecked students already have marks in this optional subject. Add them to the register or review/correct the existing scores first.",
+            studentIdsWithMarks: withMarks,
+          });
+        }
+      }
+      await db.transaction(async tx => {
+        for (const st of classStudents) {
+          const old = byId.get(st.id);
+          const subjectIds = new Set(old?.subjectIds || []);
+          if (chosen.has(st.id)) subjectIds.add(subjectId);
+          else subjectIds.delete(subjectId);
+          if (old) {
+            await tx.update(studentSubjectRegistrations).set({
+              subjectIds: [...subjectIds], updatedBy: actor.id, updatedAt: new Date(),
+            }).where(eq(studentSubjectRegistrations.id, old.id));
+          } else if (subjectIds.size > 0) {
+            await tx.insert(studentSubjectRegistrations).values({
+              studentId: st.id, classId, session, subjectIds: [...subjectIds], updatedBy: actor.id,
+            });
+          }
+        }
+      });
+      await logActivity(req, {
+        action: "register_optional_subject",
+        entityType: "subject",
+        entityId: subjectId,
+        schoolId: cls.schoolId ?? undefined,
+        previousData: { selectedStudentIds: before.filter(r => r.subjectIds.includes(subjectId)).map(r => r.studentId) },
+        newData: { classId, session, subjectId, selectedStudentIds: [...chosen] },
+      });
+      res.json({ success: true, classId, session, subjectId, selectedCount: chosen.size });
+    } catch (error) {
+      console.error("Failed to save elective student selections:", error);
+      res.status(500).json({ error: "Could not save elective subject selections" });
     }
   });
 
@@ -4265,6 +4992,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Missing required fields: studentId, classId, term, session" });
       }
 
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const validation = await storage.validateReportCardData(studentId, classId, term, session);
       
       // Map validation result to frontend format — attendance is optional, only scores are required
@@ -4305,6 +5033,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!classId || !term || !session) {
         return res.status(400).json({ error: "Missing required fields: classId, term, session" });
       }
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const result = await storage.validateReportCardDataBulk(classId, term, session);
       res.json(result);
     } catch (error) {
@@ -4340,38 +5069,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Only admins and sub-admins can create report records" });
       }
 
-      const { studentId, classId, term, session, studentName, className, totalScore, averageScore, attendancePercentage } = req.body;
-      
+      const { studentId, classId, term, session } = req.body;
       if (!studentId || !classId || !term || !session) {
-        return res.status(400).json({ error: "Missing required fields: studentId, classId, term, session" });
+        return res.status(400).json({ error: "Missing required report identifiers" });
       }
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: "Class is outside your school" });
 
-      const reportCardData = {
-        studentId,
-        classId,
-        term,
-        session,
-        studentName,
-        className,
-        totalScore: totalScore?.toString(),
-        averageScore: averageScore?.toString(),
-        attendancePercentage: attendancePercentage?.toString(),
-        generatedBy: user.id
-      };
-
-      // Check BEFORE creating so re-generating an existing report doesn't
-      // spam the student with duplicate "ready" notifications.
       const alreadyGenerated = await storage.hasGeneratedReportCard(studentId, classId, term, session);
-
-      const reportCard = await storage.createGeneratedReportCard(reportCardData);
-
+      // Issuing a new report requires approved, complete, already published scores.
+      // Repeating Generate MUST NOT resnapshot edits to an already issued report.
+      const payload = !alreadyGenerated
+        ? await buildIssuedReport({ studentId, classId, term, session }) : null;
+      const [studentRecord, cls] = await Promise.all([
+        db.select({ student: students, user: users }).from(students)
+          .innerJoin(users, eq(students.userId, users.id)).where(eq(students.id, studentId)).limit(1),
+        storage.getClassById(classId),
+      ]);
+      if (!studentRecord[0] || !cls) return res.status(404).json({ error: "Student or class not found" });
+      const reportCard = alreadyGenerated
+        ? await storage.createGeneratedReportCard({
+            studentId, classId, term, session,
+            studentName: [studentRecord[0].user.firstName, studentRecord[0].user.middleName, studentRecord[0].user.lastName].filter(Boolean).join(" "),
+            className: cls.name, generatedBy: user.id,
+          })
+        : await createInitialIssuedReport({
+            studentId, classId, term, session, actorId: user.id,
+            payload: payload!,
+          });
       const reportClass = await storage.getClassById(classId);
       await logActivity(req, {
         action: alreadyGenerated ? 'regenerate_report_card' : 'generate_report_card',
         entityType: 'report_card',
         entityId: (reportCard as any)?.id,
         schoolId: reportClass?.schoolId ?? undefined,
-        newData: { studentId, classId, term, session, studentName, className, totalScore, averageScore },
+        newData: { studentId, classId, term, session, versioned: !alreadyGenerated },
       });
 
       // Notify the student their report card is ready (only on first generation
@@ -4393,7 +5124,115 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(reportCard);
     } catch (error) {
       console.error("Error creating report card record:", error);
-      res.status(500).json({ error: "Failed to create report card record" });
+      const known = error instanceof ReportIssueError;
+      res.status(known ? error.status : 500).json({
+        error: known ? error.message : "Failed to issue report",
+      });
+    }
+  });
+
+  // Issued report read/approval API. Every version has a preserved payload.
+  app.get("/api/admin/report-versions/:reportId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report) return res.status(404).json({ error: "Report not found" });
+      if (!(await mayAccessReportClass(actor, report.classId))) return res.status(403).json({ error: "Not your school" });
+      const [current, history] = await Promise.all([
+        findCurrentIssuedVersion(report.id),
+        getIssuedVersionHistory(report.id),
+      ]);
+      res.json({ current, history, legacy: !current });
+    } catch (error) {
+      res.status(500).json({ error: "Could not retrieve report versions" });
+    }
+  });
+
+  // Legacy reports were previously generated without an immutable snapshot.
+  // Archiving one now is an explicit main-admin action, never an automatic
+  // backfill pretending today's scores were the original historical scores.
+  app.post("/api/admin/report-versions/:reportId/archive-legacy", authenticate, requireMainAdmin, async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const parsed = z.object({ reason: z.string().trim().min(15).max(1000) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Explain why you are archiving this legacy report (15+ characters)" });
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report || !report.isCurrent) return res.status(404).json({ error: "Active legacy report not found" });
+      if (await findCurrentIssuedVersion(report.id)) return res.status(409).json({ error: "This report already has an issued version" });
+      const payload = await buildIssuedReport({
+        studentId: report.studentId, classId: report.classId, term: report.term, session: report.session,
+      });
+      const issued = await issueReportVersion({
+        reportCardId: report.id, payload, actorId: actor.id,
+        revision: false,
+        reason: "Legacy baseline archived from current data (not original issue): " + parsed.data.reason,
+      });
+      const cls = await storage.getClassById(report.classId);
+      await logActivity(req, {
+        action: "archive_legacy_report", entityType: "report_card",
+        entityId: report.id, schoolId: cls?.schoolId ?? undefined,
+        newData: { version: issued.version, reason: parsed.data.reason },
+      });
+      res.json({ success: true, version: issued.version });
+    } catch (error) {
+      const known = error instanceof ReportIssueError;
+      res.status(known ? error.status : 500).json({ error: known ? error.message : "Could not archive legacy report" });
+    }
+  });
+
+  // Historical immutable versions can be viewed by authorized admins for audit.
+  app.get("/api/admin/report-versions/:reportId/history/:versionId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report) return res.status(404).json({ error: "Report not found" });
+      if (!(await mayAccessReportClass(actor, report.classId))) return res.status(403).json({ error: "Not your school" });
+      const [version] = await db.select().from(reportCardVersions).where(and(
+        eq(reportCardVersions.id, req.params.versionId),
+        eq(reportCardVersions.reportCardId, report.id),
+      )).limit(1);
+      if (!version) return res.status(404).json({ error: "Version not found" });
+      res.json({ version });
+    } catch (error) {
+      res.status(500).json({ error: "Could not load archived version" });
+    }
+  });
+
+  // A correction never changes an issued snapshot. Main admin must approve a new one.
+  app.post("/api/admin/report-versions/:reportId/revise", authenticate, requireMainAdmin, async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const parsed = z.object({ reason: z.string().trim().min(10).max(1000) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "A correction reason of at least 10 characters is required" });
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report || !report.isCurrent) return res.status(404).json({ error: "Active report not found" });
+      const prior = await findCurrentIssuedVersion(report.id);
+      if (!prior) return res.status(409).json({
+        error: "This is a legacy report without an official original snapshot; it cannot be revised until manually reconciled.",
+      });
+      const payload = await buildIssuedReport({
+        studentId: report.studentId, classId: report.classId, term: report.term, session: report.session,
+      });
+      const version = await issueReportVersion({
+        reportCardId: report.id, payload, actorId: actor.id,
+        reason: parsed.data.reason, revision: true,
+      });
+      const cls = await storage.getClassById(report.classId);
+      await logActivity(req, {
+        action: "revise_issued_report", entityType: "report_card",
+        entityId: report.id, schoolId: cls?.schoolId ?? undefined,
+        previousData: { version: prior.version },
+        newData: { version: version.version, reason: parsed.data.reason, studentId: report.studentId },
+      });
+      res.json({ success: true, version: version.version, issuedAt: version.issuedAt });
+    } catch (error) {
+      const known = error instanceof ReportIssueError;
+      console.error("Report revision error:", error);
+      res.status(known ? error.status : 500).json({ error: known ? error.message : "Could not approve revised report" });
     }
   });
 
@@ -4405,6 +5244,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const { schoolId, classId, term, session } = req.body;
       if (!schoolId) return res.status(400).json({ error: "schoolId is required" });
+      if (user.role === 'sub-admin' && schoolId !== user.schoolId) return res.status(403).json({ error: 'School is outside your scope' });
+      if (classId && !(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const count = await storage.clearGeneratedReportCards({ schoolId, classId, term, session });
       await logActivity(req, {
         action: 'clear_report_cards',
@@ -4433,6 +5274,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .from(generatedReportCards)
         .where(eq(generatedReportCards.id, reportId))
         .limit(1);
+      if (!reportBefore) return res.status(404).json({ error: 'Report not found' });
+      if (!(await mayAccessReportClass(user, reportBefore.classId))) return res.status(403).json({ error: 'Report is outside your school' });
       await storage.deleteGeneratedReportCard(reportId);
       const reportCls = reportBefore?.classId ? await storage.getClassById(reportBefore.classId) : undefined;
       await logActivity(req, {
@@ -4459,6 +5302,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Only admins and sub-admins can view students" });
       }
 
+      if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
       const students = await storage.getStudentsByClass(classId);
       res.json(students);
     } catch (error) {

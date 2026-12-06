@@ -93,6 +93,19 @@ export const classSubjects = pgTable("class_subjects", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// Per-session subject classification. Unlike class_subjects.is_optional, changes
+// for one session never rewrite the optional/mandatory rules of past sessions.
+// No row means mandatory, so existing subjects require no migration/backfill.
+export const classSubjectSessionSettings = pgTable("class_subject_session_settings", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  subjectId: uuid("subject_id").notNull().references(() => subjects.id, { onDelete: "cascade" }),
+  session: varchar("session", { length: 20 }).notNull(),
+  isOptional: boolean("is_optional").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
 // Users table (for admins, sub-admins, and students)
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -167,6 +180,37 @@ export const assessments = pgTable("assessments", {
   total: integer("total").default(0),
   grade: varchar("grade", { length: 2 }),
   remark: text("remark"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Explicit subject choices for senior students. One registration per student/class/session.
+// A missing registration means the subject choice has not yet been confirmed; it
+// must never be interpreted as a student taking every subject in the class.
+export const studentSubjectRegistrations = pgTable("student_subject_registrations", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  studentId: uuid("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  session: varchar("session", { length: 20 }).notNull(),
+  // Stores only selected OPTIONAL subjects; mandatory subjects come from class_subjects.
+  subjectIds: jsonb("subject_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  updatedBy: uuid("updated_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Selected class-teacher and principal remarks for one student/class/term/session.
+// Stored by stable comment ID; the issued report snapshot freezes the full text.
+export const studentReportComments = pgTable("student_report_comments", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  studentId: uuid("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  term: varchar("term", { length: 20 }).notNull(),
+  session: varchar("session", { length: 20 }).notNull(),
+  teacherCommentId: varchar("teacher_comment_id", { length: 20 }),
+  principalCommentId: varchar("principal_comment_id", { length: 20 }),
+  teacherUpdatedBy: uuid("teacher_updated_by").references(() => users.id),
+  principalUpdatedBy: uuid("principal_updated_by").references(() => users.id),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
@@ -258,6 +302,21 @@ export const generatedReportCards = pgTable("generated_report_cards", {
   nextTermResume: timestamp("next_term_resume"), // Next term resumption date
   generatedBy: uuid("generated_by").notNull().references(() => users.id),
   generatedAt: timestamp("generated_at").defaultNow(),
+  isCurrent: boolean("is_current").notNull().default(false),
+});
+
+// Immutable official report versions. The snapshot contains the complete
+// display-ready report (scores, comments, attendance, behavior, subject stats,
+// branding) as issued. Changing live assessments never changes prior versions.
+export const reportCardVersions = pgTable("report_card_versions", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  reportCardId: uuid("report_card_id").notNull().references(() => generatedReportCards.id),
+  version: integer("version").notNull(),
+  isCurrent: boolean("is_current").notNull().default(true),
+  reason: text("reason").notNull(),
+  snapshot: jsonb("snapshot").notNull().$type<Record<string, unknown>>(),
+  issuedBy: uuid("issued_by").notNull().references(() => users.id),
+  issuedAt: timestamp("issued_at").defaultNow().notNull(),
 });
 
 // Promotion records — audit trail + idempotency guard for third-term promotions.
@@ -1055,6 +1114,8 @@ export type InsertPasswordResetToken = z.infer<typeof insertPasswordResetTokenSc
 export type Student = typeof students.$inferSelect;
 export type InsertStudent = z.infer<typeof insertStudentSchema>;
 
+export type StudentSubjectRegistration = typeof studentSubjectRegistrations.$inferSelect;
+
 export type Assessment = typeof assessments.$inferSelect;
 export type InsertAssessment = z.infer<typeof insertAssessmentSchema>;
 
@@ -1062,6 +1123,8 @@ export type Attendance = typeof attendance.$inferSelect;
 export type InsertAttendance = z.infer<typeof insertAttendanceSchema>;
 export type AddAttendance = z.infer<typeof addAttendanceSchema>;
 
+export type ReportCardVersion = typeof reportCardVersions.$inferSelect;
+export type StudentReportComment = typeof studentReportComments.$inferSelect;
 export type GeneratedReportCard = typeof generatedReportCards.$inferSelect;
 export type InsertGeneratedReportCard = z.infer<typeof insertGeneratedReportCardSchema>;
 

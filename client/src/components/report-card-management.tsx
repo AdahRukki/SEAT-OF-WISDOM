@@ -47,6 +47,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Calendar as DatePicker } from "@/components/ui/calendar";
 import {
   Popover,
@@ -72,6 +73,11 @@ import {
   UserX,
 } from "lucide-react";
 import { calculateGrade } from "@shared/schema";
+import { hasPermission } from "@shared/permissions";
+import { SeniorSubjectRegistration } from "./senior-subject-registration";
+import { ReportCommentSelector } from "./report-comment-selector";
+import { generateReportCardHtml } from "@/lib/report-card-template";
+import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 
 interface ReportCardManagementProps {
   classes: any[];
@@ -108,6 +114,7 @@ interface GeneratedReportCard {
   attendancePercentage?: string;
   generatedAt: string;
   generatedBy: string;
+  issuedVersion?: number | null;
 }
 
 export function ReportCardManagement({
@@ -249,6 +256,40 @@ export function ReportCardManagement({
     },
   });
 
+  // A revision is a new immutable official copy, not an edit of the old report.
+  const reviseReportMutation = useMutation({
+    mutationFn: (input: { reportId: string; reason: string }) =>
+      apiRequest(`/api/admin/report-versions/${input.reportId}/revise`, {
+        method: "POST", body: { reason: input.reason },
+      }),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/admin/generated-reports", activeSchoolId] });
+      setRevisionReport(null);
+      setRevisionReason("");
+      toast({ title: "Revised report approved", description: `Issued version ${result.version}. Earlier versions are preserved.` });
+    },
+    onError: (error: Error) => toast({
+      title: "Revision failed", description: error.message || "Could not issue revised report",
+      variant: "destructive",
+    }),
+  });
+
+  const archiveLegacyMutation = useMutation({
+    mutationFn: (input: { reportId: string; reason: string }) =>
+      apiRequest(`/api/admin/report-versions/${input.reportId}/archive-legacy`, {
+        method: "POST", body: { reason: input.reason },
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/admin/generated-reports", activeSchoolId] });
+      setLegacyArchiveReport(null);
+      setLegacyArchiveReason("");
+      toast({ title: "Existing report archived", description: "This baseline preserves current results, not necessarily the originally published scores." });
+    },
+    onError: (error: Error) => toast({
+      title: "Archive failed", description: error.message, variant: "destructive",
+    }),
+  });
+
   // Bulk clear reports mutation
   const clearReportsMutation = useMutation({
     mutationFn: async (opts: { schoolId: string; classId?: string; term?: string; session?: string }) => {
@@ -363,6 +404,7 @@ export function ReportCardManagement({
 
   // Task #198: explicit promotion step state — set after third-term generation
   const [showPromotionPrompt, setShowPromotionPrompt] = useState(false);
+  const [showAdvancePrompt, setShowAdvancePrompt] = useState(false);
   const [pendingSkippedIds, setPendingSkippedIds] = useState<Set<string>>(new Set());
   const [isPromoting, setIsPromoting] = useState(false);
 
@@ -378,6 +420,8 @@ export function ReportCardManagement({
   const [filterSearch, setFilterSearch] = useState("");
   const [filterClass, setFilterClass] = useState("");
   const [filterTermSession, setFilterTermSession] = useState("");
+  const [isDownloadingA4, setIsDownloadingA4] = useState(false);
+  const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
 
   // Clear reports dialog state
   const [isClearDialogOpen, setIsClearDialogOpen] = useState(false);
@@ -388,6 +432,19 @@ export function ReportCardManagement({
 
   // Tab state — resets on navigation away (component unmount/remount)
   const [activeTab, setActiveTab] = useState("validate");
+  const [revisionReport, setRevisionReport] = useState<GeneratedReportCard | null>(null);
+  const [revisionReason, setRevisionReason] = useState("");
+  const [legacyArchiveReport, setLegacyArchiveReport] = useState<GeneratedReportCard | null>(null);
+  const [legacyArchiveReason, setLegacyArchiveReason] = useState("");
+  const [historyReport, setHistoryReport] = useState<GeneratedReportCard | null>(null);
+  const { data: versionHistory, isLoading: loadingVersionHistory } = useQuery<{
+    history: Array<{ id: string; version: number; reason: string; issuedAt: string; issuedBy: string; isCurrent: boolean }>;
+    legacy: boolean;
+  }>({
+    queryKey: ['/api/admin/report-versions', historyReport?.id],
+    queryFn: () => apiRequest(`/api/admin/report-versions/${historyReport?.id}`),
+    enabled: !!historyReport,
+  });
 
   // Per-student validation list status filter
   const [studentStatusFilter, setStudentStatusFilter] = useState<"all" | "ready" | "incomplete">("all");
@@ -613,31 +670,21 @@ export function ReportCardManagement({
         description: `Reports generated for ${generatedCount} student${generatedCount !== 1 ? "s" : ""}. ${newSkippedStudents.length > 0 ? `${newSkippedStudents.length} student${newSkippedStudents.length !== 1 ? "s were" : " was"} skipped due to incomplete data.` : ""}`.trim(),
       });
 
-      // Task #198: generation NEVER promotes or advances the term by itself.
-      // Third term: surface the explicit "Promote & Advance" step instead.
-      // Other terms: advancing the term remains part of the generation flow.
+      // Report creation must never advance the academic calendar implicitly.
+      // Only a separate, explicitly confirmed action may do so.
       if (isThirdTerm) {
         setPendingSkippedIds(new Set(newSkippedStudents.map((s) => s.studentId)));
         setShowPromotionPrompt(true);
-      } else {
-        try {
-          await advanceAcademicTerm.mutateAsync();
-        } catch (advanceError) {
-          console.error("Failed during term advancement:", advanceError);
-          toast({
-            title: "Process Failed",
-            description: "Term advancement failed.",
-            variant: "destructive",
-          });
-          throw advanceError;
-        }
+      } else if (academicInfo?.currentTerm === currentTerm &&
+                 academicInfo?.currentSession === currentSession) {
+        setShowAdvancePrompt(true);
       }
     } catch (error) {
       console.error("Report generation process failed:", error);
       toast({
         title: "Process Failed",
         description:
-          "Failed to complete report generation and term advancement.",
+          "Failed to complete report generation.",
         variant: "destructive",
       });
     } finally {
@@ -930,6 +977,23 @@ export function ReportCardManagement({
     resumptionDate?: string,
   ) => {
     try {
+      // Newly issued reports must always print the exact approved snapshot.
+      // Legacy reports retain the older dynamic renderer for backwards compatibility.
+      // A failed version lookup must NOT silently fall back to live scores.
+      // Batch-print preview objects use student.id as a temporary report ID.
+      const previewOnly = report.id === report.studentId;
+      const issued = !previewOnly && report.id
+        ? await apiRequest(`/api/admin/report-versions/${report.id}`)
+        : null;
+      if (issued?.current?.snapshot?.params) {
+        const reportWindow = window.open("", "_blank", "width=900,height=1100");
+        if (!reportWindow) throw new Error("Please allow pop-ups to view the report");
+        reportWindow.document.open();
+        reportWindow.document.write(generateReportCardHtml(issued.current.snapshot.params));
+        reportWindow.document.close();
+        return;
+      }
+
       // Fetch the student data first
       const allStudents = await apiRequest("/api/admin/students");
       const student = allStudents.find((s: any) => s.id === report.studentId);
@@ -940,7 +1004,7 @@ export function ReportCardManagement({
 
       // Fetch subjects first
       const subjects = await apiRequest(
-        `/api/admin/classes/${report.classId}/subjects`,
+        `/api/admin/classes/${report.classId}/subjects?session=${encodeURIComponent(report.session)}`,
       );
 
       // Fetch assessments for each subject for this student
@@ -966,27 +1030,38 @@ export function ReportCardManagement({
         (a: any) => a.studentId === report.studentId,
       );
 
-      // Filter subjects to only show those with scores (total > 0)
-      const subjectsWithScores = subjects.filter((subject: any) => {
-        const assessment = assessments.find(
-          (a: any) => a.studentId === student.id && a.subjectId === subject.id,
-        );
-        const total = (assessment?.firstCA || 0) + (assessment?.secondCA || 0) + (assessment?.exam || 0);
-        return total > 0;
+      // Mandatory subjects always apply. Optional subjects only require registration.
+      // Without a historical registration, keep previously scored electives visible.
+      const isSeniorChoiceClass = /-SS[23]$/i.test(report.classId);
+      const registrationData = isSeniorChoiceClass
+        ? await apiRequest(`/api/admin/report-subjects/${report.classId}/${encodeURIComponent(report.session)}`)
+        : null;
+      const registration = registrationData?.registrations?.find((r: any) => r.studentId === report.studentId);
+      const selectedOptionals = new Set<string>(registration?.subjectIds || []);
+      const relevantSubjects = subjects.filter((subject: any) => {
+        if (!isSeniorChoiceClass || !subject.isOptional) return true;
+        if (registration) return selectedOptionals.has(subject.id) ||
+          // Existing earned elective marks remain visible pending reconciliation.
+          assessments.some((a: any) => a.subjectId === subject.id &&
+            [a.firstCA, a.secondCA, a.exam].some((v: number | null) => Number(v ?? 0) > 0));
+        // Legacy results created before elective registration was introduced.
+        return assessments.some((a: any) => a.subjectId === subject.id);
       });
-
-      // Get class name to check if it's SSS class
-      const className = classes.find((c) => c.id === report.classId)?.name || "";
-      // Match SSS classes: "S.S.S 1", "S.S.S 2", "S.S.S 3" or "SSS1", "SSS2", "SSS3"
-      const isSSSClass = /S\.?S\.?S\.?\s*[123]/i.test(className);
-      
-      // Validate minimum 8 subjects for SSS classes
-      if (isSSSClass && subjectsWithScores.length < 8) {
+      const subjectsWithScores = relevantSubjects.filter((subject: any) => {
+        const assessment = assessments.find((a: any) => a.subjectId === subject.id);
+        return !!assessment && assessment.firstCA != null &&
+          assessment.secondCA != null && assessment.exam != null;
+      });
+      if (isSeniorChoiceClass && subjectsWithScores.length !== relevantSubjects.length) {
         toast({
-          title: "Insufficient Subjects",
-          description: `${className} requires at least 8 subjects with scores. Currently has ${subjectsWithScores.length} subjects.`,
+          title: "Missing required subject results",
+          description: "A mandatory or registered optional subject has no complete result. Finish the scores before printing.",
           variant: "destructive",
         });
+        return;
+      }
+      if (subjectsWithScores.length === 0) {
+        toast({ title: "No recorded subjects", description: "Enter valid scores before viewing this report.", variant: "destructive" });
         return;
       }
 
@@ -1012,18 +1087,10 @@ export function ReportCardManagement({
         ? `${studentAttendance.presentDays} / ${studentAttendance.totalDays} days`
         : null;
 
-      // Get behavioral rating for this student, or use default rating of 3 (Good)
-      const existingRating = behavioralRatings.find(
+      // Do not invent a "Good" rating where a teacher has not rated a student.
+      const studentBehavioralRating = behavioralRatings.find(
         (rating: any) => rating.studentId === student.id
-      );
-      
-      const studentBehavioralRating = existingRating || {
-        attendancePunctuality: 3,
-        neatnessOrganization: 3,
-        respectPoliteness: 3,
-        participationTeamwork: 3,
-        responsibility: 3
-      };
+      ) || null;
 
       // Helper function to convert numeric rating to text
       const getRatingText = (rating: number | null | undefined): string => {
@@ -1090,7 +1157,7 @@ export function ReportCardManagement({
       };
 
       // Calculate average percentage
-      const averagePercentage = subjects.length ? ((totalMarks / (subjects.length * 100)) * 100) : 0;
+      const averagePercentage = subjectsWithScores.length ? ((totalMarks / (subjectsWithScores.length * 100)) * 100) : 0;
 
       // Get behavioral interpretation (only if behavioral data exists)
       const behavioralInterpretation = studentBehavioralRating ? getBehavioralInterpretation(studentBehavioralRating) : null;
@@ -1404,7 +1471,7 @@ export function ReportCardManagement({
       for (const student of readyStudents) {
         try {
           // Create report card record for each student
-          await createReportMutation.mutateAsync({
+          const issuedReport = await createReportMutation.mutateAsync({
             studentId: student.id,
             classId: selectedClass,
             term: selectedTerm,
@@ -1419,7 +1486,7 @@ export function ReportCardManagement({
           // Generate and print individual report card
           await handleViewReportCard(
             {
-              id: student.id,
+              id: issuedReport.id,
               studentId: student.id,
               classId: selectedClass,
               term: selectedTerm,
@@ -1488,6 +1555,68 @@ export function ReportCardManagement({
     return matchSearch && matchClass && matchTermSession;
   });
 
+  // Download the approved reports visible under the current school/class/term
+  // filters. No regeneration: only official archived versions are exported.
+  const handleDownloadAllA4Reports = async () => {
+    if (isDownloadingA4 || !filteredReports.length) return;
+    const legacy = filteredReports.filter(report => !report.issuedVersion);
+    if (legacy.length) {
+      toast({
+        title: "Review older reports first",
+        description: `${legacy.length} report(s) have no official saved version. Archive the legacy reports before downloading them together.`,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsDownloadingA4(true);
+    setA4DownloadPercent(0);
+    try {
+      const ordered = [...filteredReports].sort((a, b) =>
+        a.className.localeCompare(b.className, undefined, { numeric: true }) ||
+        a.studentName.localeCompare(b.studentName, undefined, { numeric: true }) ||
+        a.id.localeCompare(b.id),
+      );
+      const archived: OfficialReportExport[] = [];
+      // The API caps each request at 80 report IDs. Keep responses smaller to
+      // avoid mobile memory spikes, even for whole-school exports.
+      for (let offset = 0; offset < ordered.length; offset += 50) {
+        const batch = ordered.slice(offset, offset + 50);
+        const result: { reports: OfficialReportExport[] } = await apiRequest(
+          "/api/admin/generated-reports/export-snapshots",
+          { method: "POST", body: { reportIds: batch.map(report => report.id) } },
+        );
+        if (!result?.reports || result.reports.length !== batch.length) {
+          throw new Error("Some official reports were not returned. No incomplete PDF was downloaded.");
+        }
+        archived.push(...result.reports);
+      }
+      const classNames = new Set(ordered.map(report => report.className));
+      const periods = new Set(ordered.map(report => `${report.term}_${report.session}`));
+      const classLabel = classNames.size === 1 ? ordered[0].className : "All_Classes";
+      const periodLabel = periods.size === 1
+        ? `${ordered[0].term}_${ordered[0].session}` : "Selected_Terms";
+      const filename = `Seat_of_Wisdom_Reports_${classLabel}_${periodLabel}_A4`;
+      await saveOfficialReportsAsA4Pdf(
+        archived, filename,
+        (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
+      );
+      toast({
+        title: "A4 reports downloaded",
+        description: `${archived.length} official reports saved in one PDF, with a separate A4 page for each student.`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Could not download all reports",
+        description: error?.message || "Please try again or filter to one class.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsDownloadingA4(false);
+      setA4DownloadPercent(0);
+    }
+  };
+
   // Counts for headers
   const readyCount = students.filter((s: any) => {
     const v = validationResults[s.id];
@@ -1510,6 +1639,94 @@ export function ReportCardManagement({
   return (
     <div className="space-y-4">
       {/* Date Selection Dialog — lives outside tabs so it can open from either tab */}
+      <Dialog open={!!historyReport} onOpenChange={(open) => { if (!open) setHistoryReport(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Issued report history</DialogTitle>
+            <DialogDescription>{historyReport?.studentName}: earlier official versions are read-only.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {loadingVersionHistory ? <p className="text-sm">Loading versions…</p> : (
+              versionHistory?.history.map(version => (
+                <div key={version.id} className="border rounded-md p-3 flex justify-between items-start gap-2">
+                  <div className="text-xs">
+                    <p className="font-semibold">Version {version.version} {version.isCurrent ? "(Current)" : "(Superseded)"}</p>
+                    <p className="text-muted-foreground">{new Date(version.issuedAt).toLocaleString()}</p>
+                    <p className="mt-1 break-words">{version.reason}</p>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={async () => {
+                    if (!historyReport) return;
+                    try {
+                      const result = await apiRequest(`/api/admin/report-versions/${historyReport.id}/history/${version.id}`);
+                      const win = window.open("", "_blank", "width=900,height=1100");
+                      if (!win) throw new Error("Allow pop-ups to open the report");
+                      win.document.open();
+                      win.document.write(generateReportCardHtml(result.version.snapshot.params));
+                      win.document.close();
+                    } catch (error: any) {
+                      toast({ title: "Unable to open archived version", description: error?.message || "Please try again", variant: "destructive" });
+                    }
+                  }}>View</Button>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!legacyArchiveReport} onOpenChange={(open) => { if (!open && !archiveLegacyMutation.isPending) setLegacyArchiveReport(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Archive an existing report</DialogTitle>
+            <DialogDescription>
+              This old report was issued before snapshots existed. Archiving it will save
+              today's recorded grades as the first baseline, NOT claim they were the original
+              scores. Check the historical records carefully before approving.
+            </DialogDescription>
+          </DialogHeader>
+          <Label htmlFor="legacy-archive-reason">Reason and verification notes</Label>
+          <Textarea id="legacy-archive-reason" rows={4}
+            value={legacyArchiveReason} onChange={e => setLegacyArchiveReason(e.target.value)}
+            placeholder="I reviewed the student's existing scores and approved this baseline…" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLegacyArchiveReport(null)}
+              disabled={archiveLegacyMutation.isPending}>Cancel</Button>
+            <Button disabled={!legacyArchiveReport || legacyArchiveReason.trim().length < 15 || archiveLegacyMutation.isPending}
+              onClick={() => legacyArchiveReport && archiveLegacyMutation.mutate({
+                reportId: legacyArchiveReport.id, reason: legacyArchiveReason.trim(),
+              })}>
+              {archiveLegacyMutation.isPending ? "Archiving…" : "Approve baseline archive"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!revisionReport} onOpenChange={(open) => { if (!open && !reviseReportMutation.isPending) setRevisionReport(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Issue a revised report card</DialogTitle>
+            <DialogDescription>
+              {revisionReport?.studentName} · {revisionReport?.term} · {revisionReport?.session}.
+              This creates a new official version using the currently corrected scores.
+              Previously issued versions will remain in the audit history.
+            </DialogDescription>
+          </DialogHeader>
+          <Label htmlFor="report-revision-reason">Reason for correction (required)</Label>
+          <Textarea id="report-revision-reason" value={revisionReason}
+            onChange={(e) => setRevisionReason(e.target.value)}
+            placeholder="Describe the score or information corrected and who approved it."
+            rows={4} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevisionReport(null)}
+              disabled={reviseReportMutation.isPending}>Cancel</Button>
+            <Button disabled={!revisionReport || revisionReason.trim().length < 10 || reviseReportMutation.isPending}
+              onClick={() => revisionReport && reviseReportMutation.mutate({ reportId: revisionReport.id, reason: revisionReason.trim() })}>
+              {reviseReportMutation.isPending ? "Issuing…" : "Approve revised version"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={showResumptionDateDialog} onOpenChange={setShowResumptionDateDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -1549,7 +1766,7 @@ export function ReportCardManagement({
               disabled={!resumptionDate}
               className="bg-green-600 hover:bg-green-700"
             >
-              Generate Reports &amp; Advance Term
+              Generate Reports (No Term Change)
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1666,6 +1883,27 @@ export function ReportCardManagement({
             </div>
           </div>
 
+          {/* Principal chooses approved remarks; teacher comments can also be
+              reviewed from the report-management screen before issuing. */}
+          {selectedClass && selectedTerm && selectedSession &&
+            hasPermission(user?.role, user?.permissions, "report_comments_teacher_access") && (
+            <ReportCommentSelector
+              key={`${selectedClass}-${selectedTerm}-${selectedSession}`}
+              classId={selectedClass}
+              term={selectedTerm}
+              session={selectedSession}
+              mode={user?.role === "admin" ? "both" : "teacher"}
+              canEditPrincipal={user?.role === "admin"}
+              onSaved={() => {
+                // A changed remark may change report readiness. Discard prior
+                // validation results and require a fresh Validate action.
+                setValidationResults({});
+                setSchoolValidationResults({});
+                setIsAllStudentsValidated(false);
+              }}
+            />
+          )}
+
           {/* Step 2 & 3: Actions */}
           <div className="rounded-lg border bg-muted/30 p-3 space-y-3">
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Actions</p>
@@ -1727,6 +1965,24 @@ export function ReportCardManagement({
                 <span><strong>Third Term:</strong> Generating reports does <strong>not</strong> move anyone. Afterwards you'll get a separate "Promote Students &amp; Advance Term" step — promotion can only run <strong>once per session</strong>, so regenerating reports is always safe.</span>
               </div>
             )}
+            {showAdvancePrompt && selectedTerm !== "Third Term" &&
+              academicInfo?.currentTerm === selectedTerm &&
+              academicInfo?.currentSession === selectedSession && (
+                <div className="rounded border border-blue-200 bg-blue-50 p-3 space-y-2">
+                  <p className="text-sm font-semibold">Reports generated. Advance the academic term?</p>
+                  <p className="text-xs">
+                    Advancing the term is separate from report generation. Verify that all reports
+                    are approved before moving the school calendar.
+                  </p>
+                  <div className="flex gap-2 flex-wrap">
+                    <Button size="sm" disabled={advanceAcademicTerm.isPending} onClick={async () => {
+                      await advanceAcademicTerm.mutateAsync();
+                      setShowAdvancePrompt(false);
+                    }}>Confirm Advance Term</Button>
+                    <Button size="sm" variant="outline" onClick={() => setShowAdvancePrompt(false)}>Not now</Button>
+                  </div>
+                </div>
+            )}
             {selectedTerm === "Third Term" && promotionStatus?.promoted && (
               <div className="flex items-center gap-2 text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2.5 py-1.5" data-testid="promotion-already-done">
                 <CheckCircle className="w-3.5 h-3.5 shrink-0" />
@@ -1782,6 +2038,27 @@ export function ReportCardManagement({
           </div>
             </CardContent>
           </Card>
+
+          {selectedClass && selectedSession && (
+            /-SS[23]$/i.test(selectedClass) ||
+            /S\.?S\.?S?\.?\s*[23]\b/i.test(classes.find((cls: any) => cls.id === selectedClass)?.name || "")
+          ) && (
+            <SeniorSubjectRegistration
+              classId={selectedClass}
+              session={selectedSession}
+              students={students}
+              onSaved={() => {
+                setValidationResults({});
+                setSchoolValidationResults({});
+                setIsAllStudentsValidated(false);
+                if (selectedClass && selectedTerm && selectedSession) {
+                  bulkValidateMutation.mutateAsync({
+                    classId: selectedClass, term: selectedTerm, session: selectedSession,
+                  }).catch(() => {});
+                }
+              }}
+            />
+          )}
 
           {/* School-wide Validation Results */}
           {Object.keys(schoolValidationResults).length > 0 && (
@@ -1839,14 +2116,27 @@ export function ReportCardManagement({
 
           {/* Generation Summary Banner */}
           {generationSummary && (
-            <div className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${generationSummary.skipped === 0 ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-              <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
+            <div className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2.5 text-sm ${generationSummary.skipped === 0 ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              <CheckCircle className="w-4 h-4 shrink-0" />
+              <span className="flex-1">
                 Reports generated for <strong>{generationSummary.generated}</strong> student{generationSummary.generated !== 1 ? "s" : ""}.
                 {generationSummary.skipped > 0 && (
                   <> <strong>{generationSummary.skipped}</strong> student{generationSummary.skipped !== 1 ? "s were" : " was"} skipped due to incomplete data.</>
                 )}
               </span>
+              {generationSummary.generated > 0 && (
+                <Button type="button" size="sm" variant="outline"
+                  className="h-8 text-xs border-green-700 text-green-800"
+                  onClick={() => {
+                    setFilterSearch("");
+                    setFilterClass("");
+                    setFilterTermSession(`${selectedTerm}|${selectedSession}`);
+                    setActiveTab("reports");
+                  }}>
+                  <Download className="h-3.5 w-3.5 mr-1.5" />
+                  Go to A4 Download
+                </Button>
+              )}
             </div>
           )}
 
@@ -2225,6 +2515,25 @@ export function ReportCardManagement({
               </DialogContent>
             </Dialog>
             <CardContent className="space-y-3">
+              {/* Bulk PDF uses the current school / class / term filters and
+                  requires an immutable issued snapshot for every selected report. */}
+              {generatedReports.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/50 dark:bg-green-950/10 px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold">Download generated reports</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      One combined PDF · A4 portrait · One student per page · Uses the current filters
+                    </p>
+                  </div>
+                  <Button type="button" size="sm" className="bg-green-700 hover:bg-green-800 text-white"
+                    onClick={handleDownloadAllA4Reports}
+                    disabled={isDownloadingA4 || isLoadingReports || !filteredReports.length}
+                    data-testid="button-download-all-reports-a4">
+                    <Download className="h-4 w-4 mr-2" />
+                    {isDownloadingA4 ? `Preparing A4 PDF · ${a4DownloadPercent}%` : "Download All A4 PDF"}
+                  </Button>
+                </div>
+              )}
               {/* Filter bar */}
               {generatedReports.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -2306,6 +2615,27 @@ export function ReportCardManagement({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {report.issuedVersion ? (
+                          <span className="text-[10px] text-muted-foreground">Official v{report.issuedVersion}</span>
+                        ) : (
+                          <span className="text-[10px] text-amber-600">Legacy</span>
+                        )}
+                        {!!report.issuedVersion && (
+                          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => setHistoryReport(report)}>History</Button>
+                        )}
+                        {user?.role === "admin" && !!report.issuedVersion && (
+                          <Button variant="outline" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => { setRevisionReport(report); setRevisionReason(""); }}>
+                            Revise
+                          </Button>
+                        )}
+                        {user?.role === "admin" && !report.issuedVersion && (
+                          <Button variant="outline" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => { setLegacyArchiveReport(report); setLegacyArchiveReason(""); }}>
+                            Archive
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -2315,7 +2645,7 @@ export function ReportCardManagement({
                           <Eye className="w-3.5 h-3.5 sm:mr-1" />
                           <span className="hidden sm:inline">View</span>
                         </Button>
-                        <AlertDialog>
+                        {!report.issuedVersion && <AlertDialog>
                           <AlertDialogTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-red-500 hover:text-red-700 hover:bg-red-50">
                               <Trash2 className="w-3.5 h-3.5" />
@@ -2339,7 +2669,7 @@ export function ReportCardManagement({
                               </AlertDialogAction>
                             </AlertDialogFooter>
                           </AlertDialogContent>
-                        </AlertDialog>
+                        </AlertDialog>}
                       </div>
                     </div>
                   ))}
