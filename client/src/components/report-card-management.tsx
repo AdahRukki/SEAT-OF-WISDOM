@@ -958,37 +958,33 @@ export function ReportCardManagement({
         (a: any) => a.studentId === report.studentId,
       );
 
-      // Individual registration determines which senior electives belong on the report.
+      // Mandatory subjects always apply. Optional subjects only require registration.
+      // Without a historical registration, keep previously scored electives visible.
       const isSeniorChoiceClass = /-SS[23]$/i.test(report.classId);
       const registrationData = isSeniorChoiceClass
         ? await apiRequest(`/api/admin/report-subjects/${report.classId}/${encodeURIComponent(report.session)}`)
         : null;
       const registration = registrationData?.registrations?.find((r: any) => r.studentId === report.studentId);
-      const selectedSubjectIds = registration
-        ? new Set<string>(registration.subjectIds as string[])
-        : null;
-
-      // Only use the subjects for which this student has a recorded assessment.
-      // A genuine total of zero is a valid F9 and MUST be displayed, not omitted.
-      const subjectsWithScores = subjects.filter((subject: any) => {
-        if (selectedSubjectIds && !selectedSubjectIds.has(subject.id)) return false;
-        const assessment = assessments.find(
-          (a: any) => a.studentId === student.id && a.subjectId === subject.id,
-        );
+      const selectedOptionals = new Set<string>(registration?.subjectIds || []);
+      const relevantSubjects = subjects.filter((subject: any) => {
+        if (!isSeniorChoiceClass || !subject.isOptional) return true;
+        if (registration) return selectedOptionals.has(subject.id);
+        // Legacy results created before elective registration was introduced.
+        return assessments.some((a: any) => a.subjectId === subject.id);
+      });
+      const subjectsWithScores = relevantSubjects.filter((subject: any) => {
+        const assessment = assessments.find((a: any) => a.subjectId === subject.id);
         return !!assessment && assessment.firstCA != null &&
           assessment.secondCA != null && assessment.exam != null;
       });
-
-      // Do not quietly publish a partial report missing a selected senior subject.
-      if (selectedSubjectIds && subjectsWithScores.length !== selectedSubjectIds.size) {
+      if (isSeniorChoiceClass && subjectsWithScores.length !== relevantSubjects.length) {
         toast({
-          title: "Incomplete registered subjects",
-          description: "One or more selected subjects have no recorded result. Complete the scores before printing.",
+          title: "Missing required subject results",
+          description: "A mandatory or registered optional subject has no complete result. Finish the scores before printing.",
           variant: "destructive",
         });
         return;
       }
-      // For legacy reports without registrations, show recorded subjects only.
       if (subjectsWithScores.length === 0) {
         toast({ title: "No recorded subjects", description: "Enter valid scores before viewing this report.", variant: "destructive" });
         return;
