@@ -271,6 +271,22 @@ export function ReportCardManagement({
     }),
   });
 
+  const archiveLegacyMutation = useMutation({
+    mutationFn: (input: { reportId: string; reason: string }) =>
+      apiRequest(`/api/admin/report-versions/${input.reportId}/archive-legacy`, {
+        method: "POST", body: { reason: input.reason },
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/admin/generated-reports", activeSchoolId] });
+      setLegacyArchiveReport(null);
+      setLegacyArchiveReason("");
+      toast({ title: "Existing report archived", description: "This baseline preserves current results, not necessarily the originally published scores." });
+    },
+    onError: (error: Error) => toast({
+      title: "Archive failed", description: error.message, variant: "destructive",
+    }),
+  });
+
   // Bulk clear reports mutation
   const clearReportsMutation = useMutation({
     mutationFn: async (opts: { schoolId: string; classId?: string; term?: string; session?: string }) => {
@@ -413,6 +429,17 @@ export function ReportCardManagement({
   const [activeTab, setActiveTab] = useState("validate");
   const [revisionReport, setRevisionReport] = useState<GeneratedReportCard | null>(null);
   const [revisionReason, setRevisionReason] = useState("");
+  const [legacyArchiveReport, setLegacyArchiveReport] = useState<GeneratedReportCard | null>(null);
+  const [legacyArchiveReason, setLegacyArchiveReason] = useState("");
+  const [historyReport, setHistoryReport] = useState<GeneratedReportCard | null>(null);
+  const { data: versionHistory, isLoading: loadingVersionHistory } = useQuery<{
+    history: Array<{ id: string; version: number; reason: string; issuedAt: string; issuedBy: string; isCurrent: boolean }>;
+    legacy: boolean;
+  }>({
+    queryKey: ['/api/admin/report-versions', historyReport?.id],
+    queryFn: () => apiRequest(`/api/admin/report-versions/${historyReport?.id}`),
+    enabled: !!historyReport,
+  });
 
   // Per-student validation list status filter
   const [studentStatusFilter, setStudentStatusFilter] = useState<"all" | "ready" | "incomplete">("all");
@@ -1542,6 +1569,68 @@ export function ReportCardManagement({
   return (
     <div className="space-y-4">
       {/* Date Selection Dialog — lives outside tabs so it can open from either tab */}
+      <Dialog open={!!historyReport} onOpenChange={(open) => { if (!open) setHistoryReport(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Issued report history</DialogTitle>
+            <DialogDescription>{historyReport?.studentName}: earlier official versions are read-only.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {loadingVersionHistory ? <p className="text-sm">Loading versions…</p> : (
+              versionHistory?.history.map(version => (
+                <div key={version.id} className="border rounded-md p-3 flex justify-between items-start gap-2">
+                  <div className="text-xs">
+                    <p className="font-semibold">Version {version.version} {version.isCurrent ? "(Current)" : "(Superseded)"}</p>
+                    <p className="text-muted-foreground">{new Date(version.issuedAt).toLocaleString()}</p>
+                    <p className="mt-1 break-words">{version.reason}</p>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={async () => {
+                    if (!historyReport) return;
+                    try {
+                      const result = await apiRequest(`/api/admin/report-versions/${historyReport.id}/history/${version.id}`);
+                      const win = window.open("", "_blank", "width=900,height=1100");
+                      if (!win) throw new Error("Allow pop-ups to open the report");
+                      win.document.open();
+                      win.document.write(generateReportCardHtml(result.version.snapshot.params));
+                      win.document.close();
+                    } catch (error: any) {
+                      toast({ title: "Unable to open archived version", description: error?.message || "Please try again", variant: "destructive" });
+                    }
+                  }}>View</Button>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!legacyArchiveReport} onOpenChange={(open) => { if (!open && !archiveLegacyMutation.isPending) setLegacyArchiveReport(null); }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Archive an existing report</DialogTitle>
+            <DialogDescription>
+              This old report was issued before snapshots existed. Archiving it will save
+              today's recorded grades as the first baseline, NOT claim they were the original
+              scores. Check the historical records carefully before approving.
+            </DialogDescription>
+          </DialogHeader>
+          <Label htmlFor="legacy-archive-reason">Reason and verification notes</Label>
+          <Textarea id="legacy-archive-reason" rows={4}
+            value={legacyArchiveReason} onChange={e => setLegacyArchiveReason(e.target.value)}
+            placeholder="I reviewed the student's existing scores and approved this baseline…" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLegacyArchiveReport(null)}
+              disabled={archiveLegacyMutation.isPending}>Cancel</Button>
+            <Button disabled={!legacyArchiveReport || legacyArchiveReason.trim().length < 15 || archiveLegacyMutation.isPending}
+              onClick={() => legacyArchiveReport && archiveLegacyMutation.mutate({
+                reportId: legacyArchiveReport.id, reason: legacyArchiveReason.trim(),
+              })}>
+              {archiveLegacyMutation.isPending ? "Archiving…" : "Approve baseline archive"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!revisionReport} onOpenChange={(open) => { if (!open && !reviseReportMutation.isPending) setRevisionReport(null); }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
@@ -2408,10 +2497,20 @@ export function ReportCardManagement({
                         ) : (
                           <span className="text-[10px] text-amber-600">Legacy</span>
                         )}
+                        {!!report.issuedVersion && (
+                          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => setHistoryReport(report)}>History</Button>
+                        )}
                         {user?.role === "admin" && !!report.issuedVersion && (
                           <Button variant="outline" size="sm" className="h-7 px-2 text-xs"
                             onClick={() => { setRevisionReport(report); setRevisionReason(""); }}>
                             Revise
+                          </Button>
+                        )}
+                        {user?.role === "admin" && !report.issuedVersion && (
+                          <Button variant="outline" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => { setLegacyArchiveReport(report); setLegacyArchiveReason(""); }}>
+                            Archive
                           </Button>
                         )}
                         <Button
