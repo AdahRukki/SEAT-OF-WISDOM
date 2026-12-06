@@ -4398,7 +4398,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const schoolId = user.role === 'sub-admin' ? user.schoolId : (req.query.schoolId as string | undefined);
       const reportCards = await storage.getAllGeneratedReportCards(schoolId || undefined);
-      res.json(reportCards);
+      const activeVersions = reportCards.length
+        ? await db.select({
+          reportCardId: reportCardVersions.reportCardId,
+          version: reportCardVersions.version,
+        }).from(reportCardVersions).where(and(
+          inArray(reportCardVersions.reportCardId, reportCards.map(r => r.id)),
+          eq(reportCardVersions.isCurrent, true),
+        )) : [];
+      const versionsByReport = new Map(activeVersions.map(v => [v.reportCardId, v.version]));
+      res.json(reportCards.map(r => ({ ...r, issuedVersion: versionsByReport.get(r.id) ?? null })));
     } catch (error) {
       console.error("Error fetching generated report cards:", error);
       res.status(500).json({ error: "Failed to fetch report cards" });
