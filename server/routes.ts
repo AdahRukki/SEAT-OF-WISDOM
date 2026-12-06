@@ -4814,6 +4814,58 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Legacy reports were previously generated without an immutable snapshot.
+  // Archiving one now is an explicit main-admin action, never an automatic
+  // backfill pretending today's scores were the original historical scores.
+  app.post("/api/admin/report-versions/:reportId/archive-legacy", authenticate, requireMainAdmin, async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const parsed = z.object({ reason: z.string().trim().min(15).max(1000) }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "Explain why you are archiving this legacy report (15+ characters)" });
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report || !report.isCurrent) return res.status(404).json({ error: "Active legacy report not found" });
+      if (await findCurrentIssuedVersion(report.id)) return res.status(409).json({ error: "This report already has an issued version" });
+      const payload = await buildIssuedReport({
+        studentId: report.studentId, classId: report.classId, term: report.term, session: report.session,
+      });
+      const issued = await issueReportVersion({
+        reportCardId: report.id, payload, actorId: actor.id,
+        revision: false,
+        reason: "Legacy baseline archived from current data (not original issue): " + parsed.data.reason,
+      });
+      const cls = await storage.getClassById(report.classId);
+      await logActivity(req, {
+        action: "archive_legacy_report", entityType: "report_card",
+        entityId: report.id, schoolId: cls?.schoolId ?? undefined,
+        newData: { version: issued.version, reason: parsed.data.reason },
+      });
+      res.json({ success: true, version: issued.version });
+    } catch (error) {
+      const known = error instanceof ReportIssueError;
+      res.status(known ? error.status : 500).json({ error: known ? error.message : "Could not archive legacy report" });
+    }
+  });
+
+  // Historical immutable versions can be viewed by authorized admins for audit.
+  app.get("/api/admin/report-versions/:reportId/history/:versionId", authenticate, requirePermission("tab_reports"), async (req: Request, res: Response) => {
+    const actor = (req as any).user;
+    try {
+      const [report] = await db.select().from(generatedReportCards)
+        .where(eq(generatedReportCards.id, req.params.reportId)).limit(1);
+      if (!report) return res.status(404).json({ error: "Report not found" });
+      if (!(await mayAccessReportClass(actor, report.classId))) return res.status(403).json({ error: "Not your school" });
+      const [version] = await db.select().from(reportCardVersions).where(and(
+        eq(reportCardVersions.id, req.params.versionId),
+        eq(reportCardVersions.reportCardId, report.id),
+      )).limit(1);
+      if (!version) return res.status(404).json({ error: "Version not found" });
+      res.json({ version });
+    } catch (error) {
+      res.status(500).json({ error: "Could not load archived version" });
+    }
+  });
+
   // A correction never changes an issued snapshot. Main admin must approve a new one.
   app.post("/api/admin/report-versions/:reportId/revise", authenticate, requireMainAdmin, async (req: Request, res: Response) => {
     const actor = (req as any).user;
