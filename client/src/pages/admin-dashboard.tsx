@@ -5351,7 +5351,7 @@ export default function AdminDashboard() {
                         ? "Unable to load class progress. Please refresh."
                         : isClassScoreProgressLoading && !classScoreProgress
                           ? "Checking saved records across every class subject…"
-                          : `${classScoreProgress?.savedRecords ?? 0} of ${classScoreProgress?.expectedRecords ?? 0} student–subject records saved · ${classScoreProgress?.subjectCount ?? 0} subjects`}
+                          : "Progress updates automatically as scores are saved"}
                     </p>
                     {classScoreProgress?.historical && (
                       <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
