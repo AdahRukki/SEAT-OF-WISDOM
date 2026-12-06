@@ -364,6 +364,7 @@ export function ReportCardManagement({
 
   // Task #198: explicit promotion step state — set after third-term generation
   const [showPromotionPrompt, setShowPromotionPrompt] = useState(false);
+  const [showAdvancePrompt, setShowAdvancePrompt] = useState(false);
   const [pendingSkippedIds, setPendingSkippedIds] = useState<Set<string>>(new Set());
   const [isPromoting, setIsPromoting] = useState(false);
 
@@ -614,31 +615,21 @@ export function ReportCardManagement({
         description: `Reports generated for ${generatedCount} student${generatedCount !== 1 ? "s" : ""}. ${newSkippedStudents.length > 0 ? `${newSkippedStudents.length} student${newSkippedStudents.length !== 1 ? "s were" : " was"} skipped due to incomplete data.` : ""}`.trim(),
       });
 
-      // Task #198: generation NEVER promotes or advances the term by itself.
-      // Third term: surface the explicit "Promote & Advance" step instead.
-      // Other terms: advancing the term remains part of the generation flow.
+      // Report creation must never advance the academic calendar implicitly.
+      // Only a separate, explicitly confirmed action may do so.
       if (isThirdTerm) {
         setPendingSkippedIds(new Set(newSkippedStudents.map((s) => s.studentId)));
         setShowPromotionPrompt(true);
-      } else {
-        try {
-          await advanceAcademicTerm.mutateAsync();
-        } catch (advanceError) {
-          console.error("Failed during term advancement:", advanceError);
-          toast({
-            title: "Process Failed",
-            description: "Term advancement failed.",
-            variant: "destructive",
-          });
-          throw advanceError;
-        }
+      } else if (academicInfo?.currentTerm === currentTerm &&
+                 academicInfo?.currentSession === currentSession) {
+        setShowAdvancePrompt(true);
       }
     } catch (error) {
       console.error("Report generation process failed:", error);
       toast({
         title: "Process Failed",
         description:
-          "Failed to complete report generation and term advancement.",
+          "Failed to complete report generation.",
         variant: "destructive",
       });
     } finally {
@@ -1554,7 +1545,7 @@ export function ReportCardManagement({
               disabled={!resumptionDate}
               className="bg-green-600 hover:bg-green-700"
             >
-              Generate Reports &amp; Advance Term
+              Generate Reports (No Term Change)
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1731,6 +1722,24 @@ export function ReportCardManagement({
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span><strong>Third Term:</strong> Generating reports does <strong>not</strong> move anyone. Afterwards you'll get a separate "Promote Students &amp; Advance Term" step — promotion can only run <strong>once per session</strong>, so regenerating reports is always safe.</span>
               </div>
+            )}
+            {showAdvancePrompt && selectedTerm !== "Third Term" &&
+              academicInfo?.currentTerm === selectedTerm &&
+              academicInfo?.currentSession === selectedSession && (
+                <div className="rounded border border-blue-200 bg-blue-50 p-3 space-y-2">
+                  <p className="text-sm font-semibold">Reports generated. Advance the academic term?</p>
+                  <p className="text-xs">
+                    Advancing the term is separate from report generation. Verify that all reports
+                    are approved before moving the school calendar.
+                  </p>
+                  <div className="flex gap-2 flex-wrap">
+                    <Button size="sm" disabled={advanceAcademicTerm.isPending} onClick={async () => {
+                      await advanceAcademicTerm.mutateAsync();
+                      setShowAdvancePrompt(false);
+                    }}>Confirm Advance Term</Button>
+                    <Button size="sm" variant="outline" onClick={() => setShowAdvancePrompt(false)}>Not now</Button>
+                  </div>
+                </div>
             )}
             {selectedTerm === "Third Term" && promotionStatus?.promoted && (
               <div className="flex items-center gap-2 text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2.5 py-1.5" data-testid="promotion-already-done">
