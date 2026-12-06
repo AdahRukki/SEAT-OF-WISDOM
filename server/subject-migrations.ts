@@ -8,6 +8,7 @@ export async function migrateSubjectManagement() {
     "subject-history-protection.sql",
     "master-subject-configuration.sql",
     "subject-preservation.sql",
+    "score-completion.sql",
   ];
   const scripts = await Promise.all(files.map(async file =>
     (await readFile(new URL("../server/" + file, import.meta.url), "utf8"))

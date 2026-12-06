@@ -1,5 +1,6 @@
 import { loadReportPeriodSubjects, loadPreservedSubjectReport } from "./report-subject-history";
 import { formatStudentName } from "../shared/student-name";
+import { mergeConfirmedZeroMask } from "../shared/score-completion";
 import { planStatementImport, creditDateKey, type StatementCredit, type SkippedStatementCredit } from "./statement-import-dedupe";
 import { setHistoryContext, authorizeStudentMutation, lockHistorySchools, claimHistoryCommand, type HistoryContext, StudentHistoryError } from './student-history';
 import { summarizeTuition } from "../shared/tuition-summary";
@@ -168,7 +169,7 @@ export interface IStorage {
   
   // Assessment operations
   getScoreSubjectRegistration(classId: string, subjectId: string, session: string): Promise<{ isOptional: boolean; studentIds: string[] }>;
-  createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment>;
+  createOrUpdateAssessment(assessmentData: InsertAssessment, explicitScores?: boolean): Promise<Assessment>;
   deleteAssessment(assessmentId: string): Promise<void>;
   getStudentAssessments(studentId: string, term: string, session: string, classId?: string): Promise<(Assessment & { subject: Subject })[]>;
   getAssessmentsByClassTermSession(classId: string, term: string, session: string): Promise<(Assessment & { subject: Subject })[]>;
@@ -1092,7 +1093,7 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
-  async createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment> {
+  async createOrUpdateAssessment(assessmentData: InsertAssessment, explicitScores = false): Promise<Assessment> {
     return db.transaction(async tx => {
       // Serialise the natural assessment key across devices/replays without
       // changing existing records or requiring a destructive uniqueness migration.
@@ -1175,7 +1176,7 @@ export class DatabaseStorage implements IStorage {
       const mergedFirstCA = assessmentData.firstCA == null ? existing.firstCA : Number(assessmentData.firstCA);
       const mergedSecondCA = assessmentData.secondCA == null ? existing.secondCA : Number(assessmentData.secondCA);
       const mergedExam = assessmentData.exam == null ? existing.exam : Number(assessmentData.exam);
-      if ([mergedFirstCA, mergedSecondCA, mergedExam].some(v => v == null || !Number.isInteger(Number(v))) ||
+      if ([mergedFirstCA, mergedSecondCA, mergedExam].some(v => v != null && !Number.isInteger(Number(v))) ||
           Number(mergedFirstCA) < 0 || Number(mergedFirstCA) > 20 ||
           Number(mergedSecondCA) < 0 || Number(mergedSecondCA) > 20 ||
           Number(mergedExam) < 0 || Number(mergedExam) > 60) {
@@ -1193,6 +1194,7 @@ export class DatabaseStorage implements IStorage {
           firstCA: mergedFirstCA,
           secondCA: mergedSecondCA,
           exam: mergedExam,
+          confirmedZeroMask: mergeConfirmedZeroMask(existing, assessmentData, explicitScores),
           total,
           grade,
           updatedAt: new Date()
@@ -1221,6 +1223,10 @@ export class DatabaseStorage implements IStorage {
         .insert(assessments)
         .values({
           ...assessmentData,
+          firstCA: assessmentData.firstCA ?? null,
+          secondCA: assessmentData.secondCA ?? null,
+          exam: assessmentData.exam ?? null,
+          confirmedZeroMask: mergeConfirmedZeroMask(undefined, assessmentData, explicitScores),
           total,
           grade
         })
