@@ -232,6 +232,23 @@ async function runMigrations() {
       CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_generated_report
         ON generated_report_cards (student_id, class_id, term, session) WHERE is_current = TRUE;
 
+      -- Selected comments are kept separate from mutable assessments and are
+      -- copied as full text into immutable report snapshots at issue/revision.
+      CREATE TABLE IF NOT EXISTS student_report_comments (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        term VARCHAR(20) NOT NULL,
+        session VARCHAR(20) NOT NULL,
+        teacher_comment_id VARCHAR(20),
+        principal_comment_id VARCHAR(20),
+        teacher_updated_by UUID REFERENCES users(id),
+        principal_updated_by UUID REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_student_report_comment_period
+        ON student_report_comments (student_id, class_id, term, session);
       -- Official issued reports: store immutable versioned copies of what students saw.
       -- Existing generated reports remain legacy records and are not silently
       -- backfilled with today's grades (which might differ from original grades).
