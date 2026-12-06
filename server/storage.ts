@@ -142,7 +142,7 @@ export interface IStorage {
   getStudentsByClass(classId: string): Promise<StudentWithDetails[]>;
   getStudentByUserId(userId: string): Promise<StudentWithDetails | undefined>;
   getAllStudentsWithDetails(schoolId?: string): Promise<StudentWithDetails[]>;
-  getClassSubjects(classId: string): Promise<(Subject & { customName: string | null })[]>;
+  getClassSubjects(classId: string): Promise<(Subject & { customName: string | null; isOptional: boolean })[]>;
   updateClassSubjectCustomName(classId: string, subjectId: string, customName: string | null): Promise<void>;
   updateClassIgnoreAttendance(classId: string, ignoreAttendance: boolean): Promise<void>;
   getClassAssessments(classId: string, subjectId: string, term: string, session: string): Promise<(Assessment & { student: StudentWithDetails })[]>;
@@ -1121,22 +1121,30 @@ export class DatabaseStorage implements IStorage {
       .leftJoin(subjects, eq(assessments.subjectId, subjects.id))
       .where(and(...conditions));
 
-    // Registered senior subjects are authoritative across all terms of the session.
-    // Without a registration, keep existing class-mapping behaviour for legacy data.
+    // Mandatory subjects always belong to SS2/SS3 students. Registration
+    // contains OPTIONAL subject IDs only. Keep legacy scored elective results
+    // visible when no optional registration exists for an old academic session.
     if (classId) {
-      const [registration] = await db.select().from(studentSubjectRegistrations).where(and(
+      const [cls] = await db.select({ name: classes.name }).from(classes).where(eq(classes.id, classId)).limit(1);
+      const isSenior = /-SS[23]$/i.test(classId) || /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(cls?.name || '');
+      const subjectLinks = await db.select({
+        subjectId: classSubjects.subjectId,
+        isOptional: classSubjects.isOptional,
+      }).from(classSubjects).where(eq(classSubjects.classId, classId));
+      const subjectMap = new Map(subjectLinks.map(r => [r.subjectId, r.isOptional]));
+      const [registration] = isSenior ? await db.select().from(studentSubjectRegistrations).where(and(
         eq(studentSubjectRegistrations.studentId, studentId),
         eq(studentSubjectRegistrations.classId, classId),
         eq(studentSubjectRegistrations.session, session),
-      )).limit(1);
-      if (registration) {
-        const selected = new Set(registration.subjectIds);
-        return assessmentData.filter(({ assessments: row }) => selected.has(row.subjectId))
-          .map(({ assessments: row, subjects: subject }) => ({ ...row, subject: subject! }));
-      }
-      const assigned = await db.select({ subjectId: classSubjects.subjectId }).from(classSubjects).where(eq(classSubjects.classId, classId));
-      const assignedIds = new Set(assigned.map(r => r.subjectId));
-      return assessmentData.filter(({ assessments: row }) => assignedIds.has(row.subjectId))
+      )).limit(1) : [undefined];
+      const selectedOptionalIds = new Set(registration?.subjectIds ?? []);
+      return assessmentData
+        .filter(({ assessments: row }) =>
+          subjectMap.has(row.subjectId) && (
+            !isSenior || !subjectMap.get(row.subjectId) ||
+            (registration ? selectedOptionalIds.has(row.subjectId) : true)
+          )
+        )
         .map(({ assessments: row, subjects: subject }) => ({ ...row, subject: subject! }));
     }
 
@@ -1251,7 +1259,7 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
-  async getClassSubjects(classId: string): Promise<(Subject & { customName: string | null })[]> {
+  async getClassSubjects(classId: string): Promise<(Subject & { customName: string | null; isOptional: boolean })[]> {
     const subjectsData = await db
       .select()
       .from(subjects)
@@ -1262,6 +1270,7 @@ export class DatabaseStorage implements IStorage {
       ...subject,
       name: cs.customName ?? subject.name,
       customName: cs.customName ?? null,
+      isOptional: cs.isOptional ?? false,
     }));
   }
 
@@ -3479,17 +3488,18 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    // For SS2/SS3, validate only the subjects explicitly selected for THIS student.
-    // An unconfigured registration is incomplete, never implicitly "all subjects".
-    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
+    // SS2/SS3: mandatory subjects always count. Only chosen optionals are required.
+    // Blank subjects that were not chosen never block report generation.
+    const senior = /-SS[23]$/i.test(classId) || /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(classInfo?.name || '');
     const [registration] = senior ? await db.select().from(studentSubjectRegistrations).where(and(
       eq(studentSubjectRegistrations.studentId, studentId),
       eq(studentSubjectRegistrations.classId, classId),
       eq(studentSubjectRegistrations.session, session),
     )).limit(1) : [undefined];
-    const requiredSubjects = senior
-      ? (registration ? assignedSubjects.filter(s => registration.subjectIds.includes(s.id)) : [])
-      : assignedSubjects;
+    const selectedOptional = new Set(registration?.subjectIds || []);
+    const requiredSubjects = classSubjectsQuery
+      .filter(row => row.subject != null && (!senior || !row.class_subjects.isOptional || selectedOptional.has(row.subject.id)))
+      .map(row => row.subject!);
     const missingSubjects = requiredSubjects.filter(subject => {
       const row = studentAssessments.find(a => a.subjectId === subject.id);
       return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
@@ -3497,8 +3507,6 @@ export class DatabaseStorage implements IStorage {
         Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
         Number(row.exam) < 0 || Number(row.exam) > 60;
     }).map(subject => subject.name);
-    if (senior && !registration) missingSubjects.unshift('Subject registration not confirmed');
-    if (registration && requiredSubjects.length !== registration.subjectIds.length) missingSubjects.unshift('Registered subject no longer assigned to class');
     const hasAllScores = requiredSubjects.length > 0 && missingSubjects.length === 0;
     const adjustedMissingSubjects = missingSubjects;
 
@@ -3619,7 +3627,7 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
+    const senior = /-SS[23]$/i.test(classId) || /S\\.?S\\.?S?\\.?\\s*[23]\\b/i.test(classInfo?.name || '');
     const registrations = senior ? await db.select().from(studentSubjectRegistrations).where(and(
       eq(studentSubjectRegistrations.classId, classId),
       eq(studentSubjectRegistrations.session, session),
@@ -3631,10 +3639,10 @@ export class DatabaseStorage implements IStorage {
 
     for (const student of classStudents) {
       const studentAssessments = allAssessments.filter(a => a.studentId === student.id);
-      const registration = registrationByStudent.get(student.id);
-      const requiredSubjects = senior
-        ? (registration ? assignedSubjects.filter(s => registration.subjectIds.includes(s.id)) : [])
-        : assignedSubjects;
+      const selectedOptional = new Set(registrationByStudent.get(student.id)?.subjectIds || []);
+      const requiredSubjects = classSubjectsQuery
+        .filter(row => row.subject != null && (!senior || !row.class_subjects.isOptional || selectedOptional.has(row.subject.id)))
+        .map(row => row.subject!);
       const missingSubjects = requiredSubjects.filter(subject => {
         const row = studentAssessments.find(a => a.subjectId === subject.id);
         return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
@@ -3642,8 +3650,6 @@ export class DatabaseStorage implements IStorage {
           Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
           Number(row.exam) < 0 || Number(row.exam) > 60;
       }).map(subject => subject.name);
-      if (senior && !registration) missingSubjects.unshift('Subject registration not confirmed');
-      if (registration && requiredSubjects.length !== registration.subjectIds.length) missingSubjects.unshift('Registered subject no longer assigned to class');
       const hasAllScores = requiredSubjects.length > 0 && missingSubjects.length === 0;
       const adjustedMissing = missingSubjects;
 
