@@ -101,7 +101,7 @@ export function SeniorSubjectRegistration({
   });
   const classification = useMutation({
     mutationFn: (input: { subjectId: string; isOptional: boolean }) => apiRequest(
-      `/api/admin/report-subjects/${classId}/optional/${input.subjectId}`,
+      `/api/admin/report-subjects/${classId}/${encodeURIComponent(session)}/optional/${input.subjectId}`,
       { method: "PATCH", body: { isOptional: input.isOptional } },
     ),
     onSuccess: async () => {
@@ -119,7 +119,7 @@ export function SeniorSubjectRegistration({
       <CardHeader>
         <CardTitle className="text-base">SS2 / SS3 Subject Register</CardTitle>
         <CardDescription>
-          Mandatory subjects automatically apply to everyone. Choose an optional subject and tick
+          Mandatory subjects automatically apply to everyone in this session. Choose an optional subject and tick
           only the students offering it for {session}. Other classes are unaffected.
         </CardDescription>
         <div className="flex flex-wrap gap-2">
@@ -137,7 +137,7 @@ export function SeniorSubjectRegistration({
           </div>
           <p className="text-xs text-muted-foreground">
             All subjects start as mandatory. Only mark subjects that students choose as optional.
-            Classifications apply to the whole class; confirm before changing an established subject.
+            Classifications apply to this academic session only, not earlier or future sessions.
           </p>
           {showCategories && (
             <div className="space-y-2">
@@ -150,7 +150,7 @@ export function SeniorSubjectRegistration({
                     variant={subject.isOptional ? "secondary" : "outline"}
                     onClick={() => {
                       const nextType = subject.isOptional ? "mandatory" : "optional";
-                      if (window.confirm(`Change ${subject.customName || subject.name} to ${nextType}? This class-level setting may affect historical reports until report snapshots are implemented.`)) {
+                      if (window.confirm(`Change ${subject.customName || subject.name} to ${nextType}? This classification will affect reports for the selected academic session. Check existing marks first.`)) {
                         classification.mutate({ subjectId: subject.id, isOptional: !subject.isOptional });
                       }
                     }}
