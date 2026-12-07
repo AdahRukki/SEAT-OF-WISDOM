@@ -1,16 +1,18 @@
-# Restore student balance Word download
+# Student balance Word download
 
-Branch: feature/subject-management-safe-merge.
+Finance → Payment Ledger → Download student balances (Word).
+Select a school, term and session and clear any confirmation-date range.
+The report respects class, name, student-type and payment-status filters.
+Payment-status filters use the same total-confirmed-payment basis as the report.
 
-Finance → Payment Ledger now has a visible Download student balances (Word) button,
-as well as the Actions menu item. Select a school, term and session; clear any
-confirmation-date range first. Class, name, student-type and payment-status filters apply.
+The A4 report groups students by class and uses full names. Its balance equals
+verified assigned tuition after applicable discounts minus ALL confirmed
+payments allocated to that student in the selected school, term and session,
+rounded in kobo and floored at zero. It includes active students with at least
+one confirmed payment and a positive verified balance. Zero-payment, fully
+covered, overpaid and unverified-charge rows are excluded. Pending payments do
+not count. The regular tuition ledger, finance cards and stored payment purposes
+are unchanged. No database or financial records are modified.
 
-The A4 report groups students by class and uses full names. It includes active
-students who have made a payment and have a verified positive tuition balance.
-Zero-payment, fully paid and unverified-balance rows are excluded. It uses the
-ledger's balance directly, not tuition minus all-purpose payments. Other-purpose
-payments do not reduce outstanding tuition. No financial records are changed.
-
-Validation: generated DOCX tests cover amounts, exclusion rules, full names and
-class/name ordering. Production build required before deployment.
+Tests cover generated DOCX amounts, total-paid filters, exclusion rules, full
+names, class/name ordering and report grand totals.
