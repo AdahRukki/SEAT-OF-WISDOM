@@ -94,3 +94,33 @@ test('public website does not start portal services even with a saved login toke
     assert.deepEqual(errors,[]);
   }finally{await context.close();}
 });
+
+test('failed session read stays local to login and retries without health probes',async()=>{
+  const context=await browser.newContext({serviceWorkers:'block'});
+  const page=await context.newPage();
+  const apiRequests=[];
+  let sessionAttempts=0;
+  await context.addInitScript(()=>{
+    localStorage.setItem('auth_token','header.'+btoa(JSON.stringify({userId:'fixture-user'}))+'.signature');
+  });
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname.startsWith('/api/')) apiRequests.push(url.pathname);
+  });
+  await page.route('**/api/auth/me',async route=>{
+    sessionAttempts++;
+    await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Temporary failure'})});
+  });
+  try{
+    await page.goto(base+'/portal/login',{waitUntil:'domcontentloaded'});
+    await page.getByText('Your saved session could not be verified. Retry or sign in.').waitFor({timeout:10000});
+    await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
+    assert.equal(sessionAttempts,2,'Only one automatic retry');
+    assert.equal(await page.getByTestId('offline-banner').count(),0);
+    await page.getByRole('button',{name:'Retry',exact:true}).click();
+    await page.getByText('Your saved session could not be verified. Retry or sign in.').waitFor({timeout:10000});
+    assert.equal(sessionAttempts,4,'Manual retry targets the failed session request');
+    assert.equal(apiRequests.includes('/api/health'),false);
+    assert.equal(await page.getByText('Unable to reach server',{exact:false}).count(),0);
+  }finally{await context.close();}
+});
