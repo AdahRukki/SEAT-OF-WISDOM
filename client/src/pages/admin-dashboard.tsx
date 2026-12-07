@@ -1622,7 +1622,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // Use the existing score-authorized class roster endpoint. The score page
   // must not depend on the full-school Students tab being loaded or permitted.
   const currentScoreRoster = useQuery<StudentWithDetails[]>({
-    queryKey: [`/api/admin/students/by-class/${scoresClassId}`],
+    queryKey: ['/api/admin/students', 'by-class', scoresClassId],
+    queryFn: () => apiRequest(`/api/admin/students/by-class/${encodeURIComponent(scoresClassId)}`),
     enabled: scoresPageActive && !!scoresClassId && !isHistoricalScores,
   });
   const scoreStudentsLoaded = isHistoricalScores ? historicalStudentsLoaded : currentScoreRoster.isSuccess;
