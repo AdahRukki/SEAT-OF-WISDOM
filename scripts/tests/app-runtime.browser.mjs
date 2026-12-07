@@ -117,7 +117,13 @@ test('failed session read stays local to login and retries without health probes
     await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
     assert.equal(sessionAttempts,2,'Only one automatic retry');
     assert.equal(await page.getByTestId('offline-banner').count(),0);
+    // The previous error can remain visible while React Query retries.
+    // Wait for the actual fourth response, not the already-visible error text.
+    const retryFinished=page.waitForResponse(response=>
+      new URL(response.url()).pathname==='/api/auth/me' && sessionAttempts===4,
+      {timeout:10000});
     await page.getByRole('button',{name:'Retry',exact:true}).click();
+    await retryFinished;
     await page.getByText('Your saved session could not be verified. Retry or sign in.').waitFor({timeout:10000});
     assert.equal(sessionAttempts,4,'Manual retry targets the failed session request');
     assert.equal(apiRequests.includes('/api/health'),false);
