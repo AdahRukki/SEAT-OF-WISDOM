@@ -1,3 +1,4 @@
+import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -156,7 +157,7 @@ export function ReportCardManagement({
   });
 
   // Fetch students for selected class
-  const { data: students = [] } = useQuery<any[]>({
+  const { data: students = [], isError: studentsError, refetch: retryStudents } = useQuery<any[]>({
     queryKey: [`/api/admin/students/class/${selectedClass}`],
     enabled: !!selectedClass,
   });
@@ -1625,6 +1626,7 @@ export function ReportCardManagement({
 
   return (
     <div className="space-y-4">
+      {selectedClass && studentsError && <RequestError message="Report card student list could not be loaded." retry={() => void retryStudents()} />}
       {/* Date Selection Dialog — lives outside tabs so it can open from either tab */}
       <Dialog open={!!historyReport} onOpenChange={(open) => { if (!open) setHistoryReport(null); }}>
         <DialogContent className="sm:max-w-lg">

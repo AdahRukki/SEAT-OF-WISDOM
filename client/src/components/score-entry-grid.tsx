@@ -60,7 +60,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                   <tr key={student.id} className={`${idx % 2 === 0 ? 'bg-background' : 'bg-muted/20'} hover:bg-primary/5 transition-colors ${hasDirtyInput ? 'border-l-2 border-l-amber-400' : ''}`}>
                                     <td className="px-3 py-2">
                                       <div className="font-medium text-sm text-foreground leading-tight flex items-center gap-1.5">
-                                        <span>{formatStudentName(student.user)}</span>
+                                        <span>{formatStudentName(student.user || student)}</span>
                                         {student.user?.isActive === false && (
                                           <span className="text-[10px] bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 px-1 rounded shrink-0 font-medium">Inactive</span>
                                         )}
@@ -135,7 +135,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                           size="icon"
                                           className="h-6 w-6 text-muted-foreground hover:text-red-500"
                                           onClick={() => {
-                                            if (window.confirm(`Delete score for ${formatStudentName(student.user)}?`)) {
+                                            if (window.confirm(`Delete score for ${formatStudentName(student.user || student)}?`)) {
                                               onDelete?.(assessment.id);
                                             }
                                           }}

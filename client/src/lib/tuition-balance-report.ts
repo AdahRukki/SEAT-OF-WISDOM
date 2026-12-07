@@ -4,6 +4,7 @@ import {
 } from "docx";
 import { formatStudentName } from "@shared/student-name";
 import type { LedgerResponse } from "@/components/payment-ledger";
+import { totalPaymentBalance } from './total-payment-balance';
 
 type Entry = LedgerResponse["entries"][number];
 const currency = new Intl.NumberFormat("en-NG", {
@@ -17,24 +18,25 @@ export async function buildTuitionBalanceReport(
   scope: { school: string; term: string; session: string },
   classOrder: ReadonlyMap<string, number>,
 ): Promise<Blob | null> {
-  const groups = new Map<string, Entry[]>();
+  const groups = new Map<string, Array<Entry & { reportBalance: number }>>();
   let count = 0;
   let outstandingKobo = 0;
 
   for (const entry of entries) {
-    if (entry.accountActive === false || !entry.tuitionKnown || !Number.isFinite(entry.balance) || !(entry.totalPaid > 0) || !(entry.balance > 0)) continue;
+    const reportBalance = totalPaymentBalance(entry);
+    if (entry.accountActive === false || reportBalance === null || !(entry.totalPaid > 0) || reportBalance <= 0) continue;
     const group = groups.get(entry.classId) ?? [];
-    group.push(entry);
+    group.push({ ...entry, reportBalance });
     groups.set(entry.classId, group);
     count++;
-    outstandingKobo += Math.round(entry.balance * 100);
+    outstandingKobo += Math.round(reportBalance * 100);
   }
   if (!count) return null;
 
   const children: Array<Paragraph | Table> = [
-    new Paragraph({ children: [new TextRun({ text: "Outstanding Tuition Balances", size: 44, bold: true })], spacing: { after: 140 }, keepNext: true }),
+    new Paragraph({ children: [new TextRun({ text: "Outstanding Student Balances", size: 44, bold: true })], spacing: { after: 140 }, keepNext: true }),
     new Paragraph({ text: `${scope.term} ${scope.session}`, keepNext: true }),
-    new Paragraph({ text: "Students who have made a payment and still owe tuition. Other payments do not reduce tuition balances.", keepNext: true }),
+    new Paragraph({ text: "Balance = assigned tuition (after discount) less all confirmed payments for this term and session, regardless of payment purpose. Only students with a payment and a positive verified balance are included.", keepNext: true }),
     new Paragraph({ children: [new TextRun({ text: `${count} ${count === 1 ? "student" : "students"}  •  ${currency.format(outstandingKobo / 100)} outstanding`, bold: true })], keepNext: true }),
   ];
 
@@ -50,10 +52,10 @@ export async function buildTuitionBalanceReport(
       keepNext: true,
     }));
     const rows = [
-      ["No.", "Student name", "SOWA ID", "Tuition paid", "Balance"],
+      ["No.", "Student name", "SOWA ID", "Total paid", "Balance"],
       ...students.map((student, index) => [
         String(index + 1), formatStudentName(student), student.studentId || "",
-        currency.format(student.tuitionPaid), currency.format(student.balance),
+        currency.format(student.totalPaid), currency.format(student.reportBalance),
       ]),
     ];
     children.push(new Table({

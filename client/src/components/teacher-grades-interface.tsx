@@ -1,3 +1,5 @@
+import { schoolQueryUrl } from "@/lib/school-query-url";
+import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -85,6 +87,7 @@ export function TeacherGradesInterface({
   // Queries
   const { data: classes = [] } = useQuery<Class[]>({
     queryKey: ['/api/admin/classes', userSchoolId],
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/classes', userSchoolId)),
     enabled: !!userSchoolId
   });
 
@@ -94,7 +97,7 @@ export function TeacherGradesInterface({
   });
 
 
-  const { data: classStudents = [], isLoading: studentsLoading } = useQuery<StudentWithDetails[]>({
+  const { data: classStudents = [], isLoading: studentsLoading, isError: studentsError, refetch: retryStudents } = useQuery<StudentWithDetails[]>({
     queryKey: [`/api/admin/students/by-class/${selectedClassId}`],
     enabled: !!selectedClassId
   });
@@ -257,7 +260,7 @@ export function TeacherGradesInterface({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {(studentsLoading || ratingsLoading) ? (
+            {studentsError ? <RequestError message="Class students could not be loaded." retry={() => void retryStudents()} /> : (studentsLoading || ratingsLoading) ? (
               <div className="space-y-4">
                 <div className="overflow-x-auto">
                   <Table>

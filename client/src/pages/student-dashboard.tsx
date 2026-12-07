@@ -1,3 +1,4 @@
+import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
 import { useState, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -56,7 +57,7 @@ export default function StudentDashboard() {
   const [activeReceiptRecord, setActiveReceiptRecord] = useState<any>(null);
 
   // Queries
-  const { data: profile } = useQuery<StudentWithDetails>({ 
+  const { data: profile, isError: profileError, refetch: retryProfile, isFetching: fetchingProfile } = useQuery<StudentWithDetails>({ 
     queryKey: ['/api/student/profile'] 
   });
 
@@ -184,7 +185,7 @@ export default function StudentDashboard() {
   // Student financial data — fetch ALL records (no term/session filter)
   // so the Fees tab can show data even when school-level current term/session
   // isn't set. Filtering by selected term/session happens client-side below.
-  const { data: allStudentFees = [], isFetched: feesFetched } = useQuery<any[]>({
+  const { data: allStudentFees = [], isFetched: feesFetched, isError: feesError, refetch: retryFees, isFetching: fetchingFees } = useQuery<any[]>({
     queryKey: ['/api/student/fees', 'all'],
     queryFn: async () => {
       const token = localStorage.getItem('auth_token');
@@ -197,7 +198,7 @@ export default function StudentDashboard() {
     enabled: !!profile,
   });
 
-  const { data: paymentsData, isFetched: paymentsFetched } = useQuery<{ oldPayments: any[]; confirmedRecords: any[] }>({
+  const { data: paymentsData, isFetched: paymentsFetched, isError: paymentsError, refetch: retryPayments, isFetching: fetchingPayments } = useQuery<{ oldPayments: any[]; confirmedRecords: any[] }>({
     queryKey: ['/api/student/payments', 'all'],
     queryFn: async () => {
       const token = localStorage.getItem('auth_token');
@@ -1229,6 +1230,7 @@ export default function StudentDashboard() {
       </div>
 
       <div className="max-w-7xl mx-auto px-2 sm:px-4 lg:px-8 py-4 sm:py-8">
+        {profileError && <RequestError message="Student information could not be refreshed." retry={() => void retryProfile()} busy={fetchingProfile} />}
         <Tabs defaultValue="overview" className="space-y-6">
           <TabsList className="grid w-full grid-cols-3 gap-1 h-auto p-1">
             <TabsTrigger value="overview" className="text-xs sm:text-sm px-2 py-2 min-h-[44px] h-auto">Overview</TabsTrigger>
@@ -1489,6 +1491,7 @@ export default function StudentDashboard() {
 
           {/* Finance Tab - keeping existing content */}
           <TabsContent value="finance" className="space-y-6">
+            {(feesError || paymentsError) && <RequestError message="Fee or payment information could not be refreshed. Do not treat incomplete figures as confirmed balances." retry={() => { if (feesError) void retryFees(); if (paymentsError) void retryPayments(); }} busy={fetchingFees || fetchingPayments} />}
             {(() => {
               const studentDiscount = Number(profile?.discount || 0);
               const totalFeesAmount = computeDiscountedTotal(studentFees, studentDiscount);

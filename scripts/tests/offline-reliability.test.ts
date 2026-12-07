@@ -88,19 +88,27 @@ test('timeouts release stalled requests and replay lock; offline stub mutations 
   globalThis.fetch=async()=>Response.json({});await q.processOfflineQueue();assert.equal(q.getPendingCount(),0);
 });
 
-test('reconnect refreshes active queries before background data without re-triggering on every successful GET',async()=>{
+test('idle login does not refetch data, successful queued score replay refreshes only related queries',async()=>{
   await fixture();
-  Object.defineProperty(globalThis,'document',{configurable:true,value:Object.assign(new EventTarget(),{visibilityState:'visible'})});
-  const calls:string[]=[];
+  const queue=await import('../../client/src/lib/offline-queue');
   const {startBackgroundSync}=await import('../../client/src/lib/background-sync');
-  const stop=startBackgroundSync({invalidateQueries:async()=>{calls.push('active');}} as any,async()=>{calls.push('background');});
-  try {
+  const calls:string[][]=[];
+  const keys=['/api/admin/score-entry/class-progress','/api/admin/assessments','/api/payments/records','/api/auth/me'];
+  const stop=startBackgroundSync({invalidateQueries:async(options:any)=>{
+    calls.push(keys.filter(key=>options.predicate({queryKey:[key]})));
+  }} as any);
+  try{
     await new Promise(resolve=>setTimeout(resolve,20));
-    assert.deepEqual(calls,['active','background']);
+    assert.deepEqual(calls,[]);
     window.dispatchEvent(new Event('app:api-online'));
-    await new Promise(resolve=>setTimeout(resolve,20));
-    assert.deepEqual(calls,['active','background']);
-  } finally {stop();}
+    assert.deepEqual(calls,[]);
+    globalThis.fetch=async()=>Response.json({});
+    queue.enqueueOperation('/api/admin/scores/bulk-update','POST',{scores:[score('s1')]},'save-scores');
+    window.dispatchEvent(new Event('online'));
+    await new Promise(resolve=>setTimeout(resolve,40));
+    assert.equal(queue.getPendingCount(),0);
+    assert.deepEqual(calls,[['/api/admin/score-entry/class-progress','/api/admin/assessments']]);
+  }finally{stop();}
 });
 
 test('background prefetch never enumerates other schools on reconnect',async()=>{

@@ -1,3 +1,5 @@
+import { schoolQueryUrl } from "@/lib/school-query-url";
+import { RequestError } from "@/components/request-error";
 import { PaymentPurposeCorrection } from '@/components/payment-purpose-correction';
 import { formatStudentName } from "@shared/student-name";
 import "@/components/finance-mobile.css";
@@ -347,9 +349,10 @@ export function PaymentRecording({
         return [`${base - 1}/${base}`, `${base}/${base + 1}`, `${base + 1}/${base + 2}`];
       })();
 
-  const { data: students = [], isLoading: studentsLoading } = useQuery<Student[]>({
+  const { data: students = [], isLoading: studentsLoading, isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<Student[]>({
     queryKey: ["/api/admin/students", schoolId],
-    enabled: !!schoolId,
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/students', schoolId)),
+    enabled: !!schoolId && isRecordDialogOpen,
   });
 
   // Fetch historical class membership so the class filter works for past sessions
@@ -433,7 +436,7 @@ export function PaymentRecording({
     due:Math.max(0,Math.round((r.tuitionAssigned-r.tuitionPaid-r.tuitionPending)*100)/100),
   }])), [tuitionBalancesData]);
 
-  const { data: paymentRecords = [], isLoading: recordsLoading, refetch: refetchRecords } = useQuery<FeePaymentRecordWithDetails[]>({
+  const { data: paymentRecords = [], isLoading: recordsLoading, isError: recordsError, refetch: refetchRecords, isFetching: fetchingRecords } = useQuery<FeePaymentRecordWithDetails[]>({
     queryKey: ["/api/payments/records", schoolId, statusFilter, dateFrom, dateTo, filterTerm, filterSession],
     queryFn: async () => {
       let url = "/api/payments/records?";
@@ -726,6 +729,7 @@ export function PaymentRecording({
 
   return (
     <div className="finance-mobile space-y-6">
+      {recordsError && <RequestError message="Payment records could not be refreshed. Pending submissions remain on this device; displayed records may be incomplete." retry={() => void refetchRecords()} busy={fetchingRecords} />}
       <div className="flex items-center justify-end">
         <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
           <Button
@@ -870,6 +874,8 @@ export function PaymentRecording({
                       <div className="max-h-[160px] overflow-y-auto border rounded-md">
                         {studentsLoading ? (
                           <div className="p-4 text-center text-muted-foreground">Loading students...</div>
+                        ) : studentsError ? (
+                          <RequestError message="Student list could not be loaded." retry={() => void retryStudents()} busy={fetchingStudents} />
                         ) : filteredStudents.length === 0 ? (
                           <div className="p-4 text-center text-muted-foreground">No students found</div>
                         ) : (

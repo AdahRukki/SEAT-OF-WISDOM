@@ -9,32 +9,6 @@ import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 // Generate a unique cache version once per build/dev-server start
 const buildVersion = `sowa-${Date.now()}`;
 
-// Recursively collect all built JS/CSS/font asset URLs (relative to web root,
-// e.g. "/assets/index-abc123.js"). These become the "optional" precache list
-// that is fetched best-effort during SW install.
-function collectBuiltAssets(distRoot: string): string[] {
-  const out: string[] = [];
-  const walk = (absDir: string, urlDir: string) => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(absDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const absPath = path.join(absDir, entry.name);
-      const urlPath = `${urlDir}/${entry.name}`;
-      if (entry.isDirectory()) {
-        walk(absPath, urlPath);
-      } else if (entry.isFile() && /\.(js|css|woff2?)$/.test(entry.name)) {
-        out.push(urlPath);
-      }
-    }
-  };
-  walk(path.join(distRoot, 'assets'), '/assets');
-  return out;
-}
-
 // Parse dist/public/index.html to find the asset URLs that the HTML directly
 // references via <script src> and <link href>. These are the entry bundles
 // that MUST be cached for the login page to render — they are pre-cached
@@ -72,6 +46,11 @@ function collectCriticalAssetsFromHtml(distRoot: string): string[] {
     for (const dependency of route.imports || []) addRoute(dependency);
   };
   addRoute(loginKey);
+  const portalKey = Object.keys(manifest).find(key =>
+    key.endsWith('src/portal-app.tsx') || manifest[key].src?.endsWith('src/portal-app.tsx') ||
+    /^assets\/portal-app-[^/]+\.js$/.test(manifest[key].file));
+  if (!portalKey) throw new Error('Portal shell missing from the production asset manifest');
+  addRoute(portalKey);
   return Array.from(urls);
 }
 
@@ -131,10 +110,9 @@ const swVersionPlugin = (): Plugin => ({
     const swOut = path.join(distRoot, 'service-worker.js');
     if (!fs.existsSync(swOut)) return;
 
-    const allAssets = collectBuiltAssets(distRoot);
     const critical = collectCriticalAssetsFromHtml(distRoot);
-    const criticalSet = new Set(critical);
-    const optional = allAssets.filter(a => !criticalSet.has(a));
+    // Cache other route chunks only when requested, not in a bulk install.
+    const optional: string[] = [];
 
     const content = fs.readFileSync(swOut, 'utf-8');
     const transformed = applySwReplacements(content, buildVersion, critical, optional);

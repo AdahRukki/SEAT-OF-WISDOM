@@ -1,3 +1,4 @@
+import { retryRead } from '@/lib/connectivity';
 import { createContext, useContext, useState, useEffect, ReactNode, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { setQueryCacheUser } from '@/lib/queryClient';
@@ -23,6 +24,8 @@ interface AuthContextType {
   isLoading: boolean;
   isAuthenticated: boolean;
   isOfflineMode: boolean;
+  sessionCheckFailed: boolean;
+  retrySession: () => void;
   login: (data: LoginData) => Promise<void>;
   logout: () => void;
 }
@@ -37,8 +40,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const loggedOutToken = localStorage.getItem('logged_out_token');
     
     const currentToken = localStorage.getItem('auth_token');
-    if (forceLogout === 'true' || currentToken && currentToken === loggedOutToken) {
+    const portalExit = Number(localStorage.getItem('portal_exit_timestamp') || 0);
+    const portalSessionExpired = !!portalExit && Date.now() - portalExit > 300000;
+    localStorage.removeItem('portal_exit_timestamp');
+    if (portalSessionExpired || forceLogout === 'true' || currentToken && currentToken === loggedOutToken) {
       clearSessionCredentials();
+      setQueryCacheUser(null);
       localStorage.removeItem('force_logout');
       return null;
     }
@@ -51,14 +58,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const inactivityTimerRef = useRef<number | null>(null);
   const loginIdentifierRef = useRef<string>('');
 
-  const { data: user, isLoading, error } = useQuery({
+  const { data: user, isLoading, error, refetch } = useQuery({
     queryKey: ['/api/auth/me'],
     enabled: !!token && !isOfflineMode,
-    retry: (failureCount, error) => {
-      if (!navigator.onLine) return false;
-      if (error?.message?.includes('401')) return false;
-      return failureCount < 2;
-    },
+    retry: retryRead,
+    retryDelay: 300,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
     staleTime: 0,
@@ -208,8 +212,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setOfflineUser(null);
 
         queryClient.setQueryData(['/api/auth/me'], data.user);
-
-        queryClient.invalidateQueries({ queryKey: ['/api/auth/me'] });
       }
     },
   });
@@ -255,7 +257,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Authentication is the authority for the new namespace. Retain this
     // freshly verified identity when switching away from a prior read cache.
     if (!isOfflineMode) queryClient.setQueryData(['/api/auth/me'], effectiveUser);
-    // Reconcile pending writes and active reads only; no warming unopened pages.
+    // Retry pending writes only; normal page reads are fetched on demand.
     return startBackgroundSync(queryClient);
   }, [effectiveUser?.id, token, queryClient]);
 
@@ -305,6 +307,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isLoading: isLoading && !isOfflineMode,
     isAuthenticated: !!effectiveUser,
     isOfflineMode,
+    sessionCheckFailed: !!token && !effectiveUser && !!error && !isOfflineMode,
+    retrySession: () => { void refetch(); },
     login: loginMutation.mutateAsync,
     logout,
   };

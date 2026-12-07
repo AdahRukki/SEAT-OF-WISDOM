@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import ts from 'typescript';
 import {studentImportKey} from '../../server/student-history';
+import {isTransportError} from '../../client/src/lib/connectivity';
 
 const source=fs.readFileSync(new URL('../../client/src/lib/queryClient.ts',import.meta.url),'utf8');
 const ast=ts.createSourceFile('queryClient.ts',source,ts.ScriptTarget.Latest,true);
@@ -13,9 +14,9 @@ const compiled=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.
 test('the actual browser request and queued offline replay share a command key, including a response lost after a server write',async()=>{
   const sent:any[]=[];const queued:any[]=[];
   class OfflineQueuedError extends Error {}
-  const request=new Function('fetchWithTimeout','localStorage','enqueueOperation','generateClientRequestId','dispatchOffline','dispatchOnline','isOfflineStub','throwIfResNotOk','clearAuthOnly','OfflineQueuedError',compiled+';return apiRequest;')(
+  const request=new Function('fetchWithTimeout','localStorage','enqueueOperation','generateClientRequestId','isTransportError','isOfflineStub','throwIfResNotOk','clearAuthOnly','OfflineQueuedError',compiled+';return apiRequest;')(
     async(url:string,options:any)=>{sent.push({url,body:JSON.parse(options.body)});throw new TypeError('Connection lost after write');},
-    {getItem:()=>null},(url:string,method:string,body:any)=>queued.push({url,method,body}),()=> 'stable-command-key',()=>{},()=>{},async()=>false,async()=>{},()=>{},OfflineQueuedError);
+    {getItem:()=>null},(url:string,method:string,body:any)=>queued.push({url,method,body}),()=> 'stable-command-key',isTransportError,async()=>false,async()=>{},()=>{},OfflineQueuedError);
   await assert.rejects(request('/api/admin/withdraw-students',{method:'POST',body:{studentIds:['student']}}),OfflineQueuedError);
   assert.equal(sent[0].body.clientRequestId,'stable-command-key');assert.deepEqual(queued[0].body,sent[0].body);
   await assert.rejects(request('/api/admin/students/student',{method:'PATCH',body:{isActive:true,clientRequestId:'already-keyed'}}),OfflineQueuedError);

@@ -85,7 +85,7 @@ export default function SchoolCareers() {
       if (data.website) fd.append("website", data.website);
       if (cvFile) fd.append("cv", cvFile);
 
-      const res = await fetch("/api/public/careers", { method: "POST", body: fd });
+      const res = await fetch("/api/public/careers", { method: "POST", body: fd, credentials: "omit" });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || "Failed to submit application");
