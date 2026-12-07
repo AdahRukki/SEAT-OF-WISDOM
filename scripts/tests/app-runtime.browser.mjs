@@ -164,3 +164,44 @@ test('a cold school Students page loads names from its own school-scoped roster'
     assert.deepEqual(errors,[]);
   } finally {await context.close();}
 });
+
+test('cold score-entry page loads a class roster without opening Students first',async()=>{
+  const context=await browser.newContext({serviceWorkers:'block'});
+  const page=await context.newPage();
+  const school={id:'score-school',name:'Score Fixture School',currentTerm:'First Term',currentSession:'2026/2027'};
+  const cls={id:'score-class',schoolId:school.id,name:'JSS 1',order:1};
+  const subject={id:'math-fixture',name:'Mathematics',isOptional:false};
+  const student={id:'score-student',studentId:'SOWA/SCORE',schoolId:school.id,classId:cls.id,user:{id:'score-student-user',firstName:'Ada',lastName:'Scores',isActive:true},class:cls,assessments:[]};
+  const requests=[];
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await context.addInitScript(()=>localStorage.setItem('auth_token','header.'+btoa(JSON.stringify({userId:'score-admin'}))+'.signature'));
+  await page.route('**/api/**',async route=>{
+    const url=new URL(route.request().url());
+    requests.push(url.pathname+url.search);
+    let body=[];
+    if(url.pathname==='/api/auth/me') body={id:'score-admin',role:'admin',firstName:'Fixture',lastName:'Admin',permissions:null};
+    if(url.pathname==='/api/admin/schools') body=[school];
+    if(url.pathname==='/api/admin/classes') body=[cls];
+    if(url.pathname==='/api/current-academic-info') body={currentTerm:school.currentTerm,currentSession:school.currentSession};
+    if(url.pathname==='/api/admin/academic-sessions') body=[{id:'score-session',sessionYear:school.currentSession,isActive:true}];
+    if(url.pathname==='/api/admin/subjects' || url.pathname==='/api/admin/classes/'+cls.id+'/subjects') body=[subject];
+    if(url.pathname==='/api/admin/students/by-class/'+cls.id) body=[student];
+    if(url.pathname==='/api/admin/score-entry/roster') body={isOptional:false,registeredStudentIds:[],needsRegistrationIds:[]};
+    if(url.pathname==='/api/admin/score-entry/classes-progress') body={classes:[]};
+    if(url.pathname==='/api/admin/score-entry/class-progress') body={classId:cls.id,percent:0,historical:false};
+    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  try {
+    await page.goto(base+'/portal/admin/school/'+school.id+'?tab=scores',{waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'Download Printable Score Sheet (PDF)'}).waitFor({timeout:15000});
+    await page.getByRole('combobox').filter({hasText:'Select class'}).click();
+    await page.getByRole('option').filter({hasText:cls.name}).click();
+    await page.getByRole('combobox').filter({hasText:'Select subject'}).click();
+    await page.getByRole('option',{name:'MATHEMATICS',exact:true}).click();
+    await page.getByText(/(?:Ada Scores|Scores Ada)/).first().waitFor({timeout:10000});
+    assert.ok(requests.includes('/api/admin/students/by-class/'+cls.id));
+    assert.equal(requests.some(url=>url.startsWith('/api/admin/students?')),false);
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+});
