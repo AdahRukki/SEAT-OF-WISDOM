@@ -130,3 +130,37 @@ test('failed session read stays local to login and retries without health probes
     assert.equal(await page.getByText('Unable to reach server',{exact:false}).count(),0);
   }finally{await context.close();}
 });
+
+test('a cold school Students page loads names from its own school-scoped roster',async()=>{
+  const context=await browser.newContext({serviceWorkers:'block'});
+  const page=await context.newPage();
+  const school={id:'school-fixture',name:'Fixture School',currentTerm:'First Term',currentSession:'2026/2027'};
+  const cls={id:'fixture-class',schoolId:school.id,name:'JSS 1',order:1};
+  const person={id:'fixture-student',studentId:'SOWA/TEST',classId:cls.id,user:{id:'fixture-student-user',firstName:'Ada',lastName:'Fixture',isActive:true},class:cls,assessments:[]};
+  const requests=[];
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await context.addInitScript(()=>localStorage.setItem('auth_token','header.'+btoa(JSON.stringify({userId:'fixture-admin'}))+'.signature'));
+  await page.route('**/api/**',async route=>{
+    const url=new URL(route.request().url());
+    requests.push(url.pathname+url.search);
+    let body=[];
+    if(url.pathname==='/api/auth/me') body={id:'fixture-admin',role:'admin',firstName:'Fixture',lastName:'Admin',email:'fixture@example.invalid',permissions:null};
+    if(url.pathname==='/api/admin/schools') body=[school];
+    if(url.pathname==='/api/admin/classes') body=[cls];
+    if(url.pathname==='/api/current-academic-info') body={currentTerm:school.currentTerm,currentSession:school.currentSession};
+    if(url.pathname==='/api/admin/academic-sessions') body=[{id:'fixture-session',sessionYear:school.currentSession,isActive:true}];
+    if(url.pathname==='/api/admin/students' && url.searchParams.get('schoolId')===school.id) body=[person];
+    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  try {
+    await page.goto(base+'/portal/admin/school/'+school.id+'?tab=students',{waitUntil:'domcontentloaded'});
+    const search=page.getByTestId('input-search-students');
+    await search.waitFor({timeout:15000});
+    await search.fill('Ada');
+    await page.getByTestId('global-student-search-results').getByText('Ada Fixture',{exact:true}).waitFor({timeout:10000});
+    assert.ok(requests.includes('/api/admin/students?schoolId='+school.id));
+    assert.equal(requests.some(url=>url.startsWith('/api/admin/students'+school.id)),false);
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+});
