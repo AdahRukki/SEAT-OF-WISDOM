@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { WifiOff, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
-import { getServerUnavailable, checkServerConnectivity } from "@/lib/connectivity";
 import {
   addSyncListener,
   getPendingCount,
@@ -19,7 +18,6 @@ export function OfflineBanner() {
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== "undefined" && navigator.onLine === false
   );
-  const [serverUnavailable, setServerUnavailable] = useState(getServerUnavailable);
   const [pendingCount, setPendingCount] = useState<number>(() =>
     typeof window === "undefined" ? 0 : getPendingCount()
   );
@@ -28,17 +26,11 @@ export function OfflineBanner() {
 
   useEffect(() => {
     const goOffline = () => setIsOffline(true);
-    const goOnline = () => {
-      setIsOffline(!navigator.onLine);
-      if (navigator.onLine) void checkServerConnectivity();
-    };
-    const updateServerStatus = () => setServerUnavailable(getServerUnavailable());
+    const goOnline = () => setIsOffline(!navigator.onLine);
 
     window.addEventListener("offline", goOffline);
     window.addEventListener("online", goOnline);
-    window.addEventListener("app:server-status", updateServerStatus);
     setIsOffline(!navigator.onLine);
-    updateServerStatus();
 
     const refreshCount = () => setPendingCount(getPendingCount());
     window.addEventListener("storage", refreshCount);
@@ -58,7 +50,7 @@ export function OfflineBanner() {
         } else if (succeeded === 0 && dropped === 0 && stillPending === 0 && networkFails > 0) {
           setFeedback({
             kind: "error",
-            message: `Connection to server failed — ${networkFails} action${networkFails === 1 ? "" : "s"} kept for retry.`,
+            message: "Changes still pending — saved on this device for retry.",
           });
         } else if (dropped > 0 && succeeded === 0) {
           setFeedback({
@@ -85,7 +77,6 @@ export function OfflineBanner() {
     return () => {
       window.removeEventListener("offline", goOffline);
       window.removeEventListener("online", goOnline);
-      window.removeEventListener("app:server-status", updateServerStatus);
       window.removeEventListener("storage", refreshCount);
       unsubscribe();
     };
@@ -97,25 +88,12 @@ export function OfflineBanner() {
     return () => clearTimeout(t);
   }, [feedback]);
 
-  // Recheck only during a confirmed outage, not during ordinary browsing.
-  useEffect(() => {
-    if (!serverUnavailable || isOffline) return;
-    const timer = setInterval(() => { void checkServerConnectivity(); }, 15000);
-    const retryOnFocus = () => { void checkServerConnectivity(); };
-    window.addEventListener("focus", retryOnFocus);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", retryOnFocus);
-    };
-  }, [serverUnavailable, isOffline]);
-
   const handleRetry = () => {
     setFeedback(null);
-    void checkServerConnectivity();
     void processOfflineQueue({ force: true });
   };
 
-  const showBanner = isOffline || serverUnavailable || pendingCount > 0 || syncing || !!feedback;
+  const showBanner = (!!user && isOffline) || pendingCount > 0 || syncing || !!feedback;
   if (!showBanner) return null;
 
   let bgClass = "bg-amber-500";
@@ -140,12 +118,6 @@ export function OfflineBanner() {
     label = feedback.message;
   } else if (isOffline && pendingCount > 0) {
     label = `Offline — ${pendingCount} action${pendingCount === 1 ? "" : "s"} waiting to sync`;
-  } else if (!isOffline && serverUnavailable) {
-    bgClass = "bg-amber-600";
-    Icon = AlertTriangle;
-    label = pendingCount > 0
-      ? `Server temporarily unreachable — ${pendingCount} action${pendingCount === 1 ? "" : "s"} waiting to sync`
-      : "Unable to reach server — data may be outdated";
   } else if (pendingCount > 0) {
     bgClass = "bg-amber-600";
     Icon = AlertTriangle;

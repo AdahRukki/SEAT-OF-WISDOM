@@ -18,7 +18,6 @@ export function replayQueryPrefixes(url: string): string[] | null {
 export function startBackgroundSync(client: QueryClient) {
   let running = false, stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
-  let apiWasOffline = false;
 
   const schedule = () => {
     clearTimeout(retry);
@@ -52,15 +51,7 @@ export function startBackgroundSync(client: QueryClient) {
   };
   const unsubscribe = addSyncListener(onSync);
   const onFocus = () => { if (getPendingCount()) trigger(); };
-  const onApiOffline = () => { apiWasOffline = true; };
-  const onApiOnline = () => {
-    if (!apiWasOffline) return;
-    apiWasOffline = false;
-    // A recovered server may have failed active reads even while Wi-Fi was on.
-    refresh(null);
-    trigger();
-  };
-  const onOnline = () => { apiWasOffline = false; trigger(); };
+  const onOnline = () => trigger();
   const onOffline = () => { clearTimeout(retry); };
   const onStorage = (event: StorageEvent) => {
     if (event.key === 'sowa_offline_queue') schedule();
@@ -69,8 +60,6 @@ export function startBackgroundSync(client: QueryClient) {
   window.addEventListener('offline', onOffline);
   window.addEventListener('focus', onFocus);
   window.addEventListener('storage', onStorage);
-  window.addEventListener('app:api-online', onApiOnline);
-  window.addEventListener('app:api-offline', onApiOffline);
   // Login with no pending work makes no extra requests.
   trigger();
   return () => {
@@ -81,7 +70,5 @@ export function startBackgroundSync(client: QueryClient) {
     window.removeEventListener('offline', onOffline);
     window.removeEventListener('focus', onFocus);
     window.removeEventListener('storage', onStorage);
-    window.removeEventListener('app:api-online', onApiOnline);
-    window.removeEventListener('app:api-offline', onApiOffline);
   };
 }

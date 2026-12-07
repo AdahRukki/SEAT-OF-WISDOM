@@ -2,7 +2,7 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
 import { getSessionUserId, clearSessionCredentials } from './offline-session';
 import { fetchWithTimeout } from './request';
-import { reportApiFailure, reportApiResponse, shouldCheckConnectivity } from './connectivity';
+import { isTransportError, retryRead, requireFreshRead } from './connectivity';
 import { enqueueOperation, generateClientRequestId } from "./offline-queue";
 
 export class OfflineQueuedError extends Error {
@@ -76,24 +76,18 @@ export async function apiRequest(
       credentials: "include",
     });
   } catch (err) {
-    if (shouldCheckConnectivity(err)) {
-      reportApiFailure();
-      if (isWriteMethod(method) && !isFormData) {
-        enqueueOperation(url, method, requestBody, 'generic');
-        throw new OfflineQueuedError();
-      }
+    if (isTransportError(err) && isWriteMethod(method) && !isFormData) {
+      enqueueOperation(url, method, requestBody, 'generic');
+      throw new OfflineQueuedError();
     }
     throw err;
   }
 
-  const offlineStub = await isOfflineStub(res);
-  reportApiResponse(res, offlineStub);
-  if (offlineStub) {
-    if (isWriteMethod(method) && !isFormData) {
-      enqueueOperation(url, method, requestBody, 'generic');
-      throw new OfflineQueuedError();
-    }
+  if (isWriteMethod(method) && !isFormData && await isOfflineStub(res)) {
+    enqueueOperation(url, method, requestBody, 'generic');
+    throw new OfflineQueuedError();
   }
+  if (method.toUpperCase() === 'GET') requireFreshRead(res);
 
   if (res.status === 401) {
     clearAuthOnly();
@@ -118,23 +112,12 @@ export const getQueryFn: <T>(options: {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    let res: Response;
-    try {
-      res = await fetchWithTimeout(queryKey.join("") as string, {
-        signal,
-        headers,
-        credentials: "include",
-      });
-    } catch (err) {
-      // React Query cancels obsolete requests on navigation. That is not a
-      // connectivity failure. A real timeout or transport error merits a probe.
-      if (shouldCheckConnectivity(err, signal)) {
-        reportApiFailure();
-      }
-      throw err;
-    }
-
-    if (!signal?.aborted) reportApiResponse(res, await isOfflineStub(res));
+    const res = await fetchWithTimeout(queryKey.join("") as string, {
+      signal,
+      headers,
+      credentials: "include",
+    });
+    requireFreshRead(res);
 
     if (res.status === 401) {
       clearAuthOnly();
@@ -164,7 +147,8 @@ export const queryClient = new QueryClient({
       refetchOnReconnect: true,
       refetchOnWindowFocus: false,
       staleTime: DATA_FRESHNESS_MS,
-      retry: false,
+      retry: retryRead,
+      retryDelay: 300,
       gcTime: 10 * 60_000,
     },
     mutations: {
