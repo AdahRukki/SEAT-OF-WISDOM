@@ -205,3 +205,40 @@ test('cold score-entry page loads a class roster without opening Students first'
     assert.deepEqual(errors,[]);
   } finally {await context.close();}
 });
+
+test('teacher can log out from Scores using the shared session cleanup',async()=>{
+  const context=await browser.newContext({serviceWorkers:'block',viewport:{width:390,height:844}});
+  const page=await context.newPage();
+  const schoolId='teacher-school';
+  const cls={id:'teacher-class',name:'JSS 1'};
+  let logoutCalls=0;
+  await context.addInitScript(()=>{
+    if(!localStorage.getItem('teacher-fixture-initialized')){
+      localStorage.setItem('auth_token','header.'+btoa(JSON.stringify({userId:'teacher-fixture'}))+'.signature');
+      localStorage.setItem('teacher-fixture-initialized','true');
+    }
+  });
+  await page.route('**/api/**',async route=>{
+    const url=new URL(route.request().url());
+    let body=[];
+    if(url.pathname==='/api/auth/me') body={id:'teacher-fixture',role:'teacher',firstName:'Fixture',lastName:'Teacher',schoolId,permissions:null};
+    if(url.pathname==='/api/current-academic-info') body={currentTerm:'First Term',currentSession:'2026/2027'};
+    if(url.pathname==='/api/teacher/class') body=cls;
+    if(url.pathname==='/api/logout'){
+      assert.equal(route.request().method(),'POST');
+      assert.match(route.request().headers().authorization || '',/^Bearer /);
+      logoutCalls++;
+      body={success:true};
+    }
+    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  try {
+    await page.goto(base+'/portal/scores',{waitUntil:'domcontentloaded'});
+    await page.getByRole('heading',{name:'Scores',exact:true}).waitFor({timeout:15000});
+    await page.getByTestId('teacher-logout').click();
+    await page.waitForURL('**/portal/login?**');
+    await page.getByRole('button',{name:'Sign In',exact:true}).waitFor();
+    assert.equal(logoutCalls,1);
+    assert.equal(await page.evaluate(()=>localStorage.getItem('auth_token')),null);
+  } finally {await context.close();}
+});
