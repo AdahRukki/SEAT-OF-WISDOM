@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
 import { SCORE_FIELDS, recordedScoreText } from "@shared/score-completion";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { BookOpen, Save } from "lucide-react";
+import { BookOpen, Save, LogOut } from "lucide-react";
 
 type ClassInfo = { id: string; name: string };
 type StudentInfo = { id: string; firstName?: string; lastName?: string; studentId?: string; user?: { firstName?: string; lastName?: string } };
@@ -25,7 +25,8 @@ async function teacherRequest<T>(path: string, token: string, init?: RequestInit
 }
 
 export default function TeacherDashboard() {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const [loggingOut, setLoggingOut] = useState(false);
   const [assignedClass, setAssignedClass] = useState<ClassInfo | null>(null);
   const [students, setStudents] = useState<StudentInfo[]>([]);
   const [subjects, setSubjects] = useState<SubjectInfo[]>([]);
@@ -118,6 +119,12 @@ export default function TeacherDashboard() {
     const saved = originalScores[student.id];
     return SCORE_FIELDS.some(field => current[field] !== "" && current[field] !== (saved?.[field] ?? ""));
   });
+  function handleLogout() {
+    if (busy || loggingOut) return;
+    if (dirtyStudents.length && !window.confirm("You have unsaved scores. Log out without saving them?")) return;
+    setLoggingOut(true);
+    logout();
+  }
   async function saveAllScores() {
     if (busy || loadedContext !== context) return setError("Load scores for the selected subject and term before saving.");
     if (!dirtyStudents.length) return setSavedMessage("No changes to save.");
@@ -175,7 +182,15 @@ export default function TeacherDashboard() {
   }));
   if (!token) return <p className="p-6">Please sign in again.</p>;
   return <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-4">
-    <header><h1 className="text-2xl font-bold">Scores</h1><p className="text-sm text-muted-foreground">Assigned class: {assignedClass?.name || "Loading..."}</p></header>
+    <header className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className="text-2xl font-bold">Scores</h1>
+        <p className="text-sm text-muted-foreground">Assigned class: {assignedClass?.name || "Loading..."}</p>
+      </div>
+      <Button type="button" variant="outline" size="sm" className="shrink-0 min-h-11" onClick={handleLogout} disabled={busy || loggingOut} data-testid="teacher-logout">
+        <LogOut className="mr-2 h-4 w-4" />{loggingOut ? "Logging out…" : "Logout"}
+      </Button>
+    </header>
     {error && <p role="alert" className="text-red-600">{error}</p>}
     {savedMessage && <p role="status" className="text-green-700">{savedMessage}</p>}
     <Card>
