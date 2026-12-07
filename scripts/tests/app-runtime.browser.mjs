@@ -195,9 +195,9 @@ test('cold score-entry page loads a class roster without opening Students first'
   try {
     await page.goto(base+'/portal/admin/school/'+school.id+'?tab=scores',{waitUntil:'domcontentloaded'});
     await page.getByRole('button',{name:'Download Printable Score Sheet (PDF)'}).waitFor({timeout:15000});
-    await page.getByRole('combobox').filter({hasText:'Select class'}).click();
+    await page.getByRole('combobox').filter({hasText:/^Select class$/}).click();
     await page.getByRole('option').filter({hasText:cls.name}).click();
-    await page.getByRole('combobox').filter({hasText:'Select subject'}).click();
+    await page.getByRole('combobox').filter({hasText:/^Select subject$/}).click();
     await page.getByRole('option',{name:'MATHEMATICS',exact:true}).click();
     await page.getByText(/(?:Ada Scores|Scores Ada)/).first().waitFor({timeout:10000});
     assert.ok(requests.includes('/api/admin/students/by-class/'+cls.id));
