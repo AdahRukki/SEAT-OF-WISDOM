@@ -1,3 +1,4 @@
+import { schoolQueryUrl } from "@/lib/school-query-url";
 import { RequestError } from "@/components/request-error";
 import SubjectManagementDashboard from "@/components/subject-management-dashboard";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
@@ -810,7 +811,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const financePageActive = activeTab === 'finance' && perm('tab_finance');
   const scoresPageActive = activeTab === 'scores' && perm('tab_scores');
   const needsSchoolStudents = activeTab === 'overview' || activeTab === 'students'
-    || activeTab === 'scores' || activeTab === 'users' || activeTab === 'reports';
+    || activeTab === 'users' || activeTab === 'reports';
 
   // Student editing states
   const [isEditStudentDialogOpen, setIsEditStudentDialogOpen] = useState(false);
@@ -1352,12 +1353,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // School-aware queries  
   const { data: classes = [], isError: classesError, refetch: retryClasses, isFetching: fetchingClasses } = useQuery<Class[]>({ 
     queryKey: ['/api/admin/classes', selectedSchoolId],
-    queryFn: () => {
-      const url = user?.role === 'admin' && selectedSchoolId 
-        ? `/api/admin/classes?schoolId=${selectedSchoolId}`
-        : '/api/admin/classes';
-      return apiRequest(url);
-    },
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/classes', selectedSchoolId)),
     enabled: !!selectedSchoolId || user?.role === 'sub-admin'
   });
 
@@ -1366,15 +1362,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     enabled: activeTab === 'overview' || activeTab === 'subjects' || activeTab === 'scores'
       || activeTab === 'reports' || isSubjectManagementDialogOpen || isClassDetailsDialogOpen || isNewSubjectDialogOpen,
   });
-  const { data: allStudents = [], isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<StudentWithDetails[]>({ 
+  const { data: allStudents = [], isSuccess: studentsLoaded, isPending: studentsPending, isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<StudentWithDetails[]>({ 
     queryKey: ['/api/admin/students', selectedSchoolId],
-    queryFn: () => {
-      const url = user?.role === 'admin' && selectedSchoolId 
-        ? `/api/admin/students?schoolId=${selectedSchoolId}`
-        : '/api/admin/students';
-      return apiRequest(url);
-    },
-    enabled: needsSchoolStudents && (!!selectedSchoolId || user?.role === 'sub-admin')
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/students', selectedSchoolId)),
+    enabled: needsSchoolStudents && !!selectedSchoolId
   });
 
   // Name-change approval queue (Task #234) — Main Admin only; drives the badge + review panel
@@ -1607,7 +1598,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     (scoresTerm !== _scoresInfoForComparison.currentTerm || scoresSession !== _scoresInfoForComparison.currentSession));
 
   // Fetch students who had assessments in the selected historical class+term+session
-  const { data: historicalScoresStudents = [], isError: historicalStudentsError, refetch: retryHistoricalStudents } = useQuery<StudentWithDetails[]>({
+  const { data: historicalScoresStudents = [], isSuccess: historicalStudentsLoaded, isPending: historicalStudentsPending, isError: historicalStudentsError, refetch: retryHistoricalStudents } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/historical-by-class', scoresClassId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/students/historical-by-class?classId=${scoresClassId}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
     enabled: scoresPageActive && isHistoricalScores && !!scoresClassId && !!scoresTerm && !!scoresSession
@@ -1628,13 +1619,23 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       ? getNextClass(selectedStudentForReport.class)
       : { nextClass: null, nextClassId: null, isGraduation: false });
 
+  // Use the existing score-authorized class roster endpoint. The score page
+  // must not depend on the full-school Students tab being loaded or permitted.
+  const currentScoreRoster = useQuery<StudentWithDetails[]>({
+    queryKey: [`/api/admin/students/by-class/${scoresClassId}`],
+    enabled: scoresPageActive && !!scoresClassId && !isHistoricalScores,
+  });
+  const scoreStudentsLoaded = isHistoricalScores ? historicalStudentsLoaded : currentScoreRoster.isSuccess;
+  const scoreStudentsPending = isHistoricalScores ? historicalStudentsPending : currentScoreRoster.isPending;
+  const scoreStudentsError = isHistoricalScores ? historicalStudentsError : currentScoreRoster.isError;
+
   // For current session: all active students currently in the class.
   // For historical sessions: students who actually had assessments in that class+session.
   const studentsForScores: StudentWithDetails[] = isHistoricalScores
     ? (showInactiveInScores
         ? historicalScoresStudents
         : historicalScoresStudents.filter(s => s.user?.isActive !== false))
-    : allStudents.filter(s => s.classId === scoresClassId);
+    : (currentScoreRoster.data ?? []);
   // The score sheet is subject-scoped: only registered students appear for
   // SS2/SS3 optional subjects. Mandatory subjects keep the normal class roster.
   const scoreSheetStudents: StudentWithDetails[] = scoreEntryRoster?.isOptional
@@ -3394,7 +3395,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     }
     
     // SAFETY CHECK: Prevent saving while assessments are still loading
-    if (isLoadingAssessments || assessmentsError || isScoreRosterLoading || scoreRosterError || (isHistoricalScores ? historicalStudentsError : studentsError) || !scoreEntryRoster) {
+    if (isLoadingAssessments || assessmentsError || isScoreRosterLoading || scoreRosterError || (!scoreStudentsLoaded || scoreStudentsError) || !scoreEntryRoster) {
       toast({
         title: "Cannot Save",
         description: "Please wait until subject registration and existing scores have loaded.",
@@ -4104,6 +4105,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       <main className="mx-auto w-full min-w-0 px-2 py-4 sm:px-4 sm:py-6 lg:px-6">
         <div className="min-w-0 space-y-4 sm:space-y-6">
           {classesError && <RequestError message="Classes could not be refreshed. Any displayed records are from the previous successful load." retry={() => void retryClasses()} busy={fetchingClasses} />}
+          {needsSchoolStudents && studentsPending && <div role="status" className="flex gap-1.5 py-3" aria-label="Loading students"><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/></div>}
           {needsSchoolStudents && studentsError && <RequestError message="Students could not be refreshed. The list and counts may be incomplete." retry={() => void retryStudents()} busy={fetchingStudents} />}
 
           {/* Overview Tab */}
@@ -4118,7 +4120,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 <CardContent>
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <div>
-                      <div className="text-2xl font-bold">{allStudents.length}</div>
+                      <div className="text-2xl font-bold">{studentsLoaded ? allStudents.length : "—"}</div>
                       <p className="text-xs text-muted-foreground">Across all classes</p>
                     </div>
                     <Button 
@@ -4285,7 +4287,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           <div className="flex items-center justify-between">
                             <div className="flex items-center space-x-2">
                               <Users className="h-4 w-4 text-gray-500" />
-                              <span className="text-sm font-medium">{studentsInClass.length} students</span>
+                              <span className="text-sm font-medium">{studentsLoaded ? studentsInClass.length : "—"} students</span>
                             </div>
                             <Tooltip>
                               <TooltipTrigger asChild>
@@ -4490,7 +4492,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     <SelectContent>
                       {sortClassesByOrder(classes).map((classItem) => (
                         <SelectItem key={classItem.id} value={classItem.id}>
-                          {classItem.name} ({studentsForClassTab.filter(s => s.classId === classItem.id).length + offlineStudents.filter(s => s.classId === classItem.id).length} students)
+                          {classItem.name} ({studentsLoaded ? studentsForClassTab.filter(s => s.classId === classItem.id).length + offlineStudents.filter(s => s.classId === classItem.id).length : "—"} students)
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -4521,7 +4523,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 {!selectedClassForStudents && studentSearchQuery.trim() && (
                   <div className="mb-4 rounded-lg border divide-y" data-testid="global-student-search-results">
                     <div className="px-3 py-2 text-xs text-muted-foreground">
-                      {globalStudentSearchResults.length} matching students
+                      {studentsLoaded ? globalStudentSearchResults.length : "—"} matching students
                     </div>
                     {globalStudentSearchResults.map(student => {
                       const studentClass = classes.find(c => c.id === student.classId);
@@ -4542,7 +4544,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </div>
                       );
                     })}
-                    {globalStudentSearchResults.length === 0 && (
+                    {studentsLoaded && globalStudentSearchResults.length === 0 && (
                       <p className="px-3 py-4 text-sm text-muted-foreground">No matching students. Try a different name or SOWA ID.</p>
                     )}
                   </div>
@@ -4717,7 +4719,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           </div>
                         );
                       })}
-                    {displayedClassStudents.length === 0 && offlineStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && extraPendingStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && (
+                    {studentsLoaded && displayedClassStudents.length === 0 && offlineStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && extraPendingStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && (
                       <div className="text-center py-8">
                         <Users className="h-12 w-12 text-gray-400 mx-auto mb-4" />
                         <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">{studentSearchQuery.trim() ? "No matching students" : "No students in this class"}</h3>
@@ -5142,7 +5144,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           {/* Scores Management Tab */}
           <AdminPagePanel activePage={activeTab} value="scores" className="space-y-4 table-container">
             {classSubjectsError && <RequestError message="Subjects for this class could not be loaded." retry={() => void retryClassSubjects()} busy={fetchingClassSubjects} />}
-            {isHistoricalScores && historicalStudentsError && <RequestError message="Historical class roster could not be loaded." retry={() => void retryHistoricalStudents()} />}
+            {scoresClassId && scoreStudentsError && <RequestError message="Student list for this class could not be loaded." retry={() => { if (isHistoricalScores) void retryHistoricalStudents(); else void currentScoreRoster.refetch(); }} />}
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-2">
@@ -5392,7 +5394,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         )}
                         {/* Summary bar */}
                         <div className="flex items-center justify-between px-3 py-2 bg-muted/40 border-b text-xs text-muted-foreground">
-                          <span className="font-medium text-foreground">{filteredStudents.length} students</span>
+                          <span className="font-medium text-foreground">{scoreStudentsLoaded ? filteredStudents.length : "—"} students</span>
                           <div className="flex items-center gap-3">
                             {isHistoricalScores && (showInactiveInScores || hiddenInactiveScoresCount > 0) && (
                               <label className="flex items-center gap-1.5 cursor-pointer select-none" data-testid="toggle-show-inactive-scores">
@@ -5405,12 +5407,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                                 Show inactive{hiddenInactiveScoresCount > 0 ? ` (${hiddenInactiveScoresCount})` : ''}
                               </label>
                             )}
-                            <span>{filledCount} / {filteredStudents.length} scored</span>
+                            <span>{scoreStudentsLoaded ? `${filledCount} / ${filteredStudents.length} scored` : "—"}</span>
                           </div>
                         </div>
 
                         {/* Shared original Scores grid — also used for teachers */}
-                        <ScoreEntryGrid
+                        {scoreStudentsPending ? <div role="status" aria-label="Loading class students" className="p-4"><Loader2 className="h-5 w-5 animate-spin mx-auto" /></div> : scoreStudentsLoaded && <ScoreEntryGrid
                           filteredStudents={filteredStudents}
                           classAssessments={classAssessments}
                           scoreInputs={scoreInputs}
@@ -5419,7 +5421,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           calculateGrade={calculateGrade}
                           onDelete={(id) => deleteAssessmentMutation.mutate(id)}
                           deleting={deleteAssessmentMutation.isPending}
-                        />
+                        />}
 
                         {/* Save footer */}
                         <div className="flex items-center justify-between gap-3 px-3 py-3 bg-muted/40 border-t">
@@ -5430,7 +5432,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                             className="w-full sm:w-auto h-9 px-6 font-medium"
                             onClick={handleSaveAllScores}
                             disabled={updateScoresMutation.isPending || isLoadingAssessments || isScoreRosterLoading ||
-                              scoreRosterError || assessmentsError || (isHistoricalScores ? historicalStudentsError : studentsError) || !scoreEntryRoster || !scoresTerm || !scoresSession}
+                              scoreRosterError || assessmentsError || (!scoreStudentsLoaded || scoreStudentsError) || !scoreEntryRoster || !scoresTerm || !scoresSession}
                           >
                             {updateScoresMutation.isPending ? (
                               <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving…</>
@@ -6768,7 +6770,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                        <div className="text-2xl font-bold text-blue-600">{allStudents.length}</div>
+                        <div className="text-2xl font-bold text-blue-600">{studentsLoaded ? allStudents.length : "—"}</div>
                         <p className="text-sm text-gray-600">Total Students</p>
                       </div>
                       <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">

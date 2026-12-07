@@ -1,3 +1,4 @@
+import { schoolQueryUrl } from "@/lib/school-query-url";
 import { RequestError } from "@/components/request-error";
 import { PaymentPurposeCorrection } from '@/components/payment-purpose-correction';
 import { formatStudentName } from "@shared/student-name";
@@ -348,9 +349,10 @@ export function PaymentRecording({
         return [`${base - 1}/${base}`, `${base}/${base + 1}`, `${base + 1}/${base + 2}`];
       })();
 
-  const { data: students = [], isLoading: studentsLoading } = useQuery<Student[]>({
+  const { data: students = [], isLoading: studentsLoading, isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<Student[]>({
     queryKey: ["/api/admin/students", schoolId],
-    enabled: !!schoolId,
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/students', schoolId)),
+    enabled: !!schoolId && isRecordDialogOpen,
   });
 
   // Fetch historical class membership so the class filter works for past sessions
@@ -872,6 +874,8 @@ export function PaymentRecording({
                       <div className="max-h-[160px] overflow-y-auto border rounded-md">
                         {studentsLoading ? (
                           <div className="p-4 text-center text-muted-foreground">Loading students...</div>
+                        ) : studentsError ? (
+                          <RequestError message="Student list could not be loaded." retry={() => void retryStudents()} busy={fetchingStudents} />
                         ) : filteredStudents.length === 0 ? (
                           <div className="p-4 text-center text-muted-foreground">No students found</div>
                         ) : (

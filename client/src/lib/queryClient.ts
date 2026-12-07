@@ -2,6 +2,7 @@ import { QueryClient, QueryFunction } from "@tanstack/react-query";
 import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
 import { getSessionUserId, clearSessionCredentials } from './offline-session';
 import { fetchWithTimeout } from './request';
+import { defaultQueryUrl } from './school-query-url';
 import { isTransportError, retryRead, requireFreshRead } from './connectivity';
 import { enqueueOperation, generateClientRequestId } from "./offline-queue";
 
@@ -112,7 +113,7 @@ export const getQueryFn: <T>(options: {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const res = await fetchWithTimeout(queryKey.join("") as string, {
+    const res = await fetchWithTimeout(defaultQueryUrl(queryKey), {
       signal,
       headers,
       credentials: "include",
