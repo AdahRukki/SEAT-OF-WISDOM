@@ -1,3 +1,4 @@
+import { RequestError } from "@/components/request-error";
 import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useLogo } from "@/hooks/use-logo";
@@ -28,7 +29,7 @@ export default function Login() {
   const [isResetting, setIsResetting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const { login } = useAuth();
+  const { login, sessionCheckFailed, retrySession } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
 
@@ -184,6 +185,9 @@ export default function Login() {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          {sessionCheckFailed && isOnline && (
+            <div className="mb-4"><RequestError message="Your saved session could not be verified. Retry or sign in." retry={retrySession} /></div>
+          )}
           {!isOnline && (
             <div className="flex items-center gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2 mb-4">
               <WifiOff className="w-4 h-4 shrink-0" />

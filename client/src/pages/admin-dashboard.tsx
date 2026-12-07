@@ -1,3 +1,4 @@
+import { RequestError } from "@/components/request-error";
 import SubjectManagementDashboard from "@/components/subject-management-dashboard";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
@@ -1349,7 +1350,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   }, []);
 
   // School-aware queries  
-  const { data: classes = [] } = useQuery<Class[]>({ 
+  const { data: classes = [], isError: classesError, refetch: retryClasses, isFetching: fetchingClasses } = useQuery<Class[]>({ 
     queryKey: ['/api/admin/classes', selectedSchoolId],
     queryFn: () => {
       const url = user?.role === 'admin' && selectedSchoolId 
@@ -1365,7 +1366,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     enabled: activeTab === 'overview' || activeTab === 'subjects' || activeTab === 'scores'
       || activeTab === 'reports' || isSubjectManagementDialogOpen || isClassDetailsDialogOpen || isNewSubjectDialogOpen,
   });
-  const { data: allStudents = [] } = useQuery<StudentWithDetails[]>({ 
+  const { data: allStudents = [], isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<StudentWithDetails[]>({ 
     queryKey: ['/api/admin/students', selectedSchoolId],
     queryFn: () => {
       const url = user?.role === 'admin' && selectedSchoolId 
@@ -1510,7 +1511,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   }, [subjectRegisterAvailable]);
 
   // Class subjects query for scores
-  const { data: classSubjects = [] } = useQuery<(Subject & { isOptional?: boolean })[]>({
+  const { data: classSubjects = [], isError: classSubjectsError, refetch: retryClassSubjects, isFetching: fetchingClassSubjects } = useQuery<(Subject & { isOptional?: boolean })[]>({
     queryKey: ['/api/admin/classes', scoresClassId, scoresSession, 'score-subjects'],
     queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects?session=${encodeURIComponent(scoresSession)}`),
     enabled: scoresPageActive && !!scoresClassId && !!scoresSession
@@ -1566,7 +1567,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     registeredStudentIds: string[];
     needsRegistrationIds: string[];
   };
-  const { data: scoreEntryRoster, isLoading: isScoreRosterLoading, isError: scoreRosterError } =
+  const { data: scoreEntryRoster, isLoading: isScoreRosterLoading, isError: scoreRosterError, refetch: retryScoreRoster, isFetching: fetchingScoreRoster } =
     useQuery<ScoreEntryRosterResponse>({
       queryKey: ['/api/admin/score-entry/roster', scoresClassId, scoresSubjectId, scoresSession],
       queryFn: () => apiRequest(`/api/admin/score-entry/roster?classId=${encodeURIComponent(scoresClassId)}&subjectId=${encodeURIComponent(scoresSubjectId)}&session=${encodeURIComponent(scoresSession)}`),
@@ -1581,7 +1582,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   });
 
   // Class assessments query - MUST include term and session to prevent data loss when saving
-  const { data: classAssessments = [], isLoading: isLoadingAssessments } = useQuery<any[]>({ 
+  const { data: classAssessments = [], isLoading: isLoadingAssessments, isError: assessmentsError, refetch: retryAssessments, isFetching: fetchingAssessments } = useQuery<any[]>({ 
     queryKey: ['/api/admin/assessments', scoresClassId, scoresSubjectId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/assessments?classId=${scoresClassId}&subjectId=${scoresSubjectId}&term=${scoresTerm}&session=${scoresSession}`),
     enabled: scoresPageActive && !!scoresClassId && !!scoresSubjectId && !!scoresTerm && !!scoresSession
@@ -1606,7 +1607,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     (scoresTerm !== _scoresInfoForComparison.currentTerm || scoresSession !== _scoresInfoForComparison.currentSession));
 
   // Fetch students who had assessments in the selected historical class+term+session
-  const { data: historicalScoresStudents = [] } = useQuery<StudentWithDetails[]>({
+  const { data: historicalScoresStudents = [], isError: historicalStudentsError, refetch: retryHistoricalStudents } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/historical-by-class', scoresClassId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/students/historical-by-class?classId=${scoresClassId}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
     enabled: scoresPageActive && isHistoricalScores && !!scoresClassId && !!scoresTerm && !!scoresSession
@@ -1712,7 +1713,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     enabled: financePageActive && (!!selectedSchoolId || user?.role === 'sub-admin')
   });
 
-  const { data: financeLedger, isError: financeLedgerError } = useQuery(ledgerQueryOptions(
+  const { data: financeLedger, isError: financeLedgerError, refetch: retryFinanceLedger, isFetching: fetchingFinanceLedger } = useQuery(ledgerQueryOptions(
     user?.role === 'admin' ? selectedSchoolId : user?.schoolId,
     selectedFinanceTerm, selectedFinanceSession, "", "", false,
     financePageActive && financeSection === 'overview'
@@ -3393,7 +3394,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     }
     
     // SAFETY CHECK: Prevent saving while assessments are still loading
-    if (isLoadingAssessments || isScoreRosterLoading || scoreRosterError || !scoreEntryRoster) {
+    if (isLoadingAssessments || assessmentsError || isScoreRosterLoading || scoreRosterError || (isHistoricalScores ? historicalStudentsError : studentsError) || !scoreEntryRoster) {
       toast({
         title: "Cannot Save",
         description: "Please wait until subject registration and existing scores have loaded.",
@@ -4102,7 +4103,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       {/* Main Content */}
       <main className="mx-auto w-full min-w-0 px-2 py-4 sm:px-4 sm:py-6 lg:px-6">
         <div className="min-w-0 space-y-4 sm:space-y-6">
-
+          {classesError && <RequestError message="Classes could not be refreshed. Any displayed records are from the previous successful load." retry={() => void retryClasses()} busy={fetchingClasses} />}
+          {needsSchoolStudents && studentsError && <RequestError message="Students could not be refreshed. The list and counts may be incomplete." retry={() => void retryStudents()} busy={fetchingStudents} />}
 
           {/* Overview Tab */}
           {user.role === "admin" && activeTab === "subjects" && <SubjectManagementDashboard />}
@@ -5139,6 +5141,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
           {/* Scores Management Tab */}
           <AdminPagePanel activePage={activeTab} value="scores" className="space-y-4 table-container">
+            {classSubjectsError && <RequestError message="Subjects for this class could not be loaded." retry={() => void retryClassSubjects()} busy={fetchingClassSubjects} />}
+            {isHistoricalScores && historicalStudentsError && <RequestError message="Historical class roster could not be loaded." retry={() => void retryHistoricalStudents()} />}
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-2">
@@ -5375,11 +5379,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                             Loading registered students for the selected subject…
                           </div>
                         )}
-                        {scoreRosterError && (
-                          <div className="p-3 text-sm text-red-600">
-                            Could not load this subject's student register. Score entry is disabled until it is available.
-                          </div>
-                        )}
+                        {scoreRosterError && <RequestError message="Subject registration could not be loaded. Saving is disabled until it is available." retry={() => void retryScoreRoster()} busy={fetchingScoreRoster} />}
+                        {assessmentsError && <RequestError message="Existing scores could not be refreshed. Your edits are retained; saving is disabled until scores are loaded." retry={() => void retryAssessments()} busy={fetchingAssessments} />}
                         {scoreEntryRoster?.isOptional && (
                           <div className="px-3 py-2 bg-blue-50 dark:bg-blue-950/20 text-xs border-b">
                             Optional subject: only students registered for this subject appear in the score sheet.
@@ -5429,7 +5430,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                             className="w-full sm:w-auto h-9 px-6 font-medium"
                             onClick={handleSaveAllScores}
                             disabled={updateScoresMutation.isPending || isLoadingAssessments || isScoreRosterLoading ||
-                              scoreRosterError || !scoreEntryRoster || !scoresTerm || !scoresSession}
+                              scoreRosterError || assessmentsError || (isHistoricalScores ? historicalStudentsError : studentsError) || !scoreEntryRoster || !scoresTerm || !scoresSession}
                           >
                             {updateScoresMutation.isPending ? (
                               <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving…</>
@@ -5677,7 +5678,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
             </div>
 
             <p className="text-xs text-muted-foreground mb-3">School-wide totals for {selectedFinanceTerm}, {selectedFinanceSession}. Uses active accounts in the payment ledger; class, search and payment-date filters apply to the table only.</p>
-            {financeLedgerError && <p role="alert" className="text-sm text-destructive">Could not refresh the ledger and cards. Any displayed totals are from the last successful load.</p>}
+            {financeLedgerError && <RequestError message="Could not refresh the ledger and cards. Any displayed totals are from the last successful load." retry={() => void retryFinanceLedger()} busy={fetchingFinanceLedger} />}
             <FinanceDataDetails>
               <p>These cards show tuition only. Other payment purposes remain in payment records and the ledger. Pending payments do not count as confirmed collections.</p>
               {!!financialSummary?.studentTypeUnverifiedCount && <p>{financialSummary.studentTypeUnverifiedCount} student types are not historically verified. Their amounts are not classified as New or Returning.</p>}

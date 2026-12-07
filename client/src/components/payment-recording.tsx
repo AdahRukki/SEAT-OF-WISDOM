@@ -1,3 +1,4 @@
+import { RequestError } from "@/components/request-error";
 import { PaymentPurposeCorrection } from '@/components/payment-purpose-correction';
 import { formatStudentName } from "@shared/student-name";
 import "@/components/finance-mobile.css";
@@ -433,7 +434,7 @@ export function PaymentRecording({
     due:Math.max(0,Math.round((r.tuitionAssigned-r.tuitionPaid-r.tuitionPending)*100)/100),
   }])), [tuitionBalancesData]);
 
-  const { data: paymentRecords = [], isLoading: recordsLoading, refetch: refetchRecords } = useQuery<FeePaymentRecordWithDetails[]>({
+  const { data: paymentRecords = [], isLoading: recordsLoading, isError: recordsError, refetch: refetchRecords, isFetching: fetchingRecords } = useQuery<FeePaymentRecordWithDetails[]>({
     queryKey: ["/api/payments/records", schoolId, statusFilter, dateFrom, dateTo, filterTerm, filterSession],
     queryFn: async () => {
       let url = "/api/payments/records?";
@@ -726,6 +727,7 @@ export function PaymentRecording({
 
   return (
     <div className="finance-mobile space-y-6">
+      {recordsError && <RequestError message="Payment records could not be refreshed. Pending submissions remain on this device; displayed records may be incomplete." retry={() => void refetchRecords()} busy={fetchingRecords} />}
       <div className="flex items-center justify-end">
         <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
           <Button

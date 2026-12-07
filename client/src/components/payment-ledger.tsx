@@ -1,3 +1,4 @@
+import { RequestError } from "@/components/request-error";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
 import { formatStudentName } from "@shared/student-name";
 import { FinanceDataDetails } from "./finance-data-details";
@@ -298,7 +299,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
 
   // The unfiltered query is also observed by the Finance cards. Class selection
   // filters these rows locally; date filters intentionally use a separate view.
-  const { data: ledgerResponse, isLoading, isError: ledgerError } = useQuery<LedgerResponse>(
+  const { data: ledgerResponse, isLoading, isError: ledgerError, refetch: retryLedger, isFetching: fetchingLedger } = useQuery<LedgerResponse>(
     ledgerQueryOptions(schoolId, selectedTerm, selectedSession, confirmedFrom, confirmedTo, firstPaymentActive, !invalidConfirmationRange)
   );
   const ledger: LedgerEntry[] = (ledgerResponse?.entries ?? []).filter(entry => selectedClassId === "all" || entry.classId === selectedClassId);
@@ -542,6 +543,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
 
   return (
     <div className="finance-mobile space-y-4">
+      {ledgerError && <RequestError message="Payment ledger could not be refreshed. Any displayed entries are from the last successful load." retry={() => void retryLedger()} busy={fetchingLedger} />}
       {receiptChoices && schoolId && <BulkPaymentReceipts schoolId={schoolId} candidates={receiptChoices} onClose={()=>setReceiptChoices(null)}/>}
       {/* Print-only header */}
       <div className="hidden print:block mb-3">
