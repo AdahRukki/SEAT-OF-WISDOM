@@ -1,3 +1,4 @@
+import { teacherClassIds, selectTeacherClassId, validateTeacherClassAssignment as validateAssignment } from "../shared/teacher-class-assignment";
 import { loadPreservedSubjectReport } from "./report-subject-history";
 import { registerSubjectManagementRoutes } from "./subject-management-routes";
 import { summarizeTuition, summarizeTuitionByClass } from "../shared/tuition-summary";
@@ -303,28 +304,8 @@ const requirePermission = (permissionKey: string) => (req: Request, res: Respons
   next();
 };
 
-// A null list represents an existing single-class account. An explicit list is authoritative.
-const teacherClassIds = (account: { assignedClassIds?: string[] | null; assignedClassId?: string | null }): string[] =>
-  account.assignedClassIds ?? (account.assignedClassId ? [account.assignedClassId] : []);
-
-async function validateTeacherClassAssignment(schoolId: unknown, input: { assignedClassIds?: unknown; assignedClassId?: unknown }, existing?: { assignedClassIds?: string[] | null; assignedClassId?: string | null }) {
-  if (typeof schoolId !== 'string' || !schoolId) throw new Error('Teacher requires a school');
-  let ids: unknown;
-  if (input.assignedClassIds !== undefined) ids = input.assignedClassIds;
-  else if (input.assignedClassId !== undefined) {
-    const previous = existing ? teacherClassIds(existing) : [];
-    // A legacy single-class editor must not silently remove additional classes.
-    if (previous.length > 1 && input.assignedClassId !== previous[0]) throw new Error('Use the multiple-class editor to change this assignment');
-    ids = previous.length > 1 ? previous : [input.assignedClassId];
-  } else ids = existing ? teacherClassIds(existing) : [];
-  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 50)) {
-    throw new Error('Select at least one valid class (maximum 100)');
-  }
-  const uniqueIds = [...new Set(ids as string[])];
-  const assignedClasses = await Promise.all(uniqueIds.map(id => storage.getClassById(id)));
-  if (assignedClasses.some(cls => !cls || cls.schoolId !== schoolId)) throw new Error('Every assigned class must belong to the selected school');
-  return { assignedClassId: uniqueIds[0], assignedClassIds: uniqueIds };
-}
+const validateTeacherClassAssignment = (schoolId: unknown, input: { assignedClassIds?: unknown; assignedClassId?: unknown }, existing?: Parameters<typeof validateAssignment>[3]) =>
+  validateAssignment(schoolId, input, id => storage.getClassById(id), existing);
 
 export async function registerRoutes(app: Express): Promise<Server> {
   registerSubjectManagementRoutes(app, authenticate, requireMainAdmin);
@@ -3486,8 +3467,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: 'Assigned teacher access required' });
       }
       const allowed = teacherClassIds(actor);
-      const requestedClassId = req.method === 'POST' ? req.body?.classId : (req.query.classId ?? allowed[0]);
-      if (typeof requestedClassId !== 'string' || !allowed.includes(requestedClassId)) {
+      const requestedClassId = selectTeacherClassId(actor, req.method === 'POST' ? req.body?.classId : (req.query.classId ?? allowed[0]));
+      if (!requestedClassId) {
         return res.status(403).json({ error: 'You are not assigned to this class' });
       }
       const assignedClass = await storage.getClassById(requestedClassId);
