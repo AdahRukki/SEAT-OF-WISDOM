@@ -1,3 +1,4 @@
+import { teacherClassIds as assignedIds } from "@shared/teacher-class-assignment";
 import { formatStudentName } from "@shared/student-name";
 import { AdminMenuButton } from "@/components/admin-sidebar";
 import { useMemo, useState } from "react";
@@ -63,8 +64,7 @@ import type { User, School as SchoolType } from "@shared/schema";
 
 type TeacherDraft = { firstName: string; lastName: string; email: string; password: string; schoolId: string; assignedClassIds: string[] };
 const emptyTeacherDraft = (schoolId = ""): TeacherDraft => ({ firstName: "", lastName: "", email: "", password: "", schoolId, assignedClassIds: [] });
-const assignedIds = (account: { assignedClassIds?: string[] | null; assignedClassId?: string | null }) =>
-  account.assignedClassIds ?? (account.assignedClassId ? [account.assignedClassId] : []);
+
 const teacherDraftReady = (draft: TeacherDraft) => [draft.firstName, draft.lastName, draft.email, draft.password, draft.schoolId].every(value => value.trim()) && draft.assignedClassIds.length > 0;
 
 function TeacherClassPicker({ classes, value, onChange, disabled, compact = false }: {
