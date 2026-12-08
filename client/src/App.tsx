@@ -1,163 +1,22 @@
-import SubjectManagementDashboard from "@/components/subject-management-dashboard";
-import { Component, type ErrorInfo, type ReactNode } from "react";
-import { Switch, Route, Redirect } from "wouter";
-import AdminSidebar from "@/components/admin-sidebar";
-import { queryClient } from "./lib/queryClient";
+import { Component, Suspense, lazy, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
+import { Switch, Route, Redirect, useLocation } from "wouter";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { publicQueryClient } from "./lib/public-api";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AuthProvider, useAuth } from "@/hooks/use-auth";
-import Login from "@/pages/login";
-import AdminDashboard from "@/pages/admin-dashboard";
-import GeneralSchool, { SchoolSelection } from "@/pages/general-school";
-import AdminSchool from "@/pages/admin-school";
-import StudentDashboard from "@/pages/student-dashboard";
-import TeacherDashboard from "@/pages/teacher-dashboard";
-import UserManagement from "@/pages/user-management";
-import Profile from "@/pages/profile";
-import ResetPassword from "@/pages/reset-password";
+import { PageLoading } from "@/components/page-loading";
 import NotFound from "@/pages/not-found";
 import SchoolHomepage from "@/pages/school-homepage";
-import SchoolAbout from "@/pages/school-about";
-import SchoolPrograms from "@/pages/school-programs";
-import SchoolAdmissions from "@/pages/school-admissions";
-import SchoolContact from "@/pages/school-contact";
-import SchoolCareers from "@/pages/school-careers";
-import NewsPage from "@/pages/news";
-import NewsDetailPage from "@/pages/news-detail";
-import { useEffect } from "react";
-import { usePwaUpdate } from "@/hooks/use-pwa-update";
-import { RefreshCw } from "lucide-react";
-import { OfflineBanner } from "@/components/offline-banner";
 
-// Portal Routes Component for authenticated users
-function PortalRoutes() {
-  const { user, isLoading, isAuthenticated } = useAuth();
-
-  // Enhanced security for portal routes with session monitoring
-  useEffect(() => {
-    // Prevent back navigation for logged out users accessing portal
-    if (!isLoading && !isAuthenticated) {
-      const preventBackNavigation = (event: PopStateEvent) => {
-        if (window.location.pathname.startsWith('/portal') && window.location.pathname !== '/portal/login') {
-          event.preventDefault();
-          window.location.href = '/portal/login';
-        }
-      };
-      
-      window.addEventListener('popstate', preventBackNavigation);
-      
-      return () => {
-        window.removeEventListener('popstate', preventBackNavigation);
-      };
-    }
-
-    // Monitor navigation away from portal - auto-logout for security
-    if (isAuthenticated) {
-      const handleNavigationAway = () => {
-        // If user navigates away from /portal paths, trigger logout
-        if (!window.location.pathname.startsWith('/portal')) {
-          // Store flag to logout when they come back
-          localStorage.setItem('portal_exit_timestamp', Date.now().toString());
-        }
-      };
-
-      const handleFocus = () => {
-        // Check if user came back to portal after navigating away
-        const exitTimestamp = localStorage.getItem('portal_exit_timestamp');
-        if (exitTimestamp && window.location.pathname.startsWith('/portal')) {
-          const timeDiff = Date.now() - parseInt(exitTimestamp);
-          // If more than 5 minutes passed, logout
-          if (timeDiff > 300000) {
-            localStorage.removeItem('portal_exit_timestamp');
-            window.location.href = '/portal/login?session_expired=1';
-          }
-        }
-      };
-
-      window.addEventListener('beforeunload', handleNavigationAway);
-      window.addEventListener('focus', handleFocus);
-      
-      return () => {
-        window.removeEventListener('beforeunload', handleNavigationAway);
-        window.removeEventListener('focus', handleFocus);
-      };
-    }
-  }, [isAuthenticated, isLoading]);
-
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-          <p className="text-gray-600 dark:text-gray-400">Loading...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <Switch>
-        <Route path="/login" component={Login} />
-        <Route path="/" component={Login} />
-        <Route component={Login} />
-      </Switch>
-    );
-  }
-
-  return (
-    <AdminSidebar><Switch>
-      <Route path="/login" component={Login} />
-      {(user?.role === 'admin' || user?.role === 'sub-admin') ? (
-        <>
-          <Route path="/">{user?.role === 'admin' ? <GeneralSchool /> : <AdminDashboard />}</Route>
-          <Route path="/admin">{user?.role === 'admin' ? <GeneralSchool /> : <AdminDashboard />}</Route>
-          <Route path="/admin/subjects">{user?.role === "admin" ? <main className="p-4 sm:p-6"><SubjectManagementDashboard /></main> : <p role="alert">Main administrator access required.</p>}</Route>
-          <Route path="/admin/general"><GeneralSchool /></Route>
-          <Route path="/admin/schools" component={SchoolSelection} />
-          <Route path="/admin/school/:schoolId" component={AdminSchool} />
-          <Route path="/users" component={UserManagement} />
-          <Route path="/profile" component={Profile} />
-        </>
-      ) : user?.role === 'teacher' ? (
-        <>
-          <Route path="/" component={TeacherDashboard} />
-          <Route path="/scores" component={TeacherDashboard} />
-          <Route path="/teacher"><Redirect to="/portal/scores" replace /></Route>
-          <Route path="/profile" component={Profile} />
-        </>
-      ) : (
-        <>
-          <Route path="/" component={StudentDashboard} />
-          <Route path="/student" component={StudentDashboard} />
-          <Route path="/profile" component={Profile} />
-        </>
-      )}
-      <Route component={NotFound} />
-    </Switch></AdminSidebar>
-  );
-}
-
-// Lightweight banner shown when a new app version is ready to install
-function UpdateBanner() {
-  const { updateReady, applyUpdate } = usePwaUpdate();
-
-  if (!updateReady) return null;
-
-  return (
-    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-lg bg-blue-600 px-4 py-3 text-white shadow-lg text-sm max-w-xs w-full">
-      <RefreshCw className="h-4 w-4 shrink-0" />
-      <span className="flex-1">New version available</span>
-      <button
-        onClick={applyUpdate}
-        className="font-semibold underline underline-offset-2 hover:no-underline whitespace-nowrap"
-      >
-        Update now
-      </button>
-    </div>
-  );
-}
+const PortalApp = lazy(() => import("./portal-app"));
+const ResetPassword = lazy(() => import("@/pages/reset-password"));
+const SchoolAbout = lazy(() => import("@/pages/school-about"));
+const SchoolPrograms = lazy(() => import("@/pages/school-programs"));
+const SchoolAdmissions = lazy(() => import("@/pages/school-admissions"));
+const SchoolContact = lazy(() => import("@/pages/school-contact"));
+const SchoolCareers = lazy(() => import("@/pages/school-careers"));
+const NewsPage = lazy(() => import("@/pages/news"));
+const NewsDetailPage = lazy(() => import("@/pages/news-detail"));
 
 
 // Prevent a single portal rendering exception from blanking the entire application.
@@ -181,7 +40,7 @@ class AppRenderBoundary extends Component<{ children: ReactNode }, { error: Erro
       <main role="alert" className="min-h-screen bg-gray-50 p-6 flex items-center justify-center">
         <div className="w-full max-w-xl rounded-lg border bg-white p-6 shadow-sm space-y-4">
           <h1 className="text-xl font-semibold text-gray-900">This page encountered an error</h1>
-          <p className="text-gray-700">Your last action may have been saved. Check the payment ledger before submitting it again.</p>
+          <p className="text-gray-700">Please reload the page. If you submitted a payment or score, check whether it was saved before retrying.</p>
           <p className="text-sm text-gray-600 break-words">Error: {this.state.error.message}</p>
           {this.state.reference && <p className="text-xs text-gray-500">Reference: {this.state.reference}</p>}
           <div className="flex flex-wrap gap-3">
@@ -194,8 +53,9 @@ class AppRenderBoundary extends Component<{ children: ReactNode }, { error: Erro
   }
 }
 
+
 // Main App Routes Component
-function AppRoutes() {
+function PublicRoutes() {
   return (
     <Switch>
       {/* Public School Website Routes */}
@@ -211,32 +71,39 @@ function AppRoutes() {
       {/* Password Reset Route - Public access */}
       <Route path="/reset-password" component={ResetPassword} />
       
-      {/* Portal Routes - All portal routes start with /portal */}
-      {/* Repair links created by the former nested login navigation. */}
-      <Route path="/portal/portal"><Redirect to="/portal" replace /></Route>
-      <Route path="/portal" nest>
-        <PortalRoutes />
-      </Route>
-      
       {/* Fallback */}
       <Route component={NotFound} />
     </Switch>
   );
 }
 
+
+const isPortalPath = (path: string) => path === '/portal' || path.startsWith('/portal/');
+
 function App() {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <AuthProvider>
-          <Toaster />
-          <OfflineBanner />
-          <AppRenderBoundary><AppRoutes /></AppRenderBoundary>
-          <UpdateBanner />
-        </AuthProvider>
-      </TooltipProvider>
-    </QueryClientProvider>
-  );
+  const [path] = useLocation();
+  const inPortal = isPortalPath(path);
+  const initialPortal = useRef(inPortal);
+  // Use a normal document navigation across the public/private boundary.
+  // This tears down portal listeners on exit and public analytics on entry.
+  const switchingSite = initialPortal.current !== inPortal;
+  useEffect(() => {
+    if (!switchingSite) return;
+    if (!inPortal && localStorage.getItem('auth_token')) {
+      localStorage.setItem('portal_exit_timestamp', String(Date.now()));
+    }
+    window.location.reload();
+  }, [inPortal, switchingSite]);
+
+  return <AppRenderBoundary><TooltipProvider><Suspense fallback={<PageLoading />}>
+    {switchingSite ? <PageLoading /> : inPortal ? <Switch>
+      <Route path="/portal/portal"><Redirect to="/portal" replace /></Route>
+      <Route path="/portal" nest><PortalApp /></Route>
+    </Switch> : <QueryClientProvider client={publicQueryClient}>
+      <Toaster />
+      <PublicRoutes />
+    </QueryClientProvider>}
+  </Suspense></TooltipProvider></AppRenderBoundary>;
 }
 
 export default App;

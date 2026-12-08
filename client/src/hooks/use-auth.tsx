@@ -1,8 +1,12 @@
-import { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback } from "react";
+import { retryRead } from '@/lib/connectivity';
+import { createContext, useContext, useState, useEffect, ReactNode, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { prefetchAllData } from "@/lib/prefetch-data";
-import { cacheAuthCredentials, attemptOfflineLogin, updateCachedUser, clearOfflineAuth } from "@/lib/offline-auth";
-import type { User, LoginData } from "@shared/schema";
+import { setQueryCacheUser } from '@/lib/queryClient';
+import { clearSessionCredentials, getSessionUserId } from '@/lib/offline-session';
+import { startBackgroundSync } from '@/lib/background-sync';
+import { fetchWithTimeout } from '@/lib/request';
+import { cacheAuthCredentials, attemptOfflineLogin, updateCachedUser } from "@/lib/offline-auth";
+import type { LoginData } from "@shared/schema";
 
 interface AuthUser {
   id: string;
@@ -20,6 +24,8 @@ interface AuthContextType {
   isLoading: boolean;
   isAuthenticated: boolean;
   isOfflineMode: boolean;
+  sessionCheckFailed: boolean;
+  retrySession: () => void;
   login: (data: LoginData) => Promise<void>;
   logout: () => void;
 }
@@ -30,37 +36,19 @@ const INACTIVITY_TIMEOUT = 4 * 60 * 60 * 1000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => {
-    const now = Date.now();
     const forceLogout = localStorage.getItem('force_logout');
-    const logoutTimestamp = localStorage.getItem('logout_timestamp');
     const loggedOutToken = localStorage.getItem('logged_out_token');
     
-    if (forceLogout === 'true') {
-      const offlineAuth = localStorage.getItem('sowa_offline_auth');
-      localStorage.clear();
-      if (offlineAuth) localStorage.setItem('sowa_offline_auth', offlineAuth);
-      window.location.replace('/portal/login?provider_cleared=' + now);
-      return null;
-    }
-    
-    if (logoutTimestamp && (now - parseInt(logoutTimestamp)) < 1800000) {
-      const offlineAuth = localStorage.getItem('sowa_offline_auth');
-      localStorage.clear();
-      if (offlineAuth) localStorage.setItem('sowa_offline_auth', offlineAuth);
-      window.location.replace('/portal/login?window_cleared=' + now);
-      return null;
-    }
-    
     const currentToken = localStorage.getItem('auth_token');
-    
-    if (currentToken && loggedOutToken && currentToken === loggedOutToken) {
-      const offlineAuth = localStorage.getItem('sowa_offline_auth');
-      localStorage.clear();
-      if (offlineAuth) localStorage.setItem('sowa_offline_auth', offlineAuth);
-      window.location.replace('/portal/login?reuse_blocked=' + now);
+    const portalExit = Number(localStorage.getItem('portal_exit_timestamp') || 0);
+    const portalSessionExpired = !!portalExit && Date.now() - portalExit > 300000;
+    localStorage.removeItem('portal_exit_timestamp');
+    if (portalSessionExpired || forceLogout === 'true' || currentToken && currentToken === loggedOutToken) {
+      clearSessionCredentials();
+      setQueryCacheUser(null);
+      localStorage.removeItem('force_logout');
       return null;
     }
-    
     return currentToken;
   });
   const [isOfflineMode, setIsOfflineMode] = useState(false);
@@ -70,31 +58,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const inactivityTimerRef = useRef<number | null>(null);
   const loginIdentifierRef = useRef<string>('');
 
-  const { data: user, isLoading, error } = useQuery({
+  const { data: user, isLoading, error, refetch } = useQuery({
     queryKey: ['/api/auth/me'],
     enabled: !!token && !isOfflineMode,
-    retry: (failureCount, error) => {
-      if (!navigator.onLine) return false;
-      if (error?.message?.includes('401')) return false;
-      return failureCount < 2;
-    },
+    retry: retryRead,
+    retryDelay: 300,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
     staleTime: 0,
     gcTime: 0,
   });
   
-  if (error && error.message.includes('401') && navigator.onLine) {
-    const offlineAuth = localStorage.getItem('sowa_offline_auth');
-    localStorage.clear();
-    sessionStorage.clear();
-    if (offlineAuth) localStorage.setItem('sowa_offline_auth', offlineAuth);
-    setToken(null);
-    setIsOfflineMode(false);
-    setOfflineUser(null);
-    queryClient.clear();
-    window.location.href = '/portal/login?auth_error=1';
-  }
+  useEffect(() => {
+    const expire = () => {
+      setToken(null);
+      setIsOfflineMode(false);
+      setOfflineUser(null);
+      setQueryCacheUser(null);
+    };
+    window.addEventListener('app:session-expired', expire);
+    if (error?.message?.includes('401') && navigator.onLine) clearSessionCredentials();
+    return () => window.removeEventListener('app:session-expired', expire);
+  }, [error]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== 'auth_token') return;
+      setQueryCacheUser(getSessionUserId());
+      setToken(localStorage.getItem('auth_token'));
+      setOfflineUser(null);
+      setIsOfflineMode(false);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const effectiveUser = isOfflineMode ? offlineUser : (user as AuthUser | null);
 
@@ -116,7 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (isOfflineMode && navigator.onLine && token) {
-      fetch('/api/auth/me', {
+      fetchWithTimeout('/api/auth/me', {
         headers: { 'Authorization': `Bearer ${token}` },
       }).then(res => {
         if (res.ok) {
@@ -128,7 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     const handleOnline = () => {
       if (isOfflineMode && token) {
-        fetch('/api/auth/me', {
+        fetchWithTimeout('/api/auth/me', {
           headers: { 'Authorization': `Bearer ${token}` },
         }).then(res => {
           if (res.ok) {
@@ -154,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
           let response: Response;
           try {
-            response = await fetch('/api/auth/login', {
+            response = await fetchWithTimeout('/api/auth/login', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(data),
@@ -202,7 +199,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error('No internet connection and no cached credentials found. Please connect to the internet to log in.');
     },
     onSuccess: (data) => {
+      setQueryCacheUser(data.user.id);
       localStorage.setItem('auth_token', data.token);
+      for (const key of ['force_logout','logout_timestamp','logged_out_token','logout_reason']) localStorage.removeItem(key);
       setToken(data.token);
 
       if (data.offlineMode) {
@@ -212,17 +211,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsOfflineMode(false);
         setOfflineUser(null);
 
-        queryClient.setQueryDefaults(['/api/auth/me'], {
-          queryFn: async () => {
-            const response = await fetch('/api/auth/me', {
-              headers: { 'Authorization': `Bearer ${data.token}` },
-            });
-            if (!response.ok) throw new Error('Failed to fetch user');
-            return response.json();
-          },
-        });
-
-        queryClient.invalidateQueries({ queryKey: ['/api/auth/me'] });
+        queryClient.setQueryData(['/api/auth/me'], data.user);
       }
     },
   });
@@ -237,7 +226,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     console.log(`🔐 Security logout triggered: ${reason}`);
     
     try {
-      await fetch('/api/logout', {
+      await fetchWithTimeout('/api/logout', {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -249,102 +238,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.error('Server logout failed:', error);
     }
     
-    const offlineAuth = localStorage.getItem('sowa_offline_auth');
-    
-    localStorage.setItem('logout_timestamp', timestamp.toString());
-    localStorage.setItem('force_logout', 'true');
-    localStorage.setItem('logout_reason', reason);
-    
     const authToken = localStorage.getItem('auth_token');
-    localStorage.clear();
-    sessionStorage.clear();
-    
+    clearSessionCredentials();
     localStorage.setItem('logout_timestamp', timestamp.toString());
-    localStorage.setItem('force_logout', 'true');
     localStorage.setItem('logged_out_token', authToken || 'no_token');
     localStorage.setItem('logout_reason', reason);
-    if (offlineAuth) localStorage.setItem('sowa_offline_auth', offlineAuth);
-    
+    setQueryCacheUser(null);
     setToken(null);
     setIsOfflineMode(false);
     setOfflineUser(null);
-    queryClient.clear();
-    
-    if ('caches' in window) {
-      caches.keys().then(names =>
-        names.forEach(name =>
-          caches.open(name).then(cache =>
-            cache.keys().then(requests =>
-              requests.forEach(request => {
-                const url = new URL(request.url);
-                if (url.pathname.startsWith('/api/')) {
-                  cache.delete(request);
-                }
-              })
-            )
-          )
-        )
-      ).catch(() => {});
-    }
-    
-    if ('indexedDB' in window) {
-      try {
-        const databases = await indexedDB.databases();
-        databases.forEach(db => {
-          if (db.name) {
-            indexedDB.deleteDatabase(db.name);
-          }
-        });
-      } catch (e) {
-        console.log('IndexedDB clear failed:', e);
-      }
-    }
-    
-    if (window.performance && window.performance.navigation) {
-      window.performance.mark('logout-' + timestamp);
-    }
-    
-    const blockNavigation = () => {
-      window.history.pushState(null, '', '/portal/login');
-      window.location.replace(`/portal/login?logout=${timestamp}&reason=${reason}`);
-    };
-    
-    ['popstate', 'beforeunload', 'pagehide', 'visibilitychange', 'focus', 'pageshow'].forEach(event => {
-      window.addEventListener(event, blockNavigation, { capture: true, passive: false });
-      document.addEventListener(event, blockNavigation, { capture: true, passive: false });
-    });
-    
-    window.addEventListener('keydown', (e) => {
-      if ((e.altKey && e.key === 'ArrowLeft') || 
-          (e.metaKey && e.key === 'ArrowLeft') || 
-          (e.ctrlKey && e.key === 'ArrowLeft')) {
-        e.preventDefault();
-        e.stopPropagation();
-        blockNavigation();
-      }
-    }, { capture: true, passive: false });
-    
+
     window.location.replace(`/portal/login?forced_logout=${timestamp}&reason=${reason}`);
   };
 
-  const lastPrefetchedUserId = useRef<string | null>(null);
   useEffect(() => {
     if (!effectiveUser?.id || !token) return;
-    if (lastPrefetchedUserId.current === effectiveUser.id) return;
-    lastPrefetchedUserId.current = effectiveUser.id;
-    prefetchAllData(queryClient, { role: effectiveUser.role, schoolId: effectiveUser.schoolId }).catch(() => {});
-  }, [effectiveUser?.id, token]);
-
-  const runPrefetchForCurrentUser = useCallback(() => {
-    if (effectiveUser?.id && token) {
-      prefetchAllData(queryClient, { role: effectiveUser.role, schoolId: effectiveUser.schoolId }).catch(() => {});
-    }
-  }, [effectiveUser, token, queryClient]);
-
-  useEffect(() => {
-    window.addEventListener('online', runPrefetchForCurrentUser);
-    return () => window.removeEventListener('online', runPrefetchForCurrentUser);
-  }, [runPrefetchForCurrentUser]);
+    setQueryCacheUser(effectiveUser.id);
+    // Authentication is the authority for the new namespace. Retain this
+    // freshly verified identity when switching away from a prior read cache.
+    if (!isOfflineMode) queryClient.setQueryData(['/api/auth/me'], effectiveUser);
+    // Retry pending writes only; normal page reads are fetched on demand.
+    return startBackgroundSync(queryClient);
+  }, [effectiveUser?.id, token, queryClient]);
 
   useEffect(() => {
     if (!token || !effectiveUser) return;
@@ -392,6 +307,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isLoading: isLoading && !isOfflineMode,
     isAuthenticated: !!effectiveUser,
     isOfflineMode,
+    sessionCheckFailed: !!token && !effectiveUser && !!error && !isOfflineMode,
+    retrySession: () => { void refetch(); },
     login: loginMutation.mutateAsync,
     logout,
   };

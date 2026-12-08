@@ -404,9 +404,9 @@ export default function UserManagement() {
         {/* Header */}
         <header className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex justify-between items-center h-16">
+            <div className="flex justify-between items-center gap-2 h-16">
               {/* Left side - Logo and Brand */}
-              <div className="flex items-center space-x-4">
+              <div className="flex min-w-0 items-center gap-2 sm:gap-4">
                 <AdminMenuButton />
                 <a href="/" className="flex items-center space-x-3">
                   <img src={logoImage} alt="Seat of Wisdom Academy" className="h-10 w-10 rounded-full" />
@@ -418,18 +418,19 @@ export default function UserManagement() {
               </div>
 
               {/* Right side - User Actions */}
-              <div className="flex items-center space-x-4">
+              <div className="flex shrink-0 items-center gap-1 sm:gap-4">
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => window.history.back()}
+                  aria-label="Back to Dashboard"
                   className="flex items-center gap-2"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span className="hidden sm:inline">Back to Dashboard</span>
                 </Button>
                 
-                <div className="flex items-center space-x-2 text-sm text-gray-700 dark:text-gray-300">
+                <div className="hidden sm:flex items-center space-x-2 text-sm text-gray-700 dark:text-gray-300">
                   <UserIcon className="h-4 w-4" />
                   <span className="hidden md:inline">{user?.firstName} {user?.lastName}</span>
                   <span className="md:hidden text-xs">{user?.firstName}</span>
@@ -439,6 +440,7 @@ export default function UserManagement() {
                   variant="outline" 
                   size="sm"
                   onClick={logout}
+                  aria-label="Logout"
                 >
                   <LogOut className="h-4 w-4" />
                   <span className="hidden sm:inline sm:ml-2">Logout</span>
@@ -449,9 +451,9 @@ export default function UserManagement() {
         </header>
 
         {/* Main Content */}
-        <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="mb-8">
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white">User Management</h1>
+        <main className="max-w-7xl mx-auto min-w-0 px-3 sm:px-6 lg:px-8 py-4 sm:py-8">
+          <div className="mb-4 sm:mb-8">
+            <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">User Management</h1>
             <p className="mt-2 text-gray-600 dark:text-gray-400">
               Manage admin accounts and create sub-administrators for schools
             </p>
@@ -459,14 +461,14 @@ export default function UserManagement() {
 
           <div className="space-y-6">
             {/* Actions Bar */}
-            <div className="flex justify-between items-center">
+            <div className="flex flex-col items-start gap-3 xl:flex-row xl:justify-between xl:items-center">
               <div className="flex items-center gap-2">
                 <Users className="w-5 h-5" />
                 <span className="text-lg font-semibold">
                   {users.length} Accounts · {teacherUsers.length} Teachers
                 </span>
               </div>
-              <div className="flex gap-2">
+              <div className="grid w-full min-w-0 grid-cols-1 min-[400px]:grid-cols-2 gap-2 md:flex md:flex-wrap xl:w-auto [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:h-auto [&>button]:px-2 sm:[&>button]:px-4">
                 <Dialog open={isCreateMainAdminDialogOpen} onOpenChange={setIsCreateMainAdminDialogOpen}>
                   <DialogTrigger asChild>
                     <Button variant="outline">
@@ -474,7 +476,7 @@ export default function UserManagement() {
                       Add Main Admin
                     </Button>
                   </DialogTrigger>
-                  <DialogContent>
+                  <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader>
                       <DialogTitle>Create Main Administrator</DialogTitle>
                       <DialogDescription>
@@ -482,7 +484,7 @@ export default function UserManagement() {
                       </DialogDescription>
                     </DialogHeader>
                     <div className="grid gap-4 py-4">
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <Label htmlFor="main-firstName">First Name</Label>
                           <Input
@@ -534,7 +536,7 @@ export default function UserManagement() {
                         </div>
                       </div>
                     </div>
-                    <div className="flex justify-end gap-3">
+                    <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 [&>button]:min-h-11">
                       <Button 
                         variant="outline"
                         onClick={() => setIsCreateMainAdminDialogOpen(false)}
@@ -553,7 +555,7 @@ export default function UserManagement() {
 
                 <Dialog open={isCreateTeacherOpen} onOpenChange={setIsCreateTeacherOpen}>
                   <DialogTrigger asChild><Button variant="outline"><UserPlus className="w-4 h-4 mr-2" />Add Teacher</Button></DialogTrigger>
-                  <DialogContent>
+                  <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader><DialogTitle>Create Teacher</DialogTitle><DialogDescription>Teachers can view their assigned class and enter scores. They cannot add students or edit names.</DialogDescription></DialogHeader>
                     <div className="grid gap-3 py-4">
                       {(['firstName', 'lastName', 'email', 'password'] as const).map(field => <div key={field}>
@@ -577,38 +579,38 @@ export default function UserManagement() {
 
                 <Dialog open={isBatchCreateOpen} onOpenChange={(open) => { setIsBatchCreateOpen(open); if (open) setBatchTeacherRows([emptyTeacherDraft()]); }}>
                   <DialogTrigger asChild><Button variant="outline"><Users className="w-4 h-4 mr-2" />Batch Create Teachers</Button></DialogTrigger>
-                  <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto">
+                  <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-6xl">
                     <DialogHeader><DialogTitle>Batch Create Teacher Accounts</DialogTitle><DialogDescription>Add several teachers at once. Each row needs its own login, school, class, and password. Failed rows will be listed so you can correct and resubmit them.</DialogDescription></DialogHeader>
                     <div className="overflow-x-auto">
-                      <Table><TableHeader><TableRow><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>Password</TableHead><TableHead>School</TableHead><TableHead>Assigned class</TableHead><TableHead /></TableRow></TableHeader>
+                      <Table className="max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tbody_tr]:block max-lg:[&_tbody_tr]:rounded-md max-lg:[&_tbody_tr]:border max-lg:[&_tbody_tr]:mb-3 max-lg:[&_tbody_tr]:p-2 max-lg:[&_tbody_tr:last-child]:border max-lg:[&_td]:block max-lg:[&_td]:p-2 max-lg:[&_td]:min-w-0"><TableHeader><TableRow><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>Password</TableHead><TableHead>School</TableHead><TableHead>Assigned class</TableHead><TableHead /></TableRow></TableHeader>
                         <TableBody>{batchTeacherRows.map((row, index) => <TableRow key={index}>
-                          <TableCell><Input value={row.firstName} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, firstName: e.target.value } : item))} /></TableCell>
-                          <TableCell><Input value={row.lastName} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, lastName: e.target.value } : item))} /></TableCell>
-                          <TableCell><Input type="email" value={row.email} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, email: e.target.value } : item))} /></TableCell>
-                          <TableCell><Input type="password" value={row.password} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, password: e.target.value } : item))} /></TableCell>
-                          <TableCell><select className="min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassId: '' } : item))}><option value="">Select school</option>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
-                          <TableCell><select className="min-w-36 border rounded p-2 bg-background" value={row.assignedClassId} disabled={!row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassId: e.target.value } : item))}><option value="">Select class</option>{(classesBySchool[row.schoolId] || []).map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">First name</span><Input aria-label="First name" value={row.firstName} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, firstName: e.target.value } : item))} /></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Last name</span><Input aria-label="Last name" value={row.lastName} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, lastName: e.target.value } : item))} /></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Email / username</span><Input aria-label="Email / username" type="email" value={row.email} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, email: e.target.value } : item))} /></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Password</span><Input aria-label="Password" type="password" value={row.password} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, password: e.target.value } : item))} /></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">School</span><select aria-label="School" className="w-full min-w-0 lg:min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassId: '' } : item))}><option value="">Select school</option>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Assigned class</span><select aria-label="Assigned class" className="w-full min-w-0 lg:min-w-36 border rounded p-2 bg-background" value={row.assignedClassId} disabled={!row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassId: e.target.value } : item))}><option value="">Select class</option>{(classesBySchool[row.schoolId] || []).map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></TableCell>
                           <TableCell><Button variant="ghost" size="sm" disabled={batchTeacherRows.length === 1} onClick={() => setBatchTeacherRows(prev => prev.filter((_, i) => i !== index))}>Remove</Button></TableCell>
                         </TableRow>)}</TableBody>
                       </Table>
                     </div>
-                    <div className="flex justify-between"><Button variant="outline" disabled={batchTeacherRows.length >= 100} onClick={() => setBatchTeacherRows(prev => [...prev, emptyTeacherDraft()])}>Add row</Button>
+                    <div className="flex flex-col sm:flex-row justify-between gap-2 [&>button]:min-h-11"><Button variant="outline" disabled={batchTeacherRows.length >= 100} onClick={() => setBatchTeacherRows(prev => [...prev, emptyTeacherDraft()])}>Add row</Button>
                       <Button disabled={batchTeacherMutation.isPending || batchTeacherRows.some(row => Object.values(row).some(value => !value.trim()))} onClick={() => batchTeacherMutation.mutate({ mode: 'create', rows: batchTeacherRows })}>{batchTeacherMutation.isPending ? 'Saving…' : `Create ${batchTeacherRows.length} account(s)`}</Button></div>
                   </DialogContent>
                 </Dialog>
 
                 <Dialog open={isBatchEditOpen} onOpenChange={setIsBatchEditOpen}>
                   <Button variant="outline" disabled={!teacherUsers.length} onClick={openBatchEdit}>Batch Edit Teachers</Button>
-                  <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto">
+                  <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-6xl">
                     <DialogHeader><DialogTitle>Batch Edit Teacher Accounts</DialogTitle><DialogDescription>Select the teachers to save. Leave a password blank to keep it unchanged. Changes are saved row by row, with any failures reported.</DialogDescription></DialogHeader>
-                    <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Select</TableHead><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>New password</TableHead><TableHead>School</TableHead><TableHead>Class</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
-                      <TableBody>{batchEditRows.map((row, index) => <TableRow key={row.id}><TableCell><input type="checkbox" checked={selectedBatchEditIds.has(row.id)} onChange={e => setSelectedBatchEditIds(prev => { const next = new Set(prev); e.target.checked ? next.add(row.id) : next.delete(row.id); return next; })} /></TableCell>
-                        {(['firstName', 'lastName', 'email', 'password'] as const).map(field => <TableCell key={field}><Input type={field === 'password' ? 'password' : field === 'email' ? 'email' : 'text'} value={row[field]} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, [field]: e.target.value } : item))} /></TableCell>)}
-                        <TableCell><select className="min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassId: '' } : item))}>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
-                        <TableCell><select className="min-w-36 border rounded p-2 bg-background" value={row.assignedClassId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassId: e.target.value } : item))}>{(classesBySchool[row.schoolId] || []).map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></TableCell>
-                        <TableCell><select className="border rounded p-2 bg-background" value={row.isActive ? 'active' : 'inactive'} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, isActive: e.target.value === 'active' } : item))}><option value="active">Active</option><option value="inactive">Inactive</option></select></TableCell>
+                    <div className="overflow-x-auto"><Table className="max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tbody_tr]:block max-lg:[&_tbody_tr]:rounded-md max-lg:[&_tbody_tr]:border max-lg:[&_tbody_tr]:mb-3 max-lg:[&_tbody_tr]:p-2 max-lg:[&_tbody_tr:last-child]:border max-lg:[&_td]:block max-lg:[&_td]:p-2 max-lg:[&_td]:min-w-0"><TableHeader><TableRow><TableHead>Select</TableHead><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>New password</TableHead><TableHead>School</TableHead><TableHead>Class</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+                      <TableBody>{batchEditRows.map((row, index) => <TableRow key={row.id}><TableCell><label className="flex items-center gap-2"><input aria-label={`Select ${row.firstName} ${row.lastName}`} type="checkbox" checked={selectedBatchEditIds.has(row.id)} onChange={e => setSelectedBatchEditIds(prev => { const next = new Set(prev); e.target.checked ? next.add(row.id) : next.delete(row.id); return next; })} /><span className="lg:hidden">Select teacher</span></label></TableCell>
+                        {(['firstName', 'lastName', 'email', 'password'] as const).map(field => <TableCell key={field}><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">{({ firstName: 'First name', lastName: 'Last name', email: 'Email / username', password: 'New password' })[field]}</span><Input aria-label={({ firstName: 'First name', lastName: 'Last name', email: 'Email / username', password: 'New password' })[field]} type={field === 'password' ? 'password' : field === 'email' ? 'email' : 'text'} value={row[field]} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, [field]: e.target.value } : item))} /></TableCell>)}
+                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">School</span><select aria-label="School" className="w-full min-w-0 lg:min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassId: '' } : item))}>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
+                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Assigned class</span><select aria-label="Assigned class" className="w-full min-w-0 lg:min-w-36 border rounded p-2 bg-background" value={row.assignedClassId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassId: e.target.value } : item))}>{(classesBySchool[row.schoolId] || []).map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></TableCell>
+                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Status</span><select aria-label="Status" className="w-full lg:w-auto border rounded p-2 bg-background" value={row.isActive ? 'active' : 'inactive'} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, isActive: e.target.value === 'active' } : item))}><option value="active">Active</option><option value="inactive">Inactive</option></select></TableCell>
                       </TableRow>)}</TableBody></Table></div>
-                    <div className="flex justify-between items-center"><label className="text-sm"><input type="checkbox" checked={batchEditRows.length > 0 && selectedBatchEditIds.size === batchEditRows.length} onChange={e => setSelectedBatchEditIds(e.target.checked ? new Set(batchEditRows.map(row => row.id)) : new Set())} /> Select all ({selectedBatchEditIds.size} selected)</label>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 [&>button]:min-h-11"><label className="text-sm"><input type="checkbox" checked={batchEditRows.length > 0 && selectedBatchEditIds.size === batchEditRows.length} onChange={e => setSelectedBatchEditIds(e.target.checked ? new Set(batchEditRows.map(row => row.id)) : new Set())} /> Select all ({selectedBatchEditIds.size} selected)</label>
                       <Button disabled={!selectedBatchEditIds.size || batchTeacherMutation.isPending} onClick={() => batchTeacherMutation.mutate({ mode: 'edit', rows: batchEditRows.filter(row => selectedBatchEditIds.has(row.id)) })}>{batchTeacherMutation.isPending ? 'Saving…' : `Save selected (${selectedBatchEditIds.size})`}</Button></div>
                   </DialogContent>
                 </Dialog>
@@ -620,7 +622,7 @@ export default function UserManagement() {
                       Add Sub-Admin
                     </Button>
                   </DialogTrigger>
-                  <DialogContent>
+                  <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader>
                       <DialogTitle>Create Sub-Administrator</DialogTitle>
                       <DialogDescription>
@@ -628,7 +630,7 @@ export default function UserManagement() {
                       </DialogDescription>
                     </DialogHeader>
                     <div className="grid gap-4 py-4">
-                      <div className="grid grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <Label htmlFor="firstName">First Name</Label>
                           <Input
@@ -695,7 +697,7 @@ export default function UserManagement() {
                         </Select>
                       </div>
                     </div>
-                    <div className="flex justify-end gap-3">
+                    <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 [&>button]:min-h-11">
                       <Button 
                         variant="outline"
                         onClick={() => setIsCreateSubAdminDialogOpen(false)}
@@ -717,17 +719,44 @@ export default function UserManagement() {
             <Card>
               <CardContent className="p-4 space-y-3">
                 <Input aria-label="Search users" placeholder="Search name or email..." value={search} onChange={e => setSearch(e.target.value)} />
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <label className="text-sm">School<select className="block w-full border rounded p-2 bg-background" value={schoolFilter} onChange={e => { setSchoolFilter(e.target.value); setClassFilter("all"); }}><option value="all">All schools</option><option value="global">No specific school</option>{schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-                  <label className="text-sm">User type<select className="block w-full border rounded p-2 bg-background" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}><option value="all">All user types</option>{Array.from(new Set(users.map(u => u.role))).sort().map(role => <option key={role} value={role}>{role}</option>)}</select></label>
-                  <label className="text-sm">Class<select className="block w-full border rounded p-2 bg-background" value={classFilter} onChange={e => setClassFilter(e.target.value)}><option value="all">All classes</option>{filterClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}{schoolFilter === "all" ? ` — ${cls.schoolName}` : ""}</option>)}</select></label>
-                  <label className="text-sm">Status<select className="block w-full border rounded p-2 bg-background" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
+                <div className="grid min-w-0 grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3 [&>label]:min-w-0">
+                  <label className="text-sm">School<select className="block w-full min-w-0 min-h-11 border rounded p-2 bg-background" value={schoolFilter} onChange={e => { setSchoolFilter(e.target.value); setClassFilter("all"); }}><option value="all">All schools</option><option value="global">No specific school</option>{schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+                  <label className="text-sm">User type<select className="block w-full min-w-0 min-h-11 border rounded p-2 bg-background" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}><option value="all">All user types</option>{Array.from(new Set(users.map(u => u.role))).sort().map(role => <option key={role} value={role}>{role}</option>)}</select></label>
+                  <label className="text-sm">Class<select className="block w-full min-w-0 min-h-11 border rounded p-2 bg-background" value={classFilter} onChange={e => setClassFilter(e.target.value)}><option value="all">All classes</option>{filterClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}{schoolFilter === "all" ? ` — ${cls.schoolName}` : ""}</option>)}</select></label>
+                  <label className="text-sm">Status<select className="block w-full min-w-0 min-h-11 border rounded p-2 bg-background" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
                 </div>
-                <div className="flex items-center justify-between gap-2"><span className="text-sm text-muted-foreground">Showing {visibleUsers.length} of {users.length} accounts</span><Button variant="outline" size="sm" onClick={() => { setSearch(""); setSchoolFilter("all"); setRoleFilter("all"); setClassFilter("all"); setStatusFilter("all"); }}>Clear filters</Button></div>
+                <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm text-muted-foreground">Showing {visibleUsers.length} of {users.length} accounts</span><Button variant="outline" size="sm" onClick={() => { setSearch(""); setSchoolFilter("all"); setRoleFilter("all"); setClassFilter("all"); setStatusFilter("all"); }}>Clear filters</Button></div>
               </CardContent>
             </Card>
+            {/* Compact user cards on phones and tablets; retain the desktop table. */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:hidden">
+              {visibleUsers.length === 0 && <Card className="sm:col-span-2"><CardContent className="p-6 text-center text-sm text-muted-foreground">No matching users</CardContent></Card>}
+              {visibleUsers.map(account => (
+                <Card key={account.id} className="min-w-0">
+                  <CardContent className="space-y-3 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-semibold break-words">{formatStudentName(account)}</p>
+                        <p className="text-sm text-muted-foreground break-all">{account.email}</p>
+                      </div>
+                      <Badge className={`${getRoleBadgeColor(account.role)} text-white shrink-0`}>{account.role}</Badge>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-2 text-sm">
+                      <div className="min-w-0"><dt className="text-muted-foreground">School</dt><dd className="break-words">{account.schoolId ? getSchoolName(account.schoolId) : 'All Schools'}</dd></div>
+                      <div className="min-w-0"><dt className="text-muted-foreground">Class</dt><dd className="break-words">{account.role === 'teacher' ? (classesBySchool[account.schoolId || ''] || []).find(cls => cls.id === account.assignedClassId)?.name || '—' : '—'}</dd></div>
+                      <div><dt className="text-muted-foreground">Status</dt><dd><Badge variant={account.isActive ? 'default' : 'secondary'}>{account.isActive ? 'Active' : 'Inactive'}</Badge></dd></div>
+                    </dl>
+                    <div className="flex flex-wrap gap-2 border-t pt-3 [&>button]:min-h-11 [&>button]:flex-1">
+                      <Button variant="outline" size="sm" onClick={() => { setSelectedUser(account); setIsProfileDialogOpen(true); }}><Eye className="mr-1 h-4 w-4" />View</Button>
+                      <Button variant="outline" size="sm" onClick={() => openEditUser(account)}><Edit className="mr-1 h-4 w-4" />Edit</Button>
+                      {account.role !== 'admin' && <Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => { setSelectedUserForDeletion(account); setIsDeleteUserDialogOpen(true); }}><Trash2 className="mr-1 h-4 w-4" />Delete</Button>}
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
             {/* Users Table */}
-            <Card>
+            <Card className="hidden lg:block min-w-0">
               <CardContent className="p-0">
                 <Table>
                   <TableHeader>
@@ -832,7 +861,7 @@ export default function UserManagement() {
 
         {/* User Profile Dialog */}
         <Dialog open={isProfileDialogOpen} onOpenChange={setIsProfileDialogOpen}>
-          <DialogContent className="max-w-2xl">
+          <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-2xl">
             <DialogHeader>
               <DialogTitle>User Profile</DialogTitle>
               <DialogDescription>
@@ -841,14 +870,14 @@ export default function UserManagement() {
             </DialogHeader>
             {selectedUser && (
               <div className="grid gap-6 py-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-muted-foreground">Name</Label>
                     <p className="text-base">{formatStudentName(selectedUser)}</p>
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-muted-foreground">Email</Label>
-                    <p className="text-base">{selectedUser.email}</p>
+                    <p className="text-base break-all">{selectedUser.email}</p>
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-muted-foreground">Role</Label>
@@ -887,7 +916,7 @@ export default function UserManagement() {
 
         {/* Edit User Dialog */}
         <Dialog open={isEditUserDialogOpen} onOpenChange={setIsEditUserDialogOpen}>
-          <DialogContent className="max-w-2xl">
+          <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-2xl">
             <DialogHeader>
               <DialogTitle>Edit User</DialogTitle>
               <DialogDescription>
@@ -896,7 +925,7 @@ export default function UserManagement() {
             </DialogHeader>
             <div className="grid gap-6 py-4">
               {/* Basic Information */}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <Label htmlFor="edit-firstName">First Name</Label>
                   <Input
@@ -920,7 +949,7 @@ export default function UserManagement() {
               </div>
 
               {/* Email and School */}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <Label htmlFor="edit-email">Email Address</Label>
                   <Input
@@ -1049,7 +1078,7 @@ export default function UserManagement() {
               )}
             </div>
 
-            <div className="flex justify-end gap-3">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 [&>button]:min-h-11">
               <Button 
                 variant="outline"
                 onClick={() => {
@@ -1097,7 +1126,7 @@ export default function UserManagement() {
 
         {/* Delete User Confirmation Dialog */}
         <Dialog open={isDeleteUserDialogOpen} onOpenChange={setIsDeleteUserDialogOpen}>
-          <DialogContent>
+          <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
             <DialogHeader>
               <DialogTitle>Delete User Account</DialogTitle>
               <DialogDescription>
@@ -1117,7 +1146,7 @@ export default function UserManagement() {
                 </p>
               </div>
             )}
-            <div className="flex justify-end gap-3">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 [&>button]:min-h-11">
               <Button 
                 variant="outline"
                 onClick={() => setIsDeleteUserDialogOpen(false)}

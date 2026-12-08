@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetTrigger, SheetHeader, SheetTitle } from "@/co
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { GraduationCap, Phone, Mail, MapPin, Clock, Send, MessageCircle, ExternalLink, Menu, CheckCircle, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest } from "@/lib/queryClient";
+import { publicRequest } from "@/lib/public-api";
 import academyLogo from "@assets/academy-logo.png";
 
 const contactFormSchema = z.object({
@@ -47,7 +47,7 @@ export default function SchoolContact() {
 
   const submitMutation = useMutation({
     mutationFn: async (data: ContactFormData) => {
-      return apiRequest("/api/public/contact", { method: "POST", body: data });
+      return publicRequest("/api/public/contact", { method: "POST", body: data });
     },
     onSuccess: () => {
       setSubmitted(true);

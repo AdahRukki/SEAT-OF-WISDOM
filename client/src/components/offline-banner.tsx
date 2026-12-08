@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@/hooks/use-auth";
 import { WifiOff, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
 import {
   addSyncListener,
@@ -13,6 +14,7 @@ type Feedback = {
 } | null;
 
 export function OfflineBanner() {
+  const { user } = useAuth();
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== "undefined" && navigator.onLine === false
   );
@@ -24,20 +26,15 @@ export function OfflineBanner() {
 
   useEffect(() => {
     const goOffline = () => setIsOffline(true);
-    const goOnline = () => {
-      if (typeof navigator === "undefined" || navigator.onLine) {
-        setIsOffline(false);
-      }
-    };
+    const goOnline = () => setIsOffline(!navigator.onLine);
 
     window.addEventListener("offline", goOffline);
     window.addEventListener("online", goOnline);
-    window.addEventListener("app:api-offline", goOffline);
-    window.addEventListener("app:api-online", goOnline);
+    setIsOffline(!navigator.onLine);
 
     const refreshCount = () => setPendingCount(getPendingCount());
     window.addEventListener("storage", refreshCount);
-    const interval = setInterval(refreshCount, 1500);
+    refreshCount();
 
     const unsubscribe = addSyncListener((status: SyncStatus) => {
       setSyncing(status.syncing);
@@ -48,10 +45,12 @@ export function OfflineBanner() {
         const stillPending = status.stillPendingFailures ?? 0;
         const networkFails = status.networkFailures ?? 0;
 
-        if (succeeded === 0 && dropped === 0 && stillPending === 0 && networkFails > 0) {
+        if (status.authenticationRequired) {
+          setFeedback({ kind:'error', message:'Sign in again to sync. Pending actions are preserved.' });
+        } else if (succeeded === 0 && dropped === 0 && stillPending === 0 && networkFails > 0) {
           setFeedback({
             kind: "error",
-            message: `Still offline — ${networkFails} action${networkFails === 1 ? "" : "s"} kept for retry.`,
+            message: "Changes still pending — saved on this device for retry.",
           });
         } else if (dropped > 0 && succeeded === 0) {
           setFeedback({
@@ -78,13 +77,10 @@ export function OfflineBanner() {
     return () => {
       window.removeEventListener("offline", goOffline);
       window.removeEventListener("online", goOnline);
-      window.removeEventListener("app:api-offline", goOffline);
-      window.removeEventListener("app:api-online", goOnline);
       window.removeEventListener("storage", refreshCount);
-      clearInterval(interval);
       unsubscribe();
     };
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -94,10 +90,10 @@ export function OfflineBanner() {
 
   const handleRetry = () => {
     setFeedback(null);
-    processOfflineQueue({ force: true });
+    void processOfflineQueue({ force: true });
   };
 
-  const showBanner = isOffline || pendingCount > 0 || syncing || !!feedback;
+  const showBanner = (!!user && isOffline) || pendingCount > 0 || syncing || !!feedback;
   if (!showBanner) return null;
 
   let bgClass = "bg-amber-500";

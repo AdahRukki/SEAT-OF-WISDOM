@@ -1,3 +1,5 @@
+import { matchesTotalPaymentStatus } from "@/lib/total-payment-balance";
+import { RequestError } from "@/components/request-error";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
 import { formatStudentName } from "@shared/student-name";
 import { FinanceDataDetails } from "./finance-data-details";
@@ -298,7 +300,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
 
   // The unfiltered query is also observed by the Finance cards. Class selection
   // filters these rows locally; date filters intentionally use a separate view.
-  const { data: ledgerResponse, isLoading, isError: ledgerError } = useQuery<LedgerResponse>(
+  const { data: ledgerResponse, isLoading, isError: ledgerError, refetch: retryLedger, isFetching: fetchingLedger } = useQuery<LedgerResponse>(
     ledgerQueryOptions(schoolId, selectedTerm, selectedSession, confirmedFrom, confirmedTo, firstPaymentActive, !invalidConfirmationRange)
   );
   const ledger: LedgerEntry[] = (ledgerResponse?.entries ?? []).filter(entry => selectedClassId === "all" || entry.classId === selectedClassId);
@@ -334,7 +336,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
       && (!confirmedFrom || value >= Date.parse(confirmedFrom + "T00:00:00+01:00"))
       && (!confirmedTo || value < Date.parse(confirmedTo + "T00:00:00+01:00") + 86400000);
   });
-  const filterEntries = (ledger: LedgerEntry[]) => {
+  const filterEntries = (ledger: LedgerEntry[], forBalanceDownload = false) => {
     const searchedLedger = nameSearch.trim()
       ? (Array.isArray(ledger) ? ledger : []).filter((e) => {
           const q = nameSearch.toLowerCase();
@@ -352,6 +354,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
       let result = searchedLedger.filter((e) => {
         if (e.accountActive === false) return false;
         if (confirmationFiltered) return e.paymentCount > 0;
+        if (forBalanceDownload) return matchesTotalPaymentStatus(e, paymentStatusFilter);
         const assigned = e.tuitionAssigned;
         const paid = e.tuitionPaid;
         if (paymentStatusFilter === "no-payment") return paid === 0;
@@ -461,12 +464,12 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
         import("@/lib/tuition-balance-report"),
         ledgerQueryOptions(schoolId, selectedTerm, selectedSession).queryFn(),
       ]);
-      const entries = filterEntries(data.entries.filter(entry => selectedClassId === "all" || entry.classId === selectedClassId));
+      const entries = filterEntries(data.entries.filter(entry => selectedClassId === "all" || entry.classId === selectedClassId), true);
       const classOrder = new Map(schoolClasses.map(cls => [cls.id, cls.sortOrder ?? Infinity]));
       const scope = { school: schoolName || "School", term: selectedTerm, session: selectedSession };
       const blob = await buildTuitionBalanceReport(entries, scope, classOrder);
       if (!blob) {
-        setExportError("No students matching these filters have both a recorded payment and a verified outstanding tuition balance.");
+        setExportError("No students matching these filters have both a confirmed payment and a positive balance after all confirmed payments are deducted.");
         return;
       }
 
@@ -542,6 +545,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
 
   return (
     <div className="finance-mobile space-y-4">
+      {ledgerError && <RequestError message="Payment ledger could not be refreshed. Any displayed entries are from the last successful load." retry={() => void retryLedger()} busy={fetchingLedger} />}
       {receiptChoices && schoolId && <BulkPaymentReceipts schoolId={schoolId} candidates={receiptChoices} onClose={()=>setReceiptChoices(null)}/>}
       {/* Print-only header */}
       <div className="hidden print:block mb-3">
@@ -593,7 +597,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
             <DropdownMenuItem className="min-h-11" onSelect={handleExportExcel} disabled={!filteredLedger.length}><FileSpreadsheet className="h-4 w-4 mr-2" />Export Excel</DropdownMenuItem>
             <DropdownMenuItem className="min-h-11" onSelect={handleExportTuitionReport}
               disabled={exportingTuitionReport || confirmationFiltered || !schoolId || !selectedTerm || !selectedSession}>
-              <FileText className="h-4 w-4 mr-2" />Download Tuition Balance Report (Word)
+              <FileText className="h-4 w-4 mr-2" />Download Student Balance Report (Word)
             </DropdownMenuItem>
             <DropdownMenuItem className="min-h-11" onSelect={prepareReceipts} disabled={exportingRecords || isLoading || !filteredLedger.length}><Printer className="h-4 w-4 mr-2"/>Print / download student receipts</DropdownMenuItem>
             <DropdownMenuItem className="min-h-11" onSelect={handleExportWithRecords} disabled={exportingRecords || isLoading || !filteredLedger.length}><FileSpreadsheet className="h-4 w-4 mr-2" />{exportingRecords ? "Preparing download…" : "Ledger with payment records"}</DropdownMenuItem>
@@ -689,7 +693,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
         {!confirmationFiltered && ledger.some(e => !e.tuitionKnown) && <p>
           Some tuition charges are not verified for this period. Their balances and paid status are not calculated; tuition totals include verified charges only. Past discounts and current fee settings are not used to guess old charges.
         </p>}
-        <p>Tuition balances use tuition payments only. Other payments are grouped by their recorded purpose. For past periods, students without recorded class history appear under All classes as “Historical class not verified”.</p>
+        <p>Tuition ledger balances use tuition payments only. The Word student balance download instead deducts all confirmed payments from assigned tuition, and applies the payment-status filter on that basis. For past periods, students without recorded class history appear under All classes as “Historical class not verified”.</p>
         <p>Open a student’s payment details to see the tuition source and verification notes.</p>
       </FinanceDataDetails>
       {ledgerError ? (<p role="alert" className="text-destructive">Could not load confirmed collections. Please refresh to try again.</p>) : isLoading ? (

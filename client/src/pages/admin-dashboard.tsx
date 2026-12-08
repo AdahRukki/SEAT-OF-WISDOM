@@ -1,6 +1,9 @@
+import { schoolQueryUrl } from "@/lib/school-query-url";
+import { RequestError } from "@/components/request-error";
 import SubjectManagementDashboard from "@/components/subject-management-dashboard";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
+import { SCORE_FIELDS, recordedScoreText } from "@shared/score-completion";
 import { tuitionPeriodOrder } from "@shared/historical-tuition";
 import { FinanceDataDetails } from "@/components/finance-data-details";
 import { formatStudentName } from "@shared/student-name";
@@ -18,15 +21,14 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { apiRequest } from "@/lib/queryClient";
-import { queuedApiRequest, addSyncListener, getPendingCount, processOfflineQueue, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
+import { queuedApiRequest, addSyncListener, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
 import type { OfflineStudent } from "@/lib/offline-queue";
-import { onPrefetchStart, onPrefetchDone, isPrefetchRunning } from "@/lib/prefetch-data";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
 import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
 import { useLogo } from "@/hooks/use-logo";
-import { firebaseSync } from "@/lib/offline-firebase-sync";
+
 import { 
   Card, 
   CardContent, 
@@ -113,8 +115,6 @@ import {
   LogOut,
   User,
   School,
-  Wifi,
-  WifiOff,
   RefreshCw,
   Eye,
   EyeOff,
@@ -153,7 +153,9 @@ import { BulkSubjectAssignments } from "@/components/bulk-subject-assignments";
 import { AttendanceManagement } from "@/components/attendance-management";
 import { InquiriesManagement } from "@/components/inquiries-management";
 import { ReportCardManagement } from "@/components/report-card-management";
+import { SeniorSubjectRegistration } from "@/components/senior-subject-registration";
 import { TeacherGradesInterface } from "@/components/teacher-grades-interface";
+import { ReportCommentSelector } from "@/components/report-comment-selector";
 import { ObjectUploader } from "@/components/ObjectUploader";
 import { NewsManagement } from "@/components/news-management";
 import { NotificationsManagement } from "@/components/notifications-management";
@@ -406,12 +408,12 @@ function ClassTuitionBreakdownDialog({
     (data?.classBreakdown ?? []).map(row => ({...row, name: row.className}))
   );
   const totals = {
-    activeStudentCount: data?.entries.length ?? 0,
-    expectedTuition: data?.summary.totalFees ?? 0,
-    tuitionCollected: data?.summary.actualTuitionCollected ?? 0,
-    outstanding: data?.summary.totalOutstanding ?? 0,
+    activeStudentCount: data?.entries?.length ?? 0,
+    expectedTuition: data?.summary?.totalFees ?? 0,
+    tuitionCollected: data?.summary?.actualTuitionCollected ?? 0,
+    outstanding: data?.summary?.totalOutstanding ?? 0,
   };
-  const totalRate = data?.summary.collectionRate ?? null;
+  const totalRate = data?.summary?.collectionRate ?? null;
 
   const fmt = (n: number) => `₦${n.toLocaleString()}`;
 
@@ -740,23 +742,30 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const queryClient = useQueryClient();
   const { canInstall, installApp } = usePwaInstall();
   
-  // Firebase sync status
-  const [syncStatus, setSyncStatus] = useState(firebaseSync.getSyncStatus());
+  // Only old pending Firebase writes need the legacy recovery path. Normal
+  // portal reads and writes use PostgreSQL through the authenticated HTTP API.
+  const legacyPendingCount = () => {
+    try {
+      const operations = JSON.parse(localStorage.getItem('sowa_sync_queue') || '[]');
+      return Array.isArray(operations)
+        ? operations.filter(op => op.ownerId === user?.id || op.ownerId === undefined).length : 0;
+    } catch { return 0; }
+  };
+  const [legacyPending, setLegacyPending] = useState(legacyPendingCount);
+  const [legacyRetrying, setLegacyRetrying] = useState(false);
+  const retryLegacyWrites = async () => {
+    setLegacyRetrying(true);
+    try {
+      const { firebaseSync } = await import("@/lib/offline-firebase-sync");
+      await firebaseSync.forcSync();
+    } catch {
+      toast({ title: "Legacy sync unavailable", description: "Older pending changes are still preserved on this device.", variant: "destructive" });
+    } finally {
+      setLegacyPending(legacyPendingCount());
+      setLegacyRetrying(false);
+    }
+  };
 
-  // Offline status
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [offlineSyncState, setOfflineSyncState] = useState<{
-    syncing: boolean;
-    pendingCount: number;
-    justSynced: boolean;
-  }>({ syncing: false, pendingCount: getPendingCount(), justSynced: false });
-
-  // Prefetch sync status — initialised from module flag to avoid mount-order race
-  const [prefetchStatus, setPrefetchStatus] = useState<'idle' | 'syncing' | 'done'>(
-    () => isPrefetchRunning() ? 'syncing' : 'idle'
-  );
-  const prefetchDoneTimerRef = useRef<number | null>(null);
-  
   // Password visibility
   const [showPassword, setShowPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -799,6 +808,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const pageSearch = useSearch();
   const { activePage: activeTab, selectPage: setActiveTab } = useAdminPage();
   const activePageLabel = ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
+  const financePageActive = activeTab === 'finance' && perm('tab_finance');
+  const scoresPageActive = activeTab === 'scores' && perm('tab_scores');
+  const needsSchoolStudents = activeTab === 'overview' || activeTab === 'students'
+    || activeTab === 'users' || activeTab === 'reports';
 
   // Student editing states
   const [isEditStudentDialogOpen, setIsEditStudentDialogOpen] = useState(false);
@@ -1042,7 +1055,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: financePeriods = [] } = useQuery<{term:string;session:string}[]>({
     queryKey:['/api/payments/finance-periods',selectedSchoolId],
     queryFn:() => apiRequest(`/api/payments/finance-periods?schoolId=${selectedSchoolId}`),
-    enabled:!!selectedSchoolId && perm('tab_finance'),
+    enabled:!!selectedSchoolId && financePageActive,
   });
   const financeSessions = Array.from(new Set([...academicSessions.map(row => row.sessionYear),...financePeriods.map(row => row.session),...(academicInfo?.currentSession ? [academicInfo.currentSession] : [])])).sort().reverse();
 
@@ -1287,23 +1300,19 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
   // Don't auto-select school for admin - let them choose manually
 
-  // Update sync status periodically
+  // Restore old pending Firebase writes only if they exist; do not start a
+  // second backend connection on an ordinary dashboard visit.
   useEffect(() => {
-    const interval = setInterval(() => {
-      setSyncStatus(firebaseSync.getSyncStatus());
-    }, 5000);
-    return () => clearInterval(interval);
-  }, []);
+    if (!user?.id) return;
+    const pending = legacyPendingCount();
+    setLegacyPending(pending);
+    if (pending && navigator.onLine) void retryLegacyWrites();
+  }, [user?.id]);
 
-  // Offline detection and sync listener
+  // Retain optimistic student reconciliation; the shared portal banner
+  // is the sole HTTP connectivity and pending-write indicator.
   useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
     const removeSyncListener = addSyncListener((status) => {
-      setOfflineSyncState(status);
       if (status.studentsChanged) {
         setOfflineStudents(getOfflineStudents());
         queryClient.invalidateQueries({ queryKey: ['/api/admin/students'] });
@@ -1336,56 +1345,27 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       }
     });
 
-    // Prefetch status listeners
-    const removePrefetchStart = onPrefetchStart(() => {
-      setPrefetchStatus('syncing');
-      if (prefetchDoneTimerRef.current) {
-        window.clearTimeout(prefetchDoneTimerRef.current);
-        prefetchDoneTimerRef.current = null;
-      }
-    });
-
-    const removePrefetchDone = onPrefetchDone(() => {
-      setPrefetchStatus('done');
-      prefetchDoneTimerRef.current = window.setTimeout(() => {
-        setPrefetchStatus('idle');
-      }, 4000);
-    });
-
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
       removeSyncListener();
-      removePrefetchStart();
-      removePrefetchDone();
-      if (prefetchDoneTimerRef.current) {
-        window.clearTimeout(prefetchDoneTimerRef.current);
-      }
     };
   }, []);
 
   // School-aware queries  
-  const { data: classes = [] } = useQuery<Class[]>({ 
+  const { data: classes = [], isError: classesError, refetch: retryClasses, isFetching: fetchingClasses } = useQuery<Class[]>({ 
     queryKey: ['/api/admin/classes', selectedSchoolId],
-    queryFn: () => {
-      const url = user?.role === 'admin' && selectedSchoolId 
-        ? `/api/admin/classes?schoolId=${selectedSchoolId}`
-        : '/api/admin/classes';
-      return apiRequest(url);
-    },
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/classes', selectedSchoolId)),
     enabled: !!selectedSchoolId || user?.role === 'sub-admin'
   });
 
-  const { data: subjects = [] } = useQuery<Subject[]>({ queryKey: ['/api/admin/subjects'] });
-  const { data: allStudents = [] } = useQuery<StudentWithDetails[]>({ 
+  const { data: subjects = [] } = useQuery<Subject[]>({
+    queryKey: ['/api/admin/subjects'],
+    enabled: activeTab === 'overview' || activeTab === 'subjects' || activeTab === 'scores'
+      || activeTab === 'reports' || isSubjectManagementDialogOpen || isClassDetailsDialogOpen || isNewSubjectDialogOpen,
+  });
+  const { data: allStudents = [], isSuccess: studentsLoaded, isPending: studentsPending, isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<StudentWithDetails[]>({ 
     queryKey: ['/api/admin/students', selectedSchoolId],
-    queryFn: () => {
-      const url = user?.role === 'admin' && selectedSchoolId 
-        ? `/api/admin/students?schoolId=${selectedSchoolId}`
-        : '/api/admin/students';
-      return apiRequest(url);
-    },
-    enabled: !!selectedSchoolId || user?.role === 'sub-admin'
+    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/students', selectedSchoolId)),
+    enabled: needsSchoolStudents && !!selectedSchoolId
   });
 
   // Name-change approval queue (Task #234) — Main Admin only; drives the badge + review panel
@@ -1396,7 +1376,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       if (user?.role === 'admin' && selectedSchoolId) params.set('schoolId', selectedSchoolId);
       return apiRequest(`/api/admin/name-change-requests?${params}`);
     },
-    enabled: user?.role === 'admin' && perm('tab_students'),
+    enabled: activeTab === 'students' && user?.role === 'admin' && perm('tab_students'),
     refetchInterval: 30000, // poll every 30 s for new requests
   });
   const pendingNameChangeCount = nameChangeRequests.length;
@@ -1404,26 +1384,26 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // User Management queries
   const { data: adminUsers = [] } = useQuery<User[]>({
     queryKey: ['/api/admin/users?adminOnly=true'],
-    enabled: perm('tab_users')
+    enabled: activeTab === 'users' && perm('tab_users')
   });
 
   const { data: inactiveStudents = [], isLoading: inactiveStudentsLoading } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/inactive', selectedSchoolId],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/admin/students/inactive?schoolId=${selectedSchoolId}` : '/api/admin/students/inactive'),
-    enabled: perm('students_view_withdrawn')
+    enabled: perm('students_view_withdrawn') && (activeTab === 'users' || (activeTab === 'students' && showInactiveStudents))
   });
 
   // Graduated & withdrawn students — gated by their own granular permissions
   const { data: graduatedStudents = [], isLoading: graduatedStudentsLoading } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/graduated', selectedSchoolId],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/admin/students/graduated?schoolId=${selectedSchoolId}` : '/api/admin/students/graduated'),
-    enabled: perm('students_view_graduated')
+    enabled: activeTab === 'students' && perm('students_view_graduated')
   });
 
   const { data: withdrawnStudents = [], isLoading: withdrawnStudentsLoading } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/withdrawn', selectedSchoolId],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/admin/students/withdrawn?schoolId=${selectedSchoolId}` : '/api/admin/students/withdrawn'),
-    enabled: perm('students_view_withdrawn')
+    enabled: activeTab === 'students' && perm('students_view_withdrawn')
   });
 
   const groupStudentsBySessionTerm = (list: StudentWithDetails[]) => {
@@ -1488,15 +1468,102 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: selectedClassSubjects = [] } = useQuery<Subject[]>({ 
     queryKey: ['/api/admin/classes', selectedClassForDetails?.id, 'subjects'],
     queryFn: () => apiRequest(`/api/admin/classes/${selectedClassForDetails?.id}/subjects`),
-    enabled: !!selectedClassForDetails?.id 
+    enabled: isClassDetailsDialogOpen && classDetailsTab === "subjects" && !!selectedClassForDetails?.id 
   });
 
-  // Class subjects query for scores
-  const { data: classSubjects = [] } = useQuery<Subject[]>({ 
-    queryKey: ['/api/admin/classes', scoresClassId, 'subjects'],
-    queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects`),
-    enabled: !!scoresClassId 
+  // Subject registration belongs to Class Details, not score entry or reports.
+  const [openSubjectRegisterKey, setOpenSubjectRegisterKey] = useState("");
+  const registerClassId = selectedClassForDetails?.id || "";
+  const registerSchoolId = selectedClassForDetails?.schoolId;
+  const seniorRegisterClass = !!selectedClassForDetails && (
+    /-SS[23]$/i.test(selectedClassForDetails.id) ||
+    /S\.?S\.?S?\.?\s*[23]\b/i.test(selectedClassForDetails.name)
+  );
+  const subjectRegisterAvailable = isClassDetailsDialogOpen && classDetailsTab === "subjects" &&
+    seniorRegisterClass && perm('tab_reports');
+  const registerAcademicInfo = useQuery<{ currentSession: string | null; currentTerm: string | null }>({
+    queryKey: ['/api/current-academic-info', registerSchoolId],
+    queryFn: () => apiRequest(`/api/current-academic-info?schoolId=${encodeURIComponent(registerSchoolId || "")}`),
+    enabled: subjectRegisterAvailable && !!registerSchoolId,
   });
+  // The existing registration API uses current class membership, not a historical roster.
+  // Use the selected school's current session; never guess or use the Scores filter.
+  const registerSession = registerAcademicInfo.data?.currentSession || "";
+  const subjectRegisterKey = JSON.stringify([registerClassId, registerSession]);
+  const subjectRegisterOpen = subjectRegisterAvailable && !!registerSession &&
+    openSubjectRegisterKey === subjectRegisterKey;
+  const subjectRegisterStudentsQuery = useQuery<StudentWithDetails[]>({
+    queryKey: [`/api/admin/students/class/${registerClassId}`],
+    queryFn: () => apiRequest(`/api/admin/students/class/${registerClassId}`),
+    enabled: subjectRegisterOpen,
+  });
+  useEffect(() => {
+    if (!subjectRegisterAvailable) setOpenSubjectRegisterKey("");
+  }, [subjectRegisterAvailable]);
+
+  // Class subjects query for scores
+  const { data: classSubjects = [], isError: classSubjectsError, refetch: retryClassSubjects, isFetching: fetchingClassSubjects } = useQuery<(Subject & { isOptional?: boolean })[]>({
+    queryKey: ['/api/admin/classes', scoresClassId, scoresSession, 'score-subjects'],
+    queryFn: () => apiRequest(`/api/admin/classes/${scoresClassId}/subjects?session=${encodeURIComponent(scoresSession)}`),
+    enabled: scoresPageActive && !!scoresClassId && !!scoresSession
+  });
+  // One class-wide percentage across ALL subjects, independent of the
+  // currently selected subject. The server counts saved student-subject records
+  // against the eligible student list for each mandatory/optional subject.
+  type ClassScoreProgress = {
+    classId: string;
+    term: string;
+    session: string;
+    historical: boolean;
+    studentCount: number;
+    subjectCount: number;
+    expectedRecords: number;
+    savedRecords: number;
+    percent: number;
+  };
+  const { data: classScoreProgress, isLoading: isClassScoreProgressLoading, isError: classScoreProgressError } =
+    useQuery<ClassScoreProgress>({
+      queryKey: ['/api/admin/score-entry/class-progress', scoresClassId, scoresTerm, scoresSession],
+      queryFn: () => apiRequest(`/api/admin/score-entry/class-progress?classId=${encodeURIComponent(scoresClassId)}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
+      enabled: !!scoresClassId && !!scoresTerm && !!scoresSession && activeTab === 'scores',
+      refetchInterval: 15000, // Include records saved by another teacher/admin.
+      refetchOnWindowFocus: true,
+    });
+  // Percentages for every class in the Scores dropdown use the same
+  // backend calculation as the green bar for the selected class.
+  type ClassPickerProgressResponse = {
+    classes: Array<{ classId: string; percent: number; expectedRecords: number }>;
+  };
+  const { data: classPickerProgress, isLoading: classPickerProgressLoading } =
+    useQuery<ClassPickerProgressResponse>({
+      queryKey: ['/api/admin/score-entry/classes-progress', selectedSchoolId || user?.schoolId, scoresTerm, scoresSession],
+      queryFn: () => {
+        const params = new URLSearchParams({
+          term: scoresTerm,
+          session: scoresSession,
+          schoolId: selectedSchoolId || user?.schoolId || '',
+        });
+        return apiRequest(`/api/admin/score-entry/classes-progress?${params}`);
+      },
+      enabled: !!scoresTerm && !!scoresSession && !!(selectedSchoolId || user?.schoolId) && activeTab === 'scores',
+      refetchInterval: 60000,
+      refetchOnWindowFocus: true,
+    });
+  const classPickerPercentages = new Map<string, number>(
+    (classPickerProgress?.classes ?? []).map(item => [item.classId, item.percent]),
+  );
+
+  type ScoreEntryRosterResponse = {
+    isOptional: boolean;
+    registeredStudentIds: string[];
+    needsRegistrationIds: string[];
+  };
+  const { data: scoreEntryRoster, isLoading: isScoreRosterLoading, isError: scoreRosterError, refetch: retryScoreRoster, isFetching: fetchingScoreRoster } =
+    useQuery<ScoreEntryRosterResponse>({
+      queryKey: ['/api/admin/score-entry/roster', scoresClassId, scoresSubjectId, scoresSession],
+      queryFn: () => apiRequest(`/api/admin/score-entry/roster?classId=${encodeURIComponent(scoresClassId)}&subjectId=${encodeURIComponent(scoresSubjectId)}&session=${encodeURIComponent(scoresSession)}`),
+      enabled: scoresPageActive && !!scoresClassId && !!scoresSubjectId && !!scoresSession,
+    });
 
   // Per-school academic info for the advance-term confirmation dialog
   const { data: advanceTermSchoolInfo } = useQuery<any>({
@@ -1506,10 +1573,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   });
 
   // Class assessments query - MUST include term and session to prevent data loss when saving
-  const { data: classAssessments = [], isLoading: isLoadingAssessments } = useQuery<any[]>({ 
+  const { data: classAssessments = [], isLoading: isLoadingAssessments, isError: assessmentsError, refetch: retryAssessments, isFetching: fetchingAssessments } = useQuery<any[]>({ 
     queryKey: ['/api/admin/assessments', scoresClassId, scoresSubjectId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/assessments?classId=${scoresClassId}&subjectId=${scoresSubjectId}&term=${scoresTerm}&session=${scoresSession}`),
-    enabled: !!scoresClassId && !!scoresSubjectId && !!scoresTerm && !!scoresSession
+    enabled: scoresPageActive && !!scoresClassId && !!scoresSubjectId && !!scoresTerm && !!scoresSession
   });
 
   // FIX (Bug B): Derive the school from the selected scores class — NOT from the
@@ -1521,7 +1588,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: scoresAcademicInfo } = useQuery<{ currentSession: string | null; currentTerm: string | null }>({
     queryKey: ['/api/current-academic-info', scoresClassSchoolId],
     queryFn: () => apiRequest(`/api/current-academic-info?schoolId=${scoresClassSchoolId}`),
-    enabled: !!scoresClassSchoolId
+    enabled: scoresPageActive && !!scoresClassSchoolId
   });
 
   // Prefer scoresAcademicInfo (class-school-specific) over the top-level academicInfo
@@ -1531,10 +1598,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     (scoresTerm !== _scoresInfoForComparison.currentTerm || scoresSession !== _scoresInfoForComparison.currentSession));
 
   // Fetch students who had assessments in the selected historical class+term+session
-  const { data: historicalScoresStudents = [] } = useQuery<StudentWithDetails[]>({
+  const { data: historicalScoresStudents = [], isSuccess: historicalStudentsLoaded, isPending: historicalStudentsPending, isError: historicalStudentsError, refetch: retryHistoricalStudents } = useQuery<StudentWithDetails[]>({
     queryKey: ['/api/admin/students/historical-by-class', scoresClassId, scoresTerm, scoresSession],
     queryFn: () => apiRequest(`/api/admin/students/historical-by-class?classId=${scoresClassId}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
-    enabled: isHistoricalScores && !!scoresClassId && !!scoresTerm && !!scoresSession
+    enabled: scoresPageActive && isHistoricalScores && !!scoresClassId && !!scoresTerm && !!scoresSession
   });
 
   // Fetch the next class from the server for the report card being generated.
@@ -1552,13 +1619,34 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       ? getNextClass(selectedStudentForReport.class)
       : { nextClass: null, nextClassId: null, isGraduation: false });
 
+  // Use the existing score-authorized class roster endpoint. The score page
+  // must not depend on the full-school Students tab being loaded or permitted.
+  const currentScoreRoster = useQuery<StudentWithDetails[]>({
+    queryKey: ['/api/admin/students', 'by-class', scoresClassId],
+    queryFn: () => apiRequest(`/api/admin/students/by-class/${encodeURIComponent(scoresClassId)}`),
+    enabled: scoresPageActive && !!scoresClassId && !isHistoricalScores,
+  });
+  const scoreStudentsLoaded = isHistoricalScores ? historicalStudentsLoaded : currentScoreRoster.isSuccess;
+  const scoreStudentsPending = isHistoricalScores ? historicalStudentsPending : currentScoreRoster.isPending;
+  const scoreStudentsError = isHistoricalScores ? historicalStudentsError : currentScoreRoster.isError;
+
   // For current session: all active students currently in the class.
   // For historical sessions: students who actually had assessments in that class+session.
   const studentsForScores: StudentWithDetails[] = isHistoricalScores
     ? (showInactiveInScores
         ? historicalScoresStudents
         : historicalScoresStudents.filter(s => s.user?.isActive !== false))
-    : allStudents.filter(s => s.classId === scoresClassId);
+    : (currentScoreRoster.data ?? []);
+  // The score sheet is subject-scoped: only registered students appear for
+  // SS2/SS3 optional subjects. Mandatory subjects keep the normal class roster.
+  const scoreSheetStudents: StudentWithDetails[] = scoreEntryRoster?.isOptional
+    ? studentsForScores.filter(st => scoreEntryRoster.registeredStudentIds.includes(st.id))
+    : studentsForScores;
+  const unregisteredSubjectScores = scoreEntryRoster?.isOptional
+    ? classAssessments.filter(a =>
+        !scoreEntryRoster.registeredStudentIds.includes(a.studentId) &&
+        [a.firstCA, a.secondCA, a.exam].some((v: number | null) => Number(v ?? 0) > 0)
+      ) : [];
   const hiddenInactiveScoresCount = isHistoricalScores && !showInactiveInScores
     ? historicalScoresStudents.filter(s => s.user?.isActive === false).length
     : 0;
@@ -1612,7 +1700,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { data: classStudents = [] } = useQuery<StudentWithDetails[]>({ 
     queryKey: ['/api/admin/classes', selectedClassForDetails?.id, 'students'],
     queryFn: () => apiRequest(`/api/admin/classes/${selectedClassForDetails?.id}/students`),
-    enabled: !!selectedClassForDetails?.id
+    enabled: isClassDetailsDialogOpen && !!selectedClassForDetails?.id
   });
 
   // Financial data queries
@@ -1624,23 +1712,13 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         : '/api/admin/fee-types';
       return apiRequest(url);
     },
-    enabled: !!selectedSchoolId || user?.role === 'sub-admin'
+    enabled: financePageActive && (!!selectedSchoolId || user?.role === 'sub-admin')
   });
 
-  const { data: studentFees = [] } = useQuery<any[]>({ 
-    queryKey: ['/api/admin/student-fees', selectedSchoolId, selectedFinanceTerm, selectedFinanceSession],
-    queryFn: () => {
-      let url = '/api/admin/student-fees?';
-      if (user?.role === 'admin' && selectedSchoolId) url += `schoolId=${selectedSchoolId}&`;
-      url += `term=${selectedFinanceTerm}&session=${selectedFinanceSession}`;
-      return apiRequest(url);
-    },
-    enabled: !!selectedSchoolId || user?.role === 'sub-admin'
-  });
-
-  const { data: financeLedger, isError: financeLedgerError } = useQuery(ledgerQueryOptions(
+  const { data: financeLedger, isError: financeLedgerError, refetch: retryFinanceLedger, isFetching: fetchingFinanceLedger } = useQuery(ledgerQueryOptions(
     user?.role === 'admin' ? selectedSchoolId : user?.schoolId,
-    selectedFinanceTerm, selectedFinanceSession
+    selectedFinanceTerm, selectedFinanceSession, "", "", false,
+    financePageActive && financeSection === 'overview'
   ));
   const financialSummary = financeLedger?.summary;
 
@@ -1657,8 +1735,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         }
       });
       
-      // Sync to Firebase
+      // Keep the existing class mirror on demand, not during dashboard startup.
+      const { firebaseSync } = await import("@/lib/offline-firebase-sync");
       await firebaseSync.saveClass(newClass);
+      setLegacyPending(legacyPendingCount());
       
       return newClass;
     },
@@ -2075,6 +2155,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       }
       // Also invalidate broader assessment queries for good measure
       queryClient.invalidateQueries({ queryKey: ['/api/admin/assessments'] });
+      // Green class-wide progress bar only advances after the server confirms
+      // a successful save (offline-queued scores do not count yet).
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
       setScoreInputs({}); // Clear the input state after successful save
     },
     onError: (error) => {
@@ -3312,44 +3396,29 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     }
     
     // SAFETY CHECK: Prevent saving while assessments are still loading
-    if (isLoadingAssessments) {
+    if (isLoadingAssessments || assessmentsError || isScoreRosterLoading || scoreRosterError || (!scoreStudentsLoaded || scoreStudentsError) || !scoreEntryRoster) {
       toast({
-        title: "Please Wait",
-        description: "Loading existing scores, please wait before saving",
+        title: "Cannot Save",
+        description: "Please wait until subject registration and existing scores have loaded.",
         variant: "destructive"
       });
       return;
     }
-    
-    // Collect scores for all students in the class, merging edited values with existing values
-    const studentsInClass = studentsForScores;
-    
-    const scoresData = studentsInClass.map(student => {
-      const assessment = classAssessments.find(a => a.studentId === student.id);
-      const editedScores = scoreInputs[student.id] || {};
-      
-      // Use edited values if available, otherwise fall back to existing assessment values
-      return {
-        studentId: student.id,
-        subjectId: scoresSubjectId,
-        classId: scoresClassId,
-        term: scoresTerm,
-        session: scoresSession,
-        firstCA: editedScores.firstCA !== undefined && editedScores.firstCA !== '' 
-          ? parseInt(editedScores.firstCA) || 0 
-          : (assessment?.firstCA || 0),
-        secondCA: editedScores.secondCA !== undefined && editedScores.secondCA !== '' 
-          ? parseInt(editedScores.secondCA) || 0 
-          : (assessment?.secondCA || 0),
-        exam: editedScores.exam !== undefined && editedScores.exam !== '' 
-          ? parseInt(editedScores.exam) || 0 
-          : (assessment?.exam || 0)
-      };
-    }).filter(score => 
-      // Only include students that have at least one score value
-      score.firstCA > 0 || score.secondCA > 0 || score.exam > 0 || 
-      scoreInputs[score.studentId] !== undefined
-    );
+
+    // Send only edited, nonblank cells; never resubmit stored or fabricated zeros.
+    const scoresData = scoreSheetStudents.flatMap(student => {
+      const edits = scoreInputs[student.id];
+      if (!edits) return [];
+      const marks = Object.fromEntries(SCORE_FIELDS.filter(field => edits[field] !== undefined && edits[field].trim() !== '')
+        .map(field => [field, Number(edits[field])]));
+      if (!Object.keys(marks).length) return [];
+      return [{ studentId: student.id, subjectId: scoresSubjectId, classId: scoresClassId,
+        term: scoresTerm, session: scoresSession, scoreEntryVersion: 2, ...marks }];
+    });
+    if (!scoresData.length) {
+      toast({ title: "No changes to save", description: "Enter a mark, including 0 where appropriate." });
+      return;
+    }
 
     updateScoresMutation.mutate(scoresData);
   };
@@ -3368,6 +3437,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       queryClient.invalidateQueries({
         queryKey: ['/api/admin/assessments'],
       });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
     },
     onError: (error) => {
       toast({
@@ -3445,6 +3516,9 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       queryClient.invalidateQueries({ 
         queryKey: ['/api/admin/assessments']
       });
+      // Include all subjects changed by a multi-subject Excel upload.
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
       
       // Also invalidate specific subject query if available
       if (scoresSubjectId) {
@@ -3592,7 +3666,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       const token = localStorage.getItem('auth_token');
       console.log('🔑 Auth token exists:', !!token);
       
-      const response = await fetch(`/api/assessments/template-single/${scoresClassId}/${scoresSubjectId}`, {
+      const response = await fetch(`/api/assessments/template-single/${scoresClassId}/${scoresSubjectId}?session=${encodeURIComponent(scoresSession)}`, {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -3658,7 +3732,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       const token = localStorage.getItem('auth_token');
       console.log('🔑 Auth token exists:', !!token);
       
-      const response = await fetch(`/api/assessments/template-multi/${scoresClassId}`, {
+      const response = await fetch(`/api/assessments/template-multi/${scoresClassId}?session=${encodeURIComponent(scoresSession)}`, {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -3711,6 +3785,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
   const openClassDetails = (classItem: Class) => {
     setSelectedClassForDetails(classItem);
+    setClassDetailsTab("subjects");
+    setOpenSubjectRegisterKey("");
     setIsClassDetailsDialogOpen(true);
   };
 
@@ -3929,41 +4005,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
             {/* Right side - Status and User Actions */}
             <div className="flex items-center space-x-1 sm:space-x-4">
-              {/* Firebase Sync Status - Simplified on mobile */}
-              <div className="flex items-center space-x-1 sm:space-x-2">
-                <div className={`flex items-center space-x-1 px-1 sm:px-2 py-1 rounded-full text-xs ${
-                  syncStatus.isOnline 
-                    ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' 
-                    : 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200'
-                }`}>
-                  {syncStatus.isOnline ? (
-                    <Wifi className="h-3 w-3" />
-                  ) : (
-                    <WifiOff className="h-3 w-3" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {syncStatus.isOnline ? 'Online' : 'Offline'}
-                  </span>
-                </div>
-                {syncStatus.queueLength > 0 && (
-                  <div className="bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 px-1 sm:px-2 py-1 rounded-full text-xs hidden sm:block">
-                    {syncStatus.queueLength} pending
-                  </div>
-                )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => firebaseSync.forcSync()}
-                  disabled={!syncStatus.isOnline || syncStatus.syncInProgress}
-                  className="h-11 w-11 p-0"
-                  aria-label="Sync offline changes"
-                >
-                  <RefreshCw className={`h-3 w-3 sm:h-4 sm:w-4 ${syncStatus.syncInProgress ? 'animate-spin' : ''}`} />
+              {legacyPending > 0 && (
+                <Button variant="outline" size="sm" disabled={legacyRetrying}
+                  onClick={() => void retryLegacyWrites()} aria-label="Retry older Firebase changes">
+                  {legacyRetrying ? "Retrying…" : `Legacy sync (${legacyPending})`}
                 </Button>
-              </div>
-              
-
-
+              )}
               {/* User Info - Clickable Profile Link */}
               <a 
                 href="/portal/profile"
@@ -4055,56 +4102,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </div>
       </header>
 
-      {/* Offline Status Banner */}
-      {(isOffline || offlineSyncState.syncing || offlineSyncState.justSynced) && (
-        <div className={`w-full px-4 py-2 text-sm font-medium text-center flex items-center justify-center gap-2 ${
-          offlineSyncState.justSynced
-            ? 'bg-green-500 text-white'
-            : offlineSyncState.syncing
-            ? 'bg-blue-500 text-white'
-            : 'bg-yellow-500 text-white'
-        }`}>
-          {offlineSyncState.justSynced ? (
-            <>✓ All changes synced successfully</>
-          ) : offlineSyncState.syncing ? (
-            <>⟳ Back online — syncing {offlineSyncState.pendingCount} pending change{offlineSyncState.pendingCount !== 1 ? 's' : ''}...</>
-          ) : (
-            <>
-              ⚠ You are offline — showing cached data
-              {offlineSyncState.pendingCount > 0 && (
-                <> · {offlineSyncState.pendingCount} change{offlineSyncState.pendingCount !== 1 ? 's' : ''} pending sync</>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Prefetch / Offline Sync Status Banner */}
-      {prefetchStatus !== 'idle' && (
-        <div className={`w-full px-4 py-2 text-sm font-medium flex items-center justify-between gap-2 transition-all ${
-          prefetchStatus === 'done' ? 'bg-green-600 text-white' : 'bg-blue-600 text-white'
-        }`}>
-          <div className="flex items-center gap-2 flex-1 justify-center">
-            {prefetchStatus === 'syncing' ? (
-              <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Syncing offline data...</>
-            ) : (
-              <><CheckCircle className="h-3.5 w-3.5" /> Ready for offline use</>
-            )}
-          </div>
-          <button
-            onClick={() => setPrefetchStatus('idle')}
-            className="shrink-0 opacity-75 hover:opacity-100 transition-opacity"
-            aria-label="Dismiss"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
       {/* Main Content */}
       <main className="mx-auto w-full min-w-0 px-2 py-4 sm:px-4 sm:py-6 lg:px-6">
         <div className="min-w-0 space-y-4 sm:space-y-6">
-
+          {classesError && <RequestError message="Classes could not be refreshed. Any displayed records are from the previous successful load." retry={() => void retryClasses()} busy={fetchingClasses} />}
+          {needsSchoolStudents && studentsPending && <div role="status" className="flex gap-1.5 py-3" aria-label="Loading students"><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/></div>}
+          {needsSchoolStudents && studentsError && <RequestError message="Students could not be refreshed. The list and counts may be incomplete." retry={() => void retryStudents()} busy={fetchingStudents} />}
 
           {/* Overview Tab */}
           {user.role === "admin" && activeTab === "subjects" && <SubjectManagementDashboard />}
@@ -4118,7 +4121,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 <CardContent>
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <div>
-                      <div className="text-2xl font-bold">{allStudents.length}</div>
+                      <div className="text-2xl font-bold">{studentsLoaded ? allStudents.length : "—"}</div>
                       <p className="text-xs text-muted-foreground">Across all classes</p>
                     </div>
                     <Button 
@@ -4285,7 +4288,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           <div className="flex items-center justify-between">
                             <div className="flex items-center space-x-2">
                               <Users className="h-4 w-4 text-gray-500" />
-                              <span className="text-sm font-medium">{studentsInClass.length} students</span>
+                              <span className="text-sm font-medium">{studentsLoaded ? studentsInClass.length : "—"} students</span>
                             </div>
                             <Tooltip>
                               <TooltipTrigger asChild>
@@ -4490,7 +4493,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     <SelectContent>
                       {sortClassesByOrder(classes).map((classItem) => (
                         <SelectItem key={classItem.id} value={classItem.id}>
-                          {classItem.name} ({studentsForClassTab.filter(s => s.classId === classItem.id).length + offlineStudents.filter(s => s.classId === classItem.id).length} students)
+                          {classItem.name} ({studentsLoaded ? studentsForClassTab.filter(s => s.classId === classItem.id).length + offlineStudents.filter(s => s.classId === classItem.id).length : "—"} students)
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -4521,7 +4524,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 {!selectedClassForStudents && studentSearchQuery.trim() && (
                   <div className="mb-4 rounded-lg border divide-y" data-testid="global-student-search-results">
                     <div className="px-3 py-2 text-xs text-muted-foreground">
-                      {globalStudentSearchResults.length} matching students
+                      {studentsLoaded ? globalStudentSearchResults.length : "—"} matching students
                     </div>
                     {globalStudentSearchResults.map(student => {
                       const studentClass = classes.find(c => c.id === student.classId);
@@ -4542,7 +4545,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </div>
                       );
                     })}
-                    {globalStudentSearchResults.length === 0 && (
+                    {studentsLoaded && globalStudentSearchResults.length === 0 && (
                       <p className="px-3 py-4 text-sm text-muted-foreground">No matching students. Try a different name or SOWA ID.</p>
                     )}
                   </div>
@@ -4717,7 +4720,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           </div>
                         );
                       })}
-                    {displayedClassStudents.length === 0 && offlineStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && extraPendingStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && (
+                    {studentsLoaded && displayedClassStudents.length === 0 && offlineStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && extraPendingStudents.filter(s => s.classId === selectedClassForStudents && matchesPendingStudentSearch(s)).length === 0 && (
                       <div className="text-center py-8">
                         <Users className="h-12 w-12 text-gray-400 mx-auto mb-4" />
                         <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">{studentSearchQuery.trim() ? "No matching students" : "No students in this class"}</h3>
@@ -5141,6 +5144,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
           {/* Scores Management Tab */}
           <AdminPagePanel activePage={activeTab} value="scores" className="space-y-4 table-container">
+            {classSubjectsError && <RequestError message="Subjects for this class could not be loaded." retry={() => void retryClassSubjects()} busy={fetchingClassSubjects} />}
+            {scoresClassId && scoreStudentsError && <RequestError message="Student list for this class could not be loaded." retry={() => { if (isHistoricalScores) void retryHistoricalStudents(); else void currentScoreRoster.refetch(); }} />}
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between gap-2">
@@ -5162,6 +5167,50 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 </div>
               </CardHeader>
               <CardContent className="px-3 sm:px-6 pt-0 pb-4">
+                {/* One green completion bar for every subject in the class.
+                    It remains visible when switching the selected subject. */}
+                {scoresClassId && scoresTerm && scoresSession && (
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 p-3 sm:p-4 mb-4"
+                    data-testid="class-score-entry-progress">
+                    <div className="flex items-end justify-between gap-2 mb-2">
+                      <div>
+                        <p className="text-sm font-semibold">Overall Class Score Entry</p>
+                        <p className="text-xs text-muted-foreground">
+                          Across all subjects in {classes.find((c: any) => c.id === scoresClassId)?.name || "this class"}
+                        </p>
+                      </div>
+                      <span className="text-2xl sm:text-3xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums"
+                        data-testid="class-score-entry-percentage">
+                        {isClassScoreProgressLoading && !classScoreProgress ? "…" :
+                          classScoreProgressError ? "—" : `${classScoreProgress?.percent ?? 0}%`}
+                      </span>
+                    </div>
+                    <div role="progressbar" aria-label="Overall class assessment components saved"
+                      aria-valuemin={0} aria-valuemax={100}
+                      aria-valuenow={classScoreProgress?.percent ?? 0}
+                      className="h-3 sm:h-4 w-full rounded-full bg-emerald-100 dark:bg-emerald-950 overflow-hidden">
+                      <div className="h-full rounded-full bg-green-600 transition-[width] duration-700 ease-out"
+                        style={{ width: `${Math.max(0, Math.min(100, classScoreProgress?.percent ?? 0))}%` }} />
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-2">
+                      {classScoreProgressError
+                        ? "Unable to load class progress. Please refresh."
+                        : isClassScoreProgressLoading && !classScoreProgress
+                          ? "Checking saved CA1, CA2 and exam marks across every subject…"
+                          : "Progress updates automatically as scores are saved"}
+                    </p>
+                    {classScoreProgress?.historical && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
+                        Historical progress uses the available past-session roster and may omit students with no surviving enrolment records.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      CA1, CA2 and Exam each count once when saved. Only registered students count for optional subjects.
+                      Older unconfirmed zeros must be reviewed and entered explicitly; blank inputs do not overwrite saved marks.
+                    </p>
+                  </div>
+                )}
+
                 {/* Printable score sheets use the same class roster and student-ID order as Score Entry. */}
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <Button
@@ -5247,7 +5296,16 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       <SelectContent>
                         {sortClassesByOrder(classes).map((classItem) => (
                           <SelectItem key={classItem.id} value={classItem.id}>
-                            {classItem.name}
+                            <span className="flex w-full min-w-[150px] items-center justify-between gap-4 pr-5">
+                              <span className="truncate">{classItem.name}</span>
+                              {scoresTerm && scoresSession && (
+                                <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400">
+                                  {classPickerPercentages.has(classItem.id)
+                                    ? `${classPickerPercentages.get(classItem.id)}%`
+                                    : classPickerProgressLoading ? "…" : "—"}
+                                </span>
+                              )}
+                            </span>
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -5270,13 +5328,27 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       <SelectContent>
                         {classSubjects.map((subject) => (
                           <SelectItem key={subject.id} value={subject.id}>
-                            {subject.name.toUpperCase()}
+                            {subject.name.toUpperCase()}{subject.isOptional ? " (OPTIONAL)" : ""}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
                 </div>
+
+                {/* Class teacher remarks are selected once per student/term,
+                    independent of the subject currently open in Score Entry. */}
+                {scoresClassId && scoresTerm && scoresSession && perm('report_comments_teacher_access') && (
+                  <div className="mb-4">
+                    <ReportCommentSelector
+                      key={`${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                      classId={scoresClassId}
+                      term={scoresTerm}
+                      session={scoresSession}
+                      mode="teacher"
+                    />
+                  </div>
+                )}
 
                 <input
                   type="file"
@@ -5289,7 +5361,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
                 {scoresClassId && scoresSubjectId ? (
                   (() => {
-                    const filteredStudents = [...studentsForScores]
+                    const filteredStudents = [...(scoreEntryRoster ? scoreSheetStudents : [])]
                       .sort((a, b) => a.studentId.localeCompare(b.studentId));
                     // A field counts as scored if the user typed a value (non-empty),
                     // or (when untouched) the server has a saved value — 0 included.
@@ -5300,14 +5372,30 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     const filledCount = filteredStudents.filter(s => {
                       const sc = scoreInputs[s.id] || {};
                       const as = classAssessments.find(a => a.studentId === s.id);
-                      return fieldHasScore(sc.firstCA, as?.firstCA) || fieldHasScore(sc.secondCA, as?.secondCA) || fieldHasScore(sc.exam, as?.exam);
+                      return fieldHasScore(sc.firstCA, recordedScoreText(as, "firstCA") === "" ? null : as?.firstCA) || fieldHasScore(sc.secondCA, recordedScoreText(as, "secondCA") === "" ? null : as?.secondCA) || fieldHasScore(sc.exam, recordedScoreText(as, "exam") === "" ? null : as?.exam);
                     }).length;
 
                     return (
                       <div key={scoresSubjectId} className="rounded-xl border border-border overflow-hidden">
+                        {isScoreRosterLoading && (
+                          <div className="p-3 text-sm text-muted-foreground">
+                            Loading registered students for the selected subject…
+                          </div>
+                        )}
+                        {scoreRosterError && <RequestError message="Subject registration could not be loaded. Saving is disabled until it is available." retry={() => void retryScoreRoster()} busy={fetchingScoreRoster} />}
+                        {assessmentsError && <RequestError message="Existing scores could not be refreshed. Your edits are retained; saving is disabled until scores are loaded." retry={() => void retryAssessments()} busy={fetchingAssessments} />}
+                        {scoreEntryRoster?.isOptional && (
+                          <div className="px-3 py-2 bg-blue-50 dark:bg-blue-950/20 text-xs border-b">
+                            Optional subject: only students registered for this subject appear in the score sheet.
+                            {unregisteredSubjectScores.length > 0 &&
+                              <span className="text-amber-700 ml-1">
+                                {unregisteredSubjectScores.length} existing score record(s) require registration review.
+                              </span>}
+                          </div>
+                        )}
                         {/* Summary bar */}
                         <div className="flex items-center justify-between px-3 py-2 bg-muted/40 border-b text-xs text-muted-foreground">
-                          <span className="font-medium text-foreground">{filteredStudents.length} students</span>
+                          <span className="font-medium text-foreground">{scoreStudentsLoaded ? filteredStudents.length : "—"} students</span>
                           <div className="flex items-center gap-3">
                             {isHistoricalScores && (showInactiveInScores || hiddenInactiveScoresCount > 0) && (
                               <label className="flex items-center gap-1.5 cursor-pointer select-none" data-testid="toggle-show-inactive-scores">
@@ -5320,12 +5408,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                                 Show inactive{hiddenInactiveScoresCount > 0 ? ` (${hiddenInactiveScoresCount})` : ''}
                               </label>
                             )}
-                            <span>{filledCount} / {filteredStudents.length} scored</span>
+                            <span>{scoreStudentsLoaded ? `${filledCount} / ${filteredStudents.length} scored` : "—"}</span>
                           </div>
                         </div>
 
                         {/* Shared original Scores grid — also used for teachers */}
-                        <ScoreEntryGrid
+                        {scoreStudentsPending ? <div role="status" aria-label="Loading class students" className="p-4"><Loader2 className="h-5 w-5 animate-spin mx-auto" /></div> : scoreStudentsLoaded && <ScoreEntryGrid
                           filteredStudents={filteredStudents}
                           classAssessments={classAssessments}
                           scoreInputs={scoreInputs}
@@ -5334,7 +5422,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           calculateGrade={calculateGrade}
                           onDelete={(id) => deleteAssessmentMutation.mutate(id)}
                           deleting={deleteAssessmentMutation.isPending}
-                        />
+                        />}
 
                         {/* Save footer */}
                         <div className="flex items-center justify-between gap-3 px-3 py-3 bg-muted/40 border-t">
@@ -5344,7 +5432,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           <Button
                             className="w-full sm:w-auto h-9 px-6 font-medium"
                             onClick={handleSaveAllScores}
-                            disabled={updateScoresMutation.isPending || isLoadingAssessments || !scoresTerm || !scoresSession}
+                            disabled={updateScoresMutation.isPending || isLoadingAssessments || isScoreRosterLoading ||
+                              scoreRosterError || assessmentsError || (!scoreStudentsLoaded || scoreStudentsError) || !scoreEntryRoster || !scoresTerm || !scoresSession}
                           >
                             {updateScoresMutation.isPending ? (
                               <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Saving…</>
@@ -5592,7 +5681,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
             </div>
 
             <p className="text-xs text-muted-foreground mb-3">School-wide totals for {selectedFinanceTerm}, {selectedFinanceSession}. Uses active accounts in the payment ledger; class, search and payment-date filters apply to the table only.</p>
-            {financeLedgerError && <p role="alert" className="text-sm text-destructive">Could not refresh the ledger and cards. Any displayed totals are from the last successful load.</p>}
+            {financeLedgerError && <RequestError message="Could not refresh the ledger and cards. Any displayed totals are from the last successful load." retry={() => void retryFinanceLedger()} busy={fetchingFinanceLedger} />}
             <FinanceDataDetails>
               <p>These cards show tuition only. Other payment purposes remain in payment records and the ledger. Pending payments do not count as confirmed collections.</p>
               {!!financialSummary?.studentTypeUnverifiedCount && <p>{financialSummary.studentTypeUnverifiedCount} student types are not historically verified. Their amounts are not classified as New or Returning.</p>}
@@ -6187,6 +6276,15 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </DialogDescription>
                 </DialogHeader>
                 <div className="space-y-6 py-2">
+                  <div className="rounded-md border p-3 space-y-1">
+                    <p className="text-sm font-semibold">Teacher Report Card Comments</p>
+                    <p className="text-xs text-muted-foreground">
+                      Hidden from staff by default. Tick “Allow Teacher Report Card Comments”
+                      below only for the specific user you want to approve.
+                      This permission controls access separately from Scores and Reports.
+                      Principal remarks remain main-administrator only.
+                    </p>
+                  </div>
                   <div>
                     <h4 className="text-sm font-semibold mb-2">Tabs</h4>
                     <div className="grid grid-cols-2 gap-2">
@@ -6673,7 +6771,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
-                        <div className="text-2xl font-bold text-blue-600">{allStudents.length}</div>
+                        <div className="text-2xl font-bold text-blue-600">{studentsLoaded ? allStudents.length : "—"}</div>
                         <p className="text-sm text-gray-600">Total Students</p>
                       </div>
                       <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
@@ -6857,7 +6955,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
               {/* Subjects Section */}
               <div className={classDetailsTab === "subjects" ? "space-y-4" : "hidden"}>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <h3 className="text-lg font-semibold">Class Subjects</h3>
+                  <h3 className="text-lg font-semibold">Subject Overview</h3>
                   <div className="flex flex-wrap gap-2">
                     <TooltipProvider>
                       <Tooltip>
@@ -6906,6 +7004,55 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </div>
                 </div>
                 
+                {subjectRegisterAvailable && (
+                  <div className="space-y-3 rounded-lg border p-3">
+                    <Button type="button" variant="outline" size="sm"
+                      data-testid="toggle-senior-subject-register"
+                      aria-expanded={subjectRegisterOpen}
+                      disabled={!registerSession || registerAcademicInfo.isError}
+                      onClick={() => setOpenSubjectRegisterKey(subjectRegisterOpen ? "" : subjectRegisterKey)}>
+                      {subjectRegisterOpen ? "Close Subject Register" : "Manage Optional Subjects"}
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      {registerAcademicInfo.isError ? "Unable to load the academic session." :
+                        registerAcademicInfo.isLoading ? "Checking academic session…" :
+                        registerSession ? `Current academic session: ${registerSession}` : "Set the school's current academic session before registering optional subjects."}
+                    </p>
+                    {registerAcademicInfo.isError && (
+                      <Button variant="outline" size="sm" onClick={() => void registerAcademicInfo.refetch()}>Retry session</Button>
+                    )}
+                    {subjectRegisterOpen && (
+                      subjectRegisterStudentsQuery.isError ? (
+                        <div role="alert" className="rounded-md border p-3 text-sm">
+                          Unable to load the class register.
+                          <Button variant="outline" size="sm" className="ml-2" onClick={() => void subjectRegisterStudentsQuery.refetch()}>Retry</Button>
+                        </div>
+                      ) : !subjectRegisterStudentsQuery.isSuccess ? (
+                        <div role="status" aria-label="Loading class register" className="space-y-2 rounded-md border p-3">
+                          {[0, 1, 2].map(i => <div key={i} className="h-5 w-full rounded bg-muted animate-pulse motion-reduce:animate-none" />)}
+                        </div>
+                      ) : (
+                        <SeniorSubjectRegistration
+                          key={subjectRegisterKey}
+                          classId={registerClassId}
+                          session={registerSession}
+                          students={subjectRegisterStudentsQuery.data}
+                          onSaved={() => {
+                            // Refresh the class subjects, score rosters and report validation data.
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/classes', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/report-subjects', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/roster', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress', registerClassId] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/subjects'] });
+                            void queryClient.invalidateQueries({ queryKey: ['/api/teacher/score-entry'] });
+                          }}
+                        />
+                      )
+                    )}
+                  </div>
+                )}
+
                 {/* Display current subjects */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {selectedClassSubjects.map((subject) => (

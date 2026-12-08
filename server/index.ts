@@ -231,7 +231,107 @@ async function runMigrations() {
       -- can apply the 'new' rate for that term even after the flip has occurred.
       ALTER TABLE students ADD COLUMN IF NOT EXISTS student_type_flipped_term VARCHAR(50);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS student_type_flipped_session VARCHAR(20);
-      -- Task #234: sub-admin name-change approval workflow.
+      -- Mark one active report per student/class/term/session; do NOT delete older records.
+      ALTER TABLE generated_report_cards ADD COLUMN IF NOT EXISTS is_current BOOLEAN NOT NULL DEFAULT FALSE;
+      WITH ordered AS (
+        SELECT id, ROW_NUMBER() OVER (
+          PARTITION BY student_id, class_id, term, session
+          ORDER BY generated_at DESC NULLS LAST, id DESC
+        ) AS rn FROM generated_report_cards
+      )
+      UPDATE generated_report_cards AS report
+        SET is_current = (ordered.rn = 1)
+        FROM ordered WHERE report.id = ordered.id AND report.is_current IS DISTINCT FROM (ordered.rn = 1);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_generated_report
+        ON generated_report_cards (student_id, class_id, term, session) WHERE is_current = TRUE;
+
+      -- Selected comments are kept separate from mutable assessments and are
+      -- copied as full text into immutable report snapshots at issue/revision.
+      CREATE TABLE IF NOT EXISTS student_report_comments (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        term VARCHAR(20) NOT NULL,
+        session VARCHAR(20) NOT NULL,
+        teacher_comment_id VARCHAR(20),
+        principal_comment_id VARCHAR(20),
+        teacher_updated_by UUID REFERENCES users(id),
+        principal_updated_by UUID REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_student_report_comment_period
+        ON student_report_comments (student_id, class_id, term, session);
+      -- Official issued reports: store immutable versioned copies of what students saw.
+      -- Existing generated reports remain legacy records and are not silently
+      -- backfilled with today's grades (which might differ from original grades).
+      CREATE TABLE IF NOT EXISTS report_card_versions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        report_card_id UUID NOT NULL REFERENCES generated_report_cards(id),
+        version INTEGER NOT NULL CHECK (version >= 1),
+        is_current BOOLEAN NOT NULL DEFAULT TRUE,
+        reason TEXT NOT NULL,
+        snapshot JSONB NOT NULL,
+        issued_by UUID NOT NULL REFERENCES users(id),
+        issued_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_report_card_versions_report_version
+        ON report_card_versions (report_card_id, version);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_report_card_versions_current
+        ON report_card_versions (report_card_id) WHERE is_current = TRUE;
+      CREATE OR REPLACE FUNCTION prevent_report_card_version_edits() RETURNS TRIGGER
+        LANGUAGE plpgsql AS $report_audit$
+      BEGIN
+        IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'Issued report versions cannot be deleted';
+        END IF;
+        IF NEW.report_card_id IS DISTINCT FROM OLD.report_card_id
+          OR NEW.version IS DISTINCT FROM OLD.version
+          OR NEW.reason IS DISTINCT FROM OLD.reason
+          OR NEW.snapshot IS DISTINCT FROM OLD.snapshot
+          OR NEW.issued_by IS DISTINCT FROM OLD.issued_by
+          OR NEW.issued_at IS DISTINCT FROM OLD.issued_at
+          OR (OLD.is_current = FALSE AND NEW.is_current = TRUE)
+        THEN
+          RAISE EXCEPTION 'Issued report version contents are immutable';
+        END IF;
+        RETURN NEW;
+      END;
+      $report_audit$;
+      DROP TRIGGER IF EXISTS trg_report_card_versions_immutable ON report_card_versions;
+      CREATE TRIGGER trg_report_card_versions_immutable
+        BEFORE UPDATE OR DELETE ON report_card_versions
+        FOR EACH ROW EXECUTE FUNCTION prevent_report_card_version_edits();
+
+      -- Session-specific subject classification: changing 2026/2027 must not affect 2025/2026.
+      CREATE TABLE IF NOT EXISTS class_subject_session_settings (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id UUID NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        session VARCHAR(20) NOT NULL,
+        is_optional BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_class_subject_session_settings
+        ON class_subject_session_settings (class_id, subject_id, session);
+      -- Only optional subjects are held in student_subject_registrations.subject_ids.
+      -- Mandatory subjects are automatically required for all SS2/SS3 students.
+      -- Report integrity: explicit per-student subject registration for SS2/SS3.
+      -- Idempotent and non-destructive; existing assessments/reports remain untouched.
+      CREATE TABLE IF NOT EXISTS student_subject_registrations (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        session VARCHAR(20) NOT NULL,
+        subject_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        updated_by UUID REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_student_subject_registrations_student_class_session
+        ON student_subject_registrations (student_id, class_id, session);
+            -- Task #234: sub-admin name-change approval workflow.
       -- Sub-admins cannot apply name edits directly; requests queue here for Main Admin review.
       CREATE TABLE IF NOT EXISTS student_name_change_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -346,6 +446,11 @@ app.use('/api', (_req, res, next) => {
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
   next();
+});
+
+// Reachability only: no database queries, authentication, or private data.
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'sowa' });
 });
 
 (async () => {

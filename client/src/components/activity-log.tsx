@@ -63,6 +63,8 @@ const ACTION_LABELS: Record<string, string> = {
   save_score: "Saved score",
   delete_score: "Deleted score",
   upload_scores: "Uploaded scores (Excel)",
+  classify_senior_subject: "Classified SS2/SS3 subject as mandatory or optional",
+  register_optional_subject: "Updated optional-subject student register",
   // Students
   create_student: "Created student",
   update_student: "Edited student",
@@ -242,7 +244,8 @@ export function ActivityLog() {
     queryFn: () => apiRequest(`/api/admin/activity-logs?${params.toString()}`),
   });
 
-  const totalPages = data ? Math.max(1, Math.ceil(data.total / pageSize)) : 1;
+  const invalidResponse = !!data && (!Array.isArray(data.logs) || !Number.isFinite(data.total));
+  const totalPages = data && !invalidResponse ? Math.max(1, Math.ceil(data.total / pageSize)) : 1;
 
   return (
     <Card data-testid="card-activity-log">
@@ -341,7 +344,7 @@ export function ActivityLog() {
               <div key={i} className="h-10 w-full bg-muted animate-pulse rounded" />
             ))}
           </div>
-        ) : error ? (
+        ) : error || invalidResponse ? (
           <div className="text-center py-10 text-destructive">
             <AlertCircle className="h-8 w-8 mx-auto mb-2 opacity-60" />
             <p className="text-sm">Failed to load the activity log.</p>
@@ -415,7 +418,7 @@ export function ActivityLog() {
         )}
 
         {/* Pagination */}
-        {data && data.total > 0 && (
+        {data && !invalidResponse && data.total > 0 && (
           <div className="flex items-center justify-between text-sm">
             <span className="text-muted-foreground">
               {data.total} entries · page {page} of {totalPages}

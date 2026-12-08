@@ -60,6 +60,9 @@ async function initializeFirebase() {
 
 // Start initialization immediately
 _initPromise = initializeFirebase();
+// Firebase is optional for the HTTP portal. Route-level imports can start it
+// without blocking rendering or producing an unhandled bootstrap rejection.
+void _initPromise.catch(() => {});
 
 // Helper to ensure Firebase is ready before use
 export async function ensureFirebaseReady(): Promise<void> {

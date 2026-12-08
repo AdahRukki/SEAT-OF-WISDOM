@@ -20,12 +20,20 @@
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
     
     <!-- Google Analytics -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-2TBCEHSG1L"></script>
     <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', 'G-2TBCEHSG1L');
+      // Analytics is not part of the critical rendering path. Do not load it
+      // on private portal pages or password-reset URLs.
+      window.addEventListener('load', function () {
+        if (/^\/portal(?:\/|$)|^\/reset-password(?:\/|$)/.test(location.pathname)) return;
+        window.dataLayer = window.dataLayer || [];
+        function gtag(){dataLayer.push(arguments);}
+        gtag('js', new Date());
+        gtag('config', 'G-2TBCEHSG1L');
+        var analytics = document.createElement('script');
+        analytics.async = true;
+        analytics.src = 'https://www.googletagmanager.com/gtag/js?id=G-2TBCEHSG1L';
+        document.head.appendChild(analytics);
+      }, { once: true });
     </script>
   </head>
   <body>
@@ -88,7 +96,7 @@
             steps.push(
               caches.keys()
                 .then(function (names) {
-                  return Promise.all(names.map(function (n) { return caches.delete(n); }));
+                  return Promise.all(names.filter(function(n) { return n.indexOf('sowa-') === 0 && n.indexOf('-private-') === -1; }).map(function (n) { return caches.delete(n); }));
                 })
                 .catch(function () {})
             );
@@ -118,7 +126,7 @@
               // Already tried once this session and it didn't help.
               showMessage(
                 'Something went wrong loading the app.',
-                'Please close this tab and reopen the site. If the problem continues, clear this site\u2019s data in your browser settings.'
+                'The application could not start. Your unsynchronised work is preserved. Please report this error to the administrator.'
               );
               return;
             }
@@ -129,6 +137,17 @@
         }
 
         window.__sowaRecover = recover;
+        // A runtime exception is not repaired by wiping caches. Preserve the
+        // actual error and local work instead of sending users into reload loops.
+        window.addEventListener('error', function (event) {
+          if (window.__APP_BOOTED__ || !event.message) return;
+          showMessage('The app could not start.', 'Your unsynchronised work is preserved.');
+          var detail = document.createElement('p');
+          detail.style.cssText = 'font:14px system-ui;text-align:center;overflow-wrap:anywhere;padding:16px;';
+          detail.textContent = event.message;
+          document.getElementById('root').appendChild(detail);
+          window.__APP_START_ERROR__ = true;
+        });
 
         // 1) Failed loads of same-origin scripts/styles (e.g. 404 on stale hashed
         //    bundles). Resource errors don't bubble, so listen in capture phase.
@@ -136,7 +155,7 @@
           var t = e.target;
           if (!t || !t.tagName) return;
           var tag = t.tagName.toUpperCase();
-          if (tag !== 'SCRIPT' && tag !== 'LINK') return;
+          if (tag !== 'SCRIPT' && !(tag === 'LINK' && t.rel === 'stylesheet')) return;
           var src = t.src || t.href || '';
           // Ignore third-party resources (e.g. analytics) failing to load.
           if (src && src.indexOf(window.location.origin) !== 0) return;
@@ -154,8 +173,18 @@
 
         // 3) Watchdog: the app never rendered past the initial spinner.
         setTimeout(function () {
-          if (!window.__APP_BOOTED__) recover();
-        }, 15000);
+          if (!window.__APP_BOOTED__ && !window.__APP_START_ERROR__) {
+            showMessage('The app is taking longer to load.', 'Your offline work is preserved. Check the connection and try reloading.');
+            var retry = document.createElement('button');
+            retry.textContent = 'Retry loading';
+            retry.style.cssText = 'display:block;margin:16px auto;padding:12px 20px;border:0;border-radius:8px;background:#2563eb;color:white;font:600 15px system-ui;';
+            retry.onclick = function () {
+              try { sessionStorage.removeItem(GUARD_KEY); } catch (e) {}
+              recover();
+            };
+            document.getElementById('root').appendChild(retry);
+          }
+        }, 30000);
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>

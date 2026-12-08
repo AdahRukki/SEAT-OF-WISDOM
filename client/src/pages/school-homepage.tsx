@@ -54,7 +54,7 @@ interface NewsItem {
 
 function NewsExcerptSection() {
   const { data: newsItems = [] } = useQuery<NewsItem[]>({
-    queryKey: ["/api/news"],
+    queryKey: ["/api/news?limit=6"],
   });
 
   const latestNews = newsItems.slice(0, 6);
@@ -78,7 +78,7 @@ function NewsExcerptSection() {
             <Link key={item.id} href={`/news/${item.id}`}>
               <div className="relative group overflow-hidden rounded-lg shadow-lg cursor-pointer h-80" data-testid={`card-news-preview-${item.id}`}>
                 <img 
-                  src={item.imageUrl || classroomImage3}
+                  loading="lazy" decoding="async" src={item.imageUrl || classroomImage3}
                   alt={item.title}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                 />
@@ -274,7 +274,7 @@ export default function SchoolHomepage() {
             <div className="relative">
               <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl overflow-hidden">
                 <img 
-                  src={sch_2_pic} 
+                  fetchPriority="high" decoding="async" src={sch_2_pic} 
                   alt="Seat of Wisdom Academy campus" 
                   className="w-full h-64 object-cover"
                   data-testid="img-school-hero"
@@ -383,7 +383,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-nursery">
               <div className="relative h-64 md:h-48">
                 <img 
-                  src={ChatGPT_Image_Nov_13__2025__08_01_22_PM} 
+                  loading="lazy" decoding="async" src={ChatGPT_Image_Nov_13__2025__08_01_22_PM} 
                   alt="Nursery students learning" 
                   className="w-full h-full object-cover object-center md:object-top"
                 />
@@ -413,7 +413,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-primary">
               <div className="relative h-64 md:h-48">
                 <img 
-                  src={ChatGPT_Image_Nov_13__2025__08_01_18_PM} 
+                  loading="lazy" decoding="async" src={ChatGPT_Image_Nov_13__2025__08_01_18_PM} 
                   alt="Primary students in classroom" 
                   className="w-full h-full object-cover object-center md:object-top"
                 />
@@ -442,7 +442,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-secondary">
               <div className="relative h-48">
                 <img 
-                  src={image_2} 
+                  loading="lazy" decoding="async" src={image_2} 
                   alt="Secondary students studying" 
                   className="w-full h-full object-cover object-top"
                 />
@@ -599,7 +599,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-activity-1">
               <div className="relative h-48">
                 <img 
-                  src={sportsImage1} 
+                  loading="lazy" decoding="async" src={sportsImage1} 
                   alt="Students playing sports" 
                   className="w-full h-full object-cover"
                 />
@@ -620,7 +620,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-activity-2">
               <div className="relative h-48">
                 <img 
-                  src={sportsImage2} 
+                  loading="lazy" decoding="async" src={sportsImage2} 
                   alt="Music and arts activities" 
                   className="w-full h-full object-cover"
                 />
@@ -641,7 +641,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-activity-3">
               <div className="relative h-48">
                 <img 
-                  src={sportsImage3} 
+                  loading="lazy" decoding="async" src={sportsImage3} 
                   alt="Academic competitions" 
                   className="w-full h-full object-cover"
                 />
@@ -662,7 +662,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-activity-4">
               <div className="relative h-48">
                 <img 
-                  src={sportsImage4} 
+                  loading="lazy" decoding="async" src={sportsImage4} 
                   alt="Leadership activities" 
                   className="w-full h-full object-cover"
                 />
@@ -699,7 +699,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-facility-1">
               <div className="relative h-48">
                 <img 
-                  src={libraryCardImage} 
+                  loading="lazy" decoding="async" src={libraryCardImage} 
                   alt="School library" 
                   className="w-full h-full object-cover"
                 />
@@ -720,7 +720,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-facility-2">
               <div className="relative h-48">
                 <img 
-                  src={images__4_} 
+                  loading="lazy" decoding="async" src={images__4_} 
                   alt="Science laboratory" 
                   className="w-full h-full object-cover"
                 />
@@ -742,7 +742,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-facility-3">
               <div className="relative h-48">
                 <img 
-                  src={libraryImage2} 
+                  loading="lazy" decoding="async" src={libraryImage2} 
                   alt="Computer laboratory" 
                   className="w-full h-full object-cover"
                 />
@@ -765,7 +765,7 @@ export default function SchoolHomepage() {
             <Card className="hover:shadow-lg transition-shadow overflow-hidden" data-testid="card-facility-4">
               <div className="relative h-48">
                 <img 
-                  src={labImage2} 
+                  loading="lazy" decoding="async" src={labImage2} 
                   alt="Multi-purpose hall" 
                   className="w-full h-full object-cover"
                 />

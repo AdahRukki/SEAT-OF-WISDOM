@@ -1,5 +1,6 @@
 import { loadReportPeriodSubjects, loadPreservedSubjectReport } from "./report-subject-history";
 import { formatStudentName } from "../shared/student-name";
+import { mergeConfirmedZeroMask } from "../shared/score-completion";
 import { planStatementImport, creditDateKey, type StatementCredit, type SkippedStatementCredit } from "./statement-import-dedupe";
 import { setHistoryContext, authorizeStudentMutation, lockHistorySchools, claimHistoryCommand, type HistoryContext, StudentHistoryError } from './student-history';
 import { summarizeTuition } from "../shared/tuition-summary";
@@ -12,10 +13,14 @@ import {
   classes,
   subjects,
   classSubjects,
+  classSubjectSessionSettings,
+  studentSubjectRegistrations,
+  studentReportComments,
   assessments,
   attendance,
   reportCardTemplates,
   generatedReportCards,
+  reportCardVersions,
   promotionRecords,
   feeTypes,
   tuitionClassAmounts,
@@ -106,6 +111,7 @@ import {
   calculateGrade
 } from "@shared/schema";
 import { db } from "./db";
+import { resolveReportCommentClassCode, validateReportCommentId } from "@shared/report-comment-policy";
 import { eq, and, or, asc, desc, sql, inArray, ne, isNotNull, isNull, gte, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import bcrypt from "bcrypt";
@@ -156,13 +162,14 @@ export interface IStorage {
   getStudentsByClass(classId: string): Promise<StudentWithDetails[]>;
   getStudentByUserId(userId: string): Promise<StudentWithDetails | undefined>;
   getAllStudentsWithDetails(schoolId?: string): Promise<StudentWithDetails[]>;
-  getClassSubjects(classId: string): Promise<(Subject & { customName: string | null })[]>;
+  getClassSubjects(classId: string, session?: string): Promise<(Subject & { customName: string | null; isOptional: boolean })[]>;
   updateClassSubjectCustomName(classId: string, subjectId: string, customName: string | null): Promise<void>;
   updateClassIgnoreAttendance(classId: string, ignoreAttendance: boolean): Promise<void>;
   getClassAssessments(classId: string, subjectId: string, term: string, session: string): Promise<(Assessment & { student: StudentWithDetails })[]>;
   
   // Assessment operations
-  createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment>;
+  getScoreSubjectRegistration(classId: string, subjectId: string, session: string): Promise<{ isOptional: boolean; studentIds: string[] }>;
+  createOrUpdateAssessment(assessmentData: InsertAssessment, explicitScores?: boolean): Promise<Assessment>;
   deleteAssessment(assessmentId: string): Promise<void>;
   getStudentAssessments(studentId: string, term: string, session: string, classId?: string): Promise<(Assessment & { subject: Subject })[]>;
   getAssessmentsByClassTermSession(classId: string, term: string, session: string): Promise<(Assessment & { subject: Subject })[]>;
@@ -181,7 +188,7 @@ export interface IStorage {
   
   // News operations
   createNews(newsData: InsertNews): Promise<News>;
-  getAllNews(): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]>;
+  getAllNews(limit?: number): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]>;
   getAllPublishedNews(): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]>;
   deleteNews(newsId: string): Promise<void>;
   
@@ -372,7 +379,7 @@ export interface IStorage {
   getStudentAttendance(studentId: string, term?: string, session?: string): Promise<Attendance[]>;
   getClassAttendance(classId: string, term: string, session: string): Promise<(Attendance & { student: StudentWithDetails })[]>;
   upsertAttendance(attendanceData: InsertAttendance): Promise<Attendance>;
-  getAttendanceByStudent(studentId: string, term: string, session: string): Promise<Attendance | undefined>;
+  getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined>;
 
   // Report Card operations
   getAllGeneratedReportCards(schoolId?: string): Promise<GeneratedReportCard[]>;
@@ -872,14 +879,19 @@ export class DatabaseStorage implements IStorage {
   }
 
   async removeSubjectFromClass(classId: string, subjectId: string): Promise<void> {
-    // Unassign the subject only. Assessments are historical academic records
-    // and must survive changes to class subject assignments.
-    await db.delete(classSubjects).where(
-      and(
-        eq(classSubjects.classId, classId),
-        eq(classSubjects.subjectId, subjectId)
-      )
-    );
+    // Never delete academic records when a subject is removed from a class.
+    // Refuse removal until an admin has reconciled its historical scores.
+    const [existingScore] = await db.select({ id: assessments.id }).from(assessments).where(and(
+      eq(assessments.classId, classId),
+      eq(assessments.subjectId, subjectId),
+    )).limit(1);
+    if (existingScore) {
+      throw new Error("Cannot remove a subject with recorded scores. Existing results must be preserved.");
+    }
+    await db.delete(classSubjects).where(and(
+      eq(classSubjects.classId, classId),
+      eq(classSubjects.subjectId, subjectId),
+    ));
   }
 
   async getAllSchools(): Promise<School[]> {
@@ -902,6 +914,7 @@ export class DatabaseStorage implements IStorage {
         lastName: users.lastName,
         role: users.role,
         schoolId: users.schoolId,
+        assignedClassId: users.assignedClassId,
         isActive: users.isActive,
         permissions: users.permissions,
         createdAt: users.createdAt,
@@ -1054,12 +1067,58 @@ export class DatabaseStorage implements IStorage {
 
 
 
-  async createOrUpdateAssessment(assessmentData: InsertAssessment): Promise<Assessment> {
+  async getScoreSubjectRegistration(classId: string, subjectId: string, session: string, connection: Pick<typeof db, "select"> = db): Promise<{ isOptional: boolean; studentIds: string[] }> {
+    const [cls] = await connection.select({ name: classes.name }).from(classes)
+      .where(eq(classes.id, classId)).limit(1);
+    if (!cls) throw new Error("Class not found");
+    if (!(/-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls.name))) {
+      return { isOptional: false, studentIds: [] };
+    }
+    const [rule] = await connection.select({ isOptional: classSubjectSessionSettings.isOptional })
+      .from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.subjectId, subjectId),
+        eq(classSubjectSessionSettings.session, session),
+      )).limit(1);
+    if (!rule?.isOptional) return { isOptional: false, studentIds: [] };
+    const selections = await connection.select({
+      studentId: studentSubjectRegistrations.studentId,
+      subjectIds: studentSubjectRegistrations.subjectIds,
+    }).from(studentSubjectRegistrations).where(and(
+      eq(studentSubjectRegistrations.classId, classId),
+      eq(studentSubjectRegistrations.session, session),
+    ));
+    return {
+      isOptional: true,
+      studentIds: selections.filter(row => row.subjectIds.includes(subjectId)).map(row => row.studentId),
+    };
+  }
+
+  async createOrUpdateAssessment(assessmentData: InsertAssessment, explicitScores = false): Promise<Assessment> {
+    return db.transaction(async tx => {
+      // Serialise the natural assessment key across devices/replays without
+      // changing existing records or requiring a destructive uniqueness migration.
+      const key = JSON.stringify([assessmentData.studentId,assessmentData.subjectId,assessmentData.term,assessmentData.session]);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`);
+    const [assignedSubject] = await tx.select({ id: classSubjects.id }).from(classSubjects)
+      .where(and(
+        eq(classSubjects.classId, assessmentData.classId),
+        eq(classSubjects.subjectId, assessmentData.subjectId),
+      )).limit(1);
+    if (!assignedSubject) {
+      throw new Error("This subject is not assigned to the selected class. Scores were not changed.");
+    }
+    const eligibility = await this.getScoreSubjectRegistration(
+      assessmentData.classId, assessmentData.subjectId, assessmentData.session, tx,
+    );
+    if (eligibility.isOptional && !eligibility.studentIds.includes(assessmentData.studentId)) {
+      throw new Error("Student is not registered for this optional SS2/SS3 subject. Register the student before recording or correcting scores.");
+    }
     console.log("[DEBUG] Storage createOrUpdateAssessment called with:", assessmentData);
     console.log("[DEBUG] ClassId specifically:", assessmentData.classId);
     
     // Check if assessment already exists
-    const [existing] = await db
+    const [existing] = await tx
       .select()
       .from(assessments)
       .where(
@@ -1083,7 +1142,7 @@ export class DatabaseStorage implements IStorage {
           //    student+session says they were promoted FROM the stored class, keep it —
           //    even if the school's session hasn't been advanced yet (promotion happens
           //    at end of Third Term, before the session rolls over).
-          const [ledger] = await db
+          const [ledger] = await tx
             .select({ id: promotionRecords.id })
             .from(promotionRecords)
             .where(
@@ -1098,11 +1157,11 @@ export class DatabaseStorage implements IStorage {
             classIdToStore = existing.classId;
           } else {
             // 2) Otherwise, still never re-file scores from a PAST session.
-            const [cls] = await db
+            const [cls] = await tx
               .select({ schoolId: classes.schoolId })
               .from(classes)
               .where(eq(classes.id, existing.classId));
-            const info = await this.getCurrentAcademicInfo(cls?.schoolId);
+            const info = await this.getCurrentAcademicInfo(cls?.schoolId, tx);
             if (!info.currentSession || existing.session !== info.currentSession) {
               classIdToStore = existing.classId; // past session: keep original class
             }
@@ -1114,27 +1173,29 @@ export class DatabaseStorage implements IStorage {
 
       // MERGE new values with existing values - only update fields that have real values
       // This fixes the bug where editing one field (e.g., CA2) would clear others (CA1, Exam)
-      const mergedFirstCA = (assessmentData.firstCA !== undefined && assessmentData.firstCA !== null && Number(assessmentData.firstCA) > 0) 
-        ? Number(assessmentData.firstCA) 
-        : existing.firstCA;
-      const mergedSecondCA = (assessmentData.secondCA !== undefined && assessmentData.secondCA !== null && Number(assessmentData.secondCA) > 0) 
-        ? Number(assessmentData.secondCA) 
-        : existing.secondCA;
-      const mergedExam = (assessmentData.exam !== undefined && assessmentData.exam !== null && Number(assessmentData.exam) > 0) 
-        ? Number(assessmentData.exam) 
-        : existing.exam;
+      // Zero is a legitimate score; only omitted/null fields keep their existing value.
+      const mergedFirstCA = assessmentData.firstCA == null ? existing.firstCA : Number(assessmentData.firstCA);
+      const mergedSecondCA = assessmentData.secondCA == null ? existing.secondCA : Number(assessmentData.secondCA);
+      const mergedExam = assessmentData.exam == null ? existing.exam : Number(assessmentData.exam);
+      if ([mergedFirstCA, mergedSecondCA, mergedExam].some(v => v != null && !Number.isInteger(Number(v))) ||
+          Number(mergedFirstCA) < 0 || Number(mergedFirstCA) > 20 ||
+          Number(mergedSecondCA) < 0 || Number(mergedSecondCA) > 20 ||
+          Number(mergedExam) < 0 || Number(mergedExam) > 60) {
+        throw new Error('CA1/CA2 must be 0–20 and exam must be 0–60');
+      }
       
       const total = Number(mergedFirstCA || 0) + Number(mergedSecondCA || 0) + Number(mergedExam || 0);
-      const grade = total >= 75 ? 'A' : total >= 50 ? 'C' : total >= 40 ? 'P' : 'F';
+      const grade = calculateGrade(total).grade;
 
       // Update existing assessment with merged values
-      const [updated] = await db
+      const [updated] = await tx
         .update(assessments)
         .set({
           classId: classIdToStore,
           firstCA: mergedFirstCA,
           secondCA: mergedSecondCA,
           exam: mergedExam,
+          confirmedZeroMask: mergeConfirmedZeroMask(existing, assessmentData, explicitScores),
           total,
           grade,
           updatedAt: new Date()
@@ -1149,21 +1210,31 @@ export class DatabaseStorage implements IStorage {
       return updated;
     } else {
       // For new assessments, use the provided values
-      const total = Number(assessmentData.firstCA || 0) + 
-                    Number(assessmentData.secondCA || 0) + 
-                    Number(assessmentData.exam || 0);
-      const grade = total >= 75 ? 'A' : total >= 50 ? 'C' : total >= 40 ? 'P' : 'F';
+      const ca1 = Number(assessmentData.firstCA ?? 0);
+      const ca2 = Number(assessmentData.secondCA ?? 0);
+      const examMark = Number(assessmentData.exam ?? 0);
+      if (![ca1, ca2, examMark].every(Number.isInteger) ||
+          ca1 < 0 || ca1 > 20 || ca2 < 0 || ca2 > 20 || examMark < 0 || examMark > 60) {
+        throw new Error('CA1/CA2 must be 0–20 and exam must be 0–60');
+      }
+      const total = ca1 + ca2 + examMark;
+      const grade = calculateGrade(total).grade;
       // Create new assessment
-      const [assessment] = await db
+      const [assessment] = await tx
         .insert(assessments)
         .values({
           ...assessmentData,
+          firstCA: assessmentData.firstCA ?? null,
+          secondCA: assessmentData.secondCA ?? null,
+          exam: assessmentData.exam ?? null,
+          confirmedZeroMask: mergeConfirmedZeroMask(undefined, assessmentData, explicitScores),
           total,
           grade
         })
         .returning();
       return assessment;
     }
+    });
   }
 
   async deleteAssessment(assessmentId: string): Promise<void> {
@@ -1187,21 +1258,40 @@ export class DatabaseStorage implements IStorage {
       .leftJoin(subjects, eq(assessments.subjectId, subjects.id))
       .where(and(...conditions));
 
-    // Filter to only include subjects currently assigned to the class
+    // Mandatory subjects always belong to SS2/SS3 students. Registration
+    // contains OPTIONAL subject IDs only. Keep legacy scored elective results
+    // visible when no optional registration exists for an old academic session.
     if (classId) {
-      const assignedSubjects = await db
-        .select({ subjectId: classSubjects.subjectId })
-        .from(classSubjects)
-        .where(eq(classSubjects.classId, classId));
-      
-      const assignedSubjectIds = new Set(assignedSubjects.map(s => s.subjectId));
-      
+      const [cls] = await db.select({ name: classes.name }).from(classes).where(eq(classes.id, classId)).limit(1);
+      const isSenior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls?.name || '');
+      const subjectLinks = await db.select({ subjectId: classSubjects.subjectId })
+        .from(classSubjects).where(eq(classSubjects.classId, classId));
+      const optionalRules = isSenior ? await db.select({ subjectId: classSubjectSessionSettings.subjectId })
+        .from(classSubjectSessionSettings).where(and(
+          eq(classSubjectSessionSettings.classId, classId),
+          eq(classSubjectSessionSettings.session, session),
+          eq(classSubjectSessionSettings.isOptional, true),
+        )) : [];
+      const optionalIds = new Set(optionalRules.map(r => r.subjectId));
+      const subjectMap = new Map(subjectLinks.map(r => [r.subjectId, optionalIds.has(r.subjectId)]));
+      const [registration] = isSenior ? await db.select().from(studentSubjectRegistrations).where(and(
+        eq(studentSubjectRegistrations.studentId, studentId),
+        eq(studentSubjectRegistrations.classId, classId),
+        eq(studentSubjectRegistrations.session, session),
+      )).limit(1) : [undefined];
+      const selectedOptionalIds = new Set(registration?.subjectIds ?? []);
       return assessmentData
-        .filter(({ assessments: assessment }) => assignedSubjectIds.has(assessment.subjectId))
-        .map(({ assessments: assessment, subjects: subject }) => ({
-          ...assessment,
-          subject: subject!
-        }));
+        .filter(({ assessments: row }) =>
+          subjectMap.has(row.subjectId) && (
+            !isSenior || !subjectMap.get(row.subjectId) ||
+            (registration
+              ? (selectedOptionalIds.has(row.subjectId) ||
+                // Never hide legacy marked optional scores before an admin reconciles registration.
+                [row.firstCA, row.secondCA, row.exam].some(v => Number(v ?? 0) > 0))
+              : true)
+          )
+        )
+        .map(({ assessments: row, subjects: subject }) => ({ ...row, subject: subject! }));
     }
 
     return assessmentData.map(({ assessments: assessment, subjects: subject }) => ({
@@ -1315,17 +1405,22 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
-  async getClassSubjects(classId: string): Promise<(Subject & { customName: string | null })[]> {
-    const subjectsData = await db
-      .select()
-      .from(subjects)
-      .innerJoin(classSubjects, eq(subjects.id, classSubjects.subjectId))
-      .where(eq(classSubjects.classId, classId));
-
+  async getClassSubjects(classId: string, session?: string): Promise<(Subject & { customName: string | null; isOptional: boolean })[]> {
+    const [subjectsData, sessionRules] = await Promise.all([
+      db.select().from(subjects).innerJoin(classSubjects, eq(subjects.id, classSubjects.subjectId))
+        .where(eq(classSubjects.classId, classId)),
+      session ? db.select().from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.session, session),
+      )) : Promise.resolve([]),
+    ]);
+    const optionalIds = new Set(sessionRules.filter(r => r.isOptional).map(r => r.subjectId));
     return subjectsData.map(({ subjects: subject, class_subjects: cs }) => ({
       ...subject,
       name: cs.customName ?? subject.name,
       customName: cs.customName ?? null,
+      // Default mandatory. Legacy class-wide flags never change a past session.
+      isOptional: !!session && optionalIds.has(subject.id),
     }));
   }
 
@@ -2632,14 +2727,14 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
-  async getCurrentAcademicInfo(schoolId?: string): Promise<{
+  async getCurrentAcademicInfo(schoolId?: string, connection: Pick<typeof db, "select"> = db): Promise<{
     currentSession: string | null;
     currentTerm: string | null;
   }> {
     try {
       // If schoolId provided, use that school's own term/session
       if (schoolId) {
-        const [school] = await db
+        const [school] = await connection
           .select({ currentTerm: schools.currentTerm, currentSession: schools.currentSession })
           .from(schools)
           .where(eq(schools.id, schoolId));
@@ -2649,12 +2744,12 @@ export class DatabaseStorage implements IStorage {
       }
 
       // Fall back to global active flags
-      const [activeSession] = await db
+      const [activeSession] = await connection
         .select()
         .from(academicSessions)
         .where(eq(academicSessions.isActive, true));
 
-      const [activeTerm] = await db
+      const [activeTerm] = await connection
         .select({
           termName: academicTerms.termName,
           sessionYear: academicSessions.sessionYear
@@ -2867,13 +2962,15 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
-  async getAttendanceByStudent(studentId: string, term: string, session: string): Promise<Attendance | undefined> {
+  async getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined> {
+    const conditions = [
+      eq(attendance.studentId, studentId),
+      eq(attendance.term, term),
+      eq(attendance.session, session),
+    ];
+    if (classId) conditions.push(eq(attendance.classId, classId));
     const result = await db.select().from(attendance)
-      .where(and(
-        eq(attendance.studentId, studentId),
-        eq(attendance.term, term),
-        eq(attendance.session, session)
-      ))
+      .where(and(...conditions))
       .limit(1);
     return result[0];
   }
@@ -2885,24 +2982,26 @@ export class DatabaseStorage implements IStorage {
         .select({ report: generatedReportCards })
         .from(generatedReportCards)
         .innerJoin(classes, eq(generatedReportCards.classId, classes.id))
-        .where(eq(classes.schoolId, schoolId))
+        .where(and(eq(classes.schoolId, schoolId), eq(generatedReportCards.isCurrent, true)))
         .orderBy(desc(generatedReportCards.generatedAt));
       return result.map(r => r.report);
     }
-    return await db.select().from(generatedReportCards).orderBy(desc(generatedReportCards.generatedAt));
+    return await db.select().from(generatedReportCards)
+      .where(eq(generatedReportCards.isCurrent, true))
+      .orderBy(desc(generatedReportCards.generatedAt));
   }
 
   async getGeneratedReportCardsByStudent(studentId: string): Promise<GeneratedReportCard[]> {
     return await db.select()
       .from(generatedReportCards)
-      .where(eq(generatedReportCards.studentId, studentId))
+      .where(and(eq(generatedReportCards.studentId, studentId), eq(generatedReportCards.isCurrent, true)))
       .orderBy(desc(generatedReportCards.generatedAt));
   }
 
   async getGeneratedReportCardsByClass(classId: string): Promise<GeneratedReportCard[]> {
     return await db.select()
       .from(generatedReportCards)
-      .where(eq(generatedReportCards.classId, classId))
+      .where(and(eq(generatedReportCards.classId, classId), eq(generatedReportCards.isCurrent, true)))
       .orderBy(desc(generatedReportCards.generatedAt));
   }
 
@@ -2914,20 +3013,39 @@ export class DatabaseStorage implements IStorage {
         eq(generatedReportCards.classId, classId),
         eq(generatedReportCards.term, term),
         eq(generatedReportCards.session, session),
+        eq(generatedReportCards.isCurrent, true),
       ))
       .limit(1);
     return !!existing;
   }
 
   async createGeneratedReportCard(reportCardData: InsertGeneratedReportCard): Promise<GeneratedReportCard> {
-    const [newReportCard] = await db
-      .insert(generatedReportCards)
-      .values(reportCardData)
-      .returning();
-    return newReportCard;
+    // Re-generation refreshes the one current report; older legacy duplicates
+    // are kept inactive for audit. A partial unique index prevents concurrent
+    // requests from inserting two current rows.
+    const [existing] = await db.select().from(generatedReportCards).where(and(
+      eq(generatedReportCards.studentId, reportCardData.studentId),
+      eq(generatedReportCards.classId, reportCardData.classId),
+      eq(generatedReportCards.term, reportCardData.term),
+      eq(generatedReportCards.session, reportCardData.session),
+      eq(generatedReportCards.isCurrent, true),
+    )).orderBy(desc(generatedReportCards.generatedAt)).limit(1);
+    if (existing) {
+      // Repeated Generate is idempotent. Even issue metadata is preserved.
+      return existing;
+    }
+    // Concurrent creation will be rejected by uq_one_current_generated_report.
+    // The calling API may safely retry if a second request won the race.
+    const [created] = await db.insert(generatedReportCards).values({
+      ...reportCardData, isCurrent: true,
+    }).returning();
+    return created;
   }
 
   async deleteGeneratedReportCard(reportCardId: string): Promise<void> {
+    const [archived] = await db.select({ id: reportCardVersions.id })
+      .from(reportCardVersions).where(eq(reportCardVersions.reportCardId, reportCardId)).limit(1);
+    if (archived) throw new Error("An issued report cannot be deleted. Issue a correction instead.");
     await db.delete(generatedReportCards).where(eq(generatedReportCards.id, reportCardId));
   }
 
@@ -2946,6 +3064,14 @@ export class DatabaseStorage implements IStorage {
     if (term) conditions.push(eq(generatedReportCards.term, term));
     if (session) conditions.push(eq(generatedReportCards.session, session));
 
+    // Bulk clear must never erase a report with an immutable issued version.
+    const target = await db.select({ id: generatedReportCards.id }).from(generatedReportCards)
+      .where(and(...conditions));
+    if (target.length) {
+      const [issued] = await db.select({ id: reportCardVersions.id })
+        .from(reportCardVersions).where(inArray(reportCardVersions.reportCardId, target.map(r => r.id))).limit(1);
+      if (issued) throw new Error("One or more reports have official issued versions. Cannot clear them.");
+    }
     const deleted = await db.delete(generatedReportCards).where(and(...conditions)).returning({ id: generatedReportCards.id });
     return deleted.length;
   }
@@ -2963,6 +3089,13 @@ export class DatabaseStorage implements IStorage {
       .from(classSubjects)
       .leftJoin(subjects, eq(classSubjects.subjectId, subjects.id))
       .where(eq(classSubjects.classId, classId));
+    const optionalRules = await db.select({ subjectId: classSubjectSessionSettings.subjectId })
+      .from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.session, session),
+        eq(classSubjectSessionSettings.isOptional, true),
+      ));
+    const optionalIds = new Set(optionalRules.map(r => r.subjectId));
 
     const preservedReport = await loadPreservedSubjectReport(classId, session, term);
     const assignedSubjects = preservedReport?.subjects ?? (await loadReportPeriodSubjects(classId, session, term)) ?? classSubjectsQuery.map(cs => cs.subject).filter(Boolean) as Subject[];
@@ -2980,37 +3113,50 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    // Check which subjects have complete scores (first CA, second CA, and exam)
-    const subjectsWithCompleteScores = studentAssessments.filter(
-      assessment => 
-        assessment.firstCA !== null && 
-        assessment.secondCA !== null && 
-        assessment.exam !== null
-    );
-
-    const missingSubjects = assignedSubjects
-      .filter(subject => !subjectsWithCompleteScores.find(assessment => assessment.subjectId === subject.id))
-      .map(subject => subject.name);
-
-    // Special validation logic for SS2 and SS3 - they only need 9 subjects
-    const isSSClass = classInfo && (classInfo.name.includes('S.S.S 2') || classInfo.name.includes('S.S.S 3'));
-    const minimumRequiredSubjects = isSSClass ? 9 : assignedSubjects.length;
-    const completedSubjectsCount = subjectsWithCompleteScores.length;
-
-    let hasAllScores: boolean;
-    let adjustedMissingSubjects = missingSubjects;
-    
-    if (isSSClass) {
-      // For SS2/SS3: Pass if they have at least 9 subjects with complete scores
-      hasAllScores = completedSubjectsCount >= minimumRequiredSubjects;
-      // If they have 9+ subjects, ignore missing subjects for validation
-      if (hasAllScores) {
-        adjustedMissingSubjects = [];
-      }
-    } else {
-      // For other classes: Must have all assigned subjects
-      hasAllScores = missingSubjects.length === 0 && assignedSubjects.length > 0;
-    }
+    // SS2/SS3: mandatory subjects always count. Only chosen optionals are required.
+    // Blank subjects that were not chosen never block report generation.
+    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
+    const [registration] = senior ? await db.select().from(studentSubjectRegistrations).where(and(
+      eq(studentSubjectRegistrations.studentId, studentId),
+      eq(studentSubjectRegistrations.classId, classId),
+      eq(studentSubjectRegistrations.session, session),
+    )).limit(1) : [undefined];
+    const selectedOptional = new Set(registration?.subjectIds || []);
+    const requiredSubjects = classSubjectsQuery
+      .filter(row => row.subject != null && (!senior || !optionalIds.has(row.subject.id) || selectedOptional.has(row.subject.id)))
+      .map(row => row.subject!);
+    const unregisteredWithMarks = senior ? classSubjectsQuery
+      .filter(row => row.subject != null && optionalIds.has(row.subject.id) && !selectedOptional.has(row.subject.id))
+      .filter(row => studentAssessments.some(a => a.subjectId === row.subject!.id &&
+        [a.firstCA, a.secondCA, a.exam].some(v => Number(v ?? 0) > 0)))
+      .map(row => "Review unregistered optional subject: " + row.subject!.name) : [];
+    const missingSubjects = requiredSubjects.filter(subject => {
+      const row = studentAssessments.find(a => a.subjectId === subject.id);
+      return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
+        Number(row.firstCA) < 0 || Number(row.firstCA) > 20 ||
+        Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
+        Number(row.exam) < 0 || Number(row.exam) > 60;
+    }).map(subject => subject.name);
+    const commentClassCode = resolveReportCommentClassCode(classId, classInfo?.name || "");
+    const [selectedComments] = await db.select().from(studentReportComments).where(and(
+      eq(studentReportComments.studentId, studentId),
+      eq(studentReportComments.classId, classId),
+      eq(studentReportComments.term, term),
+      eq(studentReportComments.session, session),
+    )).limit(1);
+    const commentMissing = !commentClassCode
+      ? ["Class comment library level not configured"]
+      : [
+          ...(!selectedComments?.teacherCommentId ||
+            !validateReportCommentId(selectedComments.teacherCommentId, commentClassCode, "teacher")
+            ? ["Class Teacher's Comment"] : []),
+          ...(/^(PG|N[123]|KG[123])$/.test(commentClassCode) &&
+            (!selectedComments?.principalCommentId ||
+              !validateReportCommentId(selectedComments.principalCommentId, commentClassCode, "principal"))
+            ? ["Principal's developmental remark"] : []),
+        ];
+    const adjustedMissingSubjects = [...unregisteredWithMarks, ...missingSubjects, ...commentMissing];
+    const hasAllScores = requiredSubjects.length > 0 && adjustedMissingSubjects.length === 0;
 
     // Check attendance data
     const attendanceRecord = await db
@@ -3049,6 +3195,13 @@ export class DatabaseStorage implements IStorage {
       .from(classSubjects)
       .leftJoin(subjects, eq(classSubjects.subjectId, subjects.id))
       .where(eq(classSubjects.classId, classId));
+    const optionalRules = await db.select({ subjectId: classSubjectSessionSettings.subjectId })
+      .from(classSubjectSessionSettings).where(and(
+        eq(classSubjectSessionSettings.classId, classId),
+        eq(classSubjectSessionSettings.session, session),
+        eq(classSubjectSessionSettings.isOptional, true),
+      ));
+    const optionalIds = new Set(optionalRules.map(r => r.subjectId));
 
     const preservedReport = await loadPreservedSubjectReport(classId, session, term);
     const assignedSubjects = preservedReport?.subjects ?? (await loadReportPeriodSubjects(classId, session, term)) ?? classSubjectsQuery.map(cs => cs.subject).filter(Boolean) as Subject[];
@@ -3130,31 +3283,56 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    const isSSClass = classInfo && (classInfo.name.includes('S.S.S 2') || classInfo.name.includes('S.S.S 3'));
-    const minimumRequiredSubjects = isSSClass ? 9 : assignedSubjects.length;
-
+    const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(classInfo?.name || '');
+    const registrations = senior ? await db.select().from(studentSubjectRegistrations).where(and(
+      eq(studentSubjectRegistrations.classId, classId),
+      eq(studentSubjectRegistrations.session, session),
+      inArray(studentSubjectRegistrations.studentId, studentIds),
+    )) : [];
+    const registrationByStudent = new Map(registrations.map(r => [r.studentId, r]));
+    const commentClassCode = resolveReportCommentClassCode(classId, classInfo?.name || "");
+    const comments = await db.select().from(studentReportComments).where(and(
+      eq(studentReportComments.classId, classId),
+      eq(studentReportComments.term, term),
+      eq(studentReportComments.session, session),
+      inArray(studentReportComments.studentId, studentIds),
+    ));
+    const commentsByStudent = new Map(comments.map(c => [c.studentId, c]));
     const results: Record<string, { hasAllScores: boolean; hasAttendance: boolean; missingSubjects: string[] }> = {};
     let ready = 0, partial = 0, incomplete = 0;
 
     for (const student of classStudents) {
       const studentAssessments = allAssessments.filter(a => a.studentId === student.id);
-      const completeAssessments = studentAssessments.filter(
-        a => a.firstCA !== null && a.secondCA !== null && a.exam !== null
-      );
-
-      const missingSubjects = assignedSubjects
-        .filter(subject => !completeAssessments.find(a => a.subjectId === subject.id))
-        .map(subject => subject.name);
-
-      let hasAllScores: boolean;
-      let adjustedMissing = missingSubjects;
-
-      if (isSSClass) {
-        hasAllScores = completeAssessments.length >= minimumRequiredSubjects;
-        if (hasAllScores) adjustedMissing = [];
-      } else {
-        hasAllScores = missingSubjects.length === 0 && assignedSubjects.length > 0;
-      }
+      const selectedOptional = new Set(registrationByStudent.get(student.id)?.subjectIds || []);
+      const requiredSubjects = classSubjectsQuery
+        .filter(row => row.subject != null && (!senior || !optionalIds.has(row.subject.id) || selectedOptional.has(row.subject.id)))
+        .map(row => row.subject!);
+      const unregisteredWithMarks = senior ? classSubjectsQuery
+        .filter(row => row.subject != null && optionalIds.has(row.subject.id) && !selectedOptional.has(row.subject.id))
+        .filter(row => studentAssessments.some(a => a.subjectId === row.subject!.id &&
+          [a.firstCA, a.secondCA, a.exam].some(v => Number(v ?? 0) > 0)))
+        .map(row => "Review unregistered optional subject: " + row.subject!.name) : [];
+      const missingSubjects = requiredSubjects.filter(subject => {
+        const row = studentAssessments.find(a => a.subjectId === subject.id);
+        return !row || [row.firstCA, row.secondCA, row.exam].some(v => v == null) ||
+          Number(row.firstCA) < 0 || Number(row.firstCA) > 20 ||
+          Number(row.secondCA) < 0 || Number(row.secondCA) > 20 ||
+          Number(row.exam) < 0 || Number(row.exam) > 60;
+      }).map(subject => subject.name);
+      const selectedComments = commentsByStudent.get(student.id);
+      const commentMissing = !commentClassCode
+        ? ["Class comment library level not configured"]
+        : [
+            ...(!selectedComments?.teacherCommentId ||
+              !validateReportCommentId(selectedComments.teacherCommentId, commentClassCode, "teacher")
+              ? ["Class Teacher's Comment"] : []),
+            ...(/^(PG|N[123]|KG[123])$/.test(commentClassCode) &&
+              (!selectedComments?.principalCommentId ||
+                !validateReportCommentId(selectedComments.principalCommentId, commentClassCode, "principal"))
+              ? ["Principal's developmental remark"] : []),
+          ];
+      const adjustedMissing = [...unregisteredWithMarks, ...missingSubjects, ...commentMissing];
+      const hasAllScores = requiredSubjects.length > 0 && adjustedMissing.length === 0;
 
       const studentAttendance = allAttendance.find(a => a.studentId === student.id);
       const hasAttendance = !!studentAttendance && studentAttendance.totalDays > 0;
@@ -3162,7 +3340,7 @@ export class DatabaseStorage implements IStorage {
       results[student.id] = { hasAllScores, hasAttendance, missingSubjects: adjustedMissing };
 
       if (hasAllScores) ready++;
-      else if (adjustedMissing.length < subjects.length) partial++;
+      else if (studentAssessments.length > 0) partial++;
       else incomplete++;
     }
 
@@ -3316,6 +3494,7 @@ export class DatabaseStorage implements IStorage {
         firstCA: assessments.firstCA,
         secondCA: assessments.secondCA,
         exam: assessments.exam,
+        confirmedZeroMask: assessments.confirmedZeroMask,
         total: assessments.total,
         grade: assessments.grade,
         remark: assessments.remark,
@@ -3632,8 +3811,8 @@ export class DatabaseStorage implements IStorage {
     return newsItem;
   }
 
-  async getAllNews(): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]> {
-    const result = await db
+  async getAllNews(limit?: number): Promise<(News & { author: Omit<User, 'password' | 'passwordUpdatedAt'> })[]> {
+    const query = db
       .select({
         id: news.id,
         title: news.title,
@@ -3660,6 +3839,7 @@ export class DatabaseStorage implements IStorage {
       .leftJoin(users, eq(news.authorId, users.id))
       .orderBy(desc(news.publishedAt));
 
+    const result = await (limit === undefined ? query : query.limit(limit));
     return result.map(row => ({
       ...row,
       author: row.author as Omit<User, 'password' | 'passwordUpdatedAt'>

@@ -23,9 +23,10 @@ for (const width of [1440, 390]) {
           balance:0,discount:0,discountKnown:false,tuitionSource:'Period-specific class rate',
           historicalDiscountNote:discountNote,paymentCount:1}],
         meta:{hasTuitionFeeType:true,hasGlobalTuition:false,hasScopedTuition:true,historical:true},
+        summary:{totalFees:33000,totalPaid:42000,totalOutstanding:0,actualTuitionCollected:33000,collectionRate:null,studentsOwing:0,tuitionUnverifiedCount:91,tuitionVerifiedCount:310,studentTypeUnverifiedCount:401},
       }}));
       await page.goto(`${schoolURL(schools[0].id)}?tab=finance`);
-      await page.getByText('Details James',{exact:true}).filter({visible:true}).waitFor();
+      await page.getByRole('button',{name:'Data details',exact:true}).waitFor();
       assert.equal(await page.getByText(/401 student types/).count(),0);
       assert.equal(await page.getByText(/91 students have unverified/).count(),0);
       assert.equal(await page.getByText(discountNote,{exact:true}).count(),0);
@@ -39,6 +40,8 @@ for (const width of [1440, 390]) {
       await details.click();
       await page.getByRole('button',{name:'Close data details',exact:true}).press('Escape');
       await page.getByText(/91 students have unverified/).waitFor({state:'hidden'});
+      await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
+      await page.getByText('Details James',{exact:true}).filter({visible:true}).waitFor();
       await page.getByRole('button',{name:'Ledger details',exact:true}).click();
       await page.getByText(/Open a student’s payment details/).waitFor();
       await page.getByRole('heading',{name:'Finance',exact:true}).click();
@@ -71,6 +74,7 @@ for (const width of [1440, 390]) {
         meta: { hasTuitionFeeType: true, hasGlobalTuition: false, hasScopedTuition: true },
       } }));
       await page.goto(`${schoolURL(schools[0].id)}?tab=finance`);
+      await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
       await page.getByText('Filter Unpaid', { exact: true }).filter({ visible: true }).waitFor();
       const status = page.getByRole('combobox', { name: 'Payment Status', exact: true });
       for (const [option, included] of [
@@ -134,9 +138,10 @@ for (const width of [390, 820]) {
       await trigger.click();
       await drawer.getByRole('link', { name: 'Finance', exact: true }).click();
       await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
-      await page.getByText('Fixture Ikpoto', { exact: true }).filter({ visible: true }).first().waitFor();
       await drawer.waitFor({ state: 'hidden' });
       assert.equal(await page.locator('#admin-content').evaluate(element => element === document.activeElement), true);
+      await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
+      await page.getByText('Fixture Ikpoto', { exact: true }).filter({ visible: true }).first().waitFor();
       await noOverflow(page);
       assert.ok(await page.locator('#admin-content').evaluate(element => element.getBoundingClientRect().width) >= width - 1);
       await page.reload();
@@ -156,6 +161,7 @@ test('school changes retain the page and remount school-scoped content; General 
     await page.waitForURL(`**/portal/admin/school/${schools[1].id}?tab=finance`);
     await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
     assert.match(await page.getByRole('combobox', { name: 'School', exact: true }).innerText(), /Bonsaac/);
+    await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
     await page.getByText('Fixture Bonsaac', { exact: true }).filter({ visible: true }).first().waitFor();
     assert.equal(await page.getByText('Fixture Ikpoto', { exact: true }).count(), 0);
     assert.ok(requests.some(req => req.pathname === '/api/admin/students' && req.schoolId === schools[1].id));
@@ -201,7 +207,9 @@ test('student, score, ratings, report cards, payment ledger and reconciliation r
       await side(page).getByRole('link', { name: label, exact: true }).click();
       await page.getByRole('heading', { name: label, exact: true }).waitFor();
     }
+    await page.getByRole('button',{name:'Bank Reconciliation',exact:true}).click();
     await page.getByText('Bank Statement Reconciliation', { exact: true }).waitFor();
+    await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
     await page.getByText('Payment Ledger & Broadsheet', { exact: true }).waitFor();
     await noOverflow(page);
     assert.deepEqual(errors, []);
@@ -249,19 +257,24 @@ for (const width of [1440, 390]) {
       });
       await page.goto(`${schoolURL(schools[0].id)}?tab=finance`);
       await page.getByRole('heading',{name:'Finance',exact:true}).waitFor();
+      await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
       if (width < 640) await page.getByRole('button',{name:'Filters',exact:true}).click();
       await page.getByRole('combobox',{name:'Ledger term',exact:true}).click();
       await page.getByRole('option',{name:'Third Term',exact:true}).click();
       assert.match(await page.getByRole('combobox',{name:'Finance term',exact:true}).innerText(),/Third Term/);
+      await page.getByRole('button',{name:'Payment Recording',exact:true}).click();
       assert.match(await page.getByRole('combobox',{name:'Payment records term',exact:true}).innerText(),/Third Term/);
       await page.getByRole('combobox',{name:'Payment records session',exact:true}).click();
       await page.getByRole('option',{name:'2018/2019',exact:true}).waitFor();
       await page.getByRole('option',{name:'2025/2026',exact:true}).click();
+      await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
+      if (width < 640) await page.getByRole('button',{name:'Filters',exact:true}).click();
       await page.getByText('Historical Scope',{exact:true}).filter({visible:true}).waitFor();
       assert.match(await page.getByRole('combobox',{name:'Finance session',exact:true}).innerText(),/2025\/2026/);
       assert.match(await page.getByRole('combobox',{name:'Ledger session',exact:true}).innerText(),/2025\/2026/);
-      for(const endpoint of ['ledger','records','summary']) assert.ok(scopes.some(scope=>scope.endpoint===endpoint&&scope.term==='Third Term'&&scope.session==='2025/2026'));
+      for(const endpoint of ['ledger','records']) assert.ok(scopes.some(scope=>scope.endpoint===endpoint&&scope.term==='Third Term'&&scope.session==='2025/2026'));
       const entryResponse=page.waitForResponse(response=>response.url().includes('/api/payments/entry-balances?')&&new URL(response.url()).searchParams.get('session')==='2025/2026');
+      await page.getByRole('button',{name:'Payment Recording',exact:true}).click();
       await page.getByRole('button',{name:'Record Payment',exact:true}).click();
       await page.getByRole('dialog').getByText('Third Term · 2025/2026',{exact:true}).waitFor();
       await page.waitForFunction(() => document.querySelector('[role="dialog"]') !== null);
@@ -290,6 +303,7 @@ test('historical class rates require explicit review and do not inherit current 
     await page.getByRole('option',{name:'Third Term',exact:true}).click();
     await page.getByRole('combobox',{name:'Finance session',exact:true}).click();
     await page.getByRole('option',{name:'2025/2026',exact:true}).click();
+    await page.getByRole('button',{name:'Fee Management',exact:true}).click();
     await page.getByRole('button',{name:'Edit tuition rates',exact:true}).click();
     const editor=page.getByRole('dialog');
     await editor.getByText(/Current defaults are not copied/).waitFor();

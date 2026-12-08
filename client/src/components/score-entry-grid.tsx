@@ -2,6 +2,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Trash2 } from "lucide-react";
 import { formatStudentName } from "@shared/student-name";
+import { recordedScoreText } from "@shared/score-completion";
 
 /** Shared score grid: used by the administrator Scores tab and teacher score entry. */
 export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs, handleScoreChange, handleKeyDown, calculateGrade, onDelete, deleting = false }: {
@@ -14,7 +15,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
  onDelete?: (id: string) => void;
  deleting?: boolean;
 }) {
- const fieldHasScore = (typed: string | undefined, saved: number | null | undefined) => typed !== undefined ? typed !== "" : saved !== null && saved !== undefined;
+ const fieldHasScore = (typed: string | undefined, saved: string) => (typed ?? saved) !== "";
  return <>
 
                         <div className="overflow-x-auto">
@@ -47,7 +48,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                 const total = firstCA + secondCA + exam;
                                 const { grade } = calculateGrade(total);
                                 const hasDirtyInput = !!(currentScores.firstCA !== undefined || currentScores.secondCA !== undefined || currentScores.exam !== undefined);
-                                const hasAnyScore = fieldHasScore(currentScores.firstCA, assessment?.firstCA) || fieldHasScore(currentScores.secondCA, assessment?.secondCA) || fieldHasScore(currentScores.exam, assessment?.exam);
+                                const hasAnyScore = fieldHasScore(currentScores.firstCA, recordedScoreText(assessment, "firstCA")) || fieldHasScore(currentScores.secondCA, recordedScoreText(assessment, "secondCA")) || fieldHasScore(currentScores.exam, recordedScoreText(assessment, "exam"));
                                 const gradeColors: Record<string, string> = {
                                   A: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300',
                                   B: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300',
@@ -59,7 +60,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                   <tr key={student.id} className={`${idx % 2 === 0 ? 'bg-background' : 'bg-muted/20'} hover:bg-primary/5 transition-colors ${hasDirtyInput ? 'border-l-2 border-l-amber-400' : ''}`}>
                                     <td className="px-3 py-2">
                                       <div className="font-medium text-sm text-foreground leading-tight flex items-center gap-1.5">
-                                        <span>{formatStudentName(student.user)}</span>
+                                        <span>{formatStudentName(student.user || student)}</span>
                                         {student.user?.isActive === false && (
                                           <span className="text-[10px] bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 px-1 rounded shrink-0 font-medium">Inactive</span>
                                         )}
@@ -74,7 +75,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                         min="0"
                                         max="20"
                                         className="w-14 h-8 text-center text-sm px-1 border-blue-200 focus:border-blue-400 dark:border-blue-800"
-                                        value={currentScores.firstCA ?? assessment?.firstCA ?? ''}
+                                        value={currentScores.firstCA ?? recordedScoreText(assessment, "firstCA")}
                                         onChange={(e) => handleScoreChange(student.id, 'firstCA', e.target.value)}
                                         onKeyDown={(e) => handleKeyDown(e, student.id, 'firstCA')}
                                         data-student-id={student.id}
@@ -90,7 +91,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                         min="0"
                                         max="20"
                                         className="w-14 h-8 text-center text-sm px-1 border-indigo-200 focus:border-indigo-400 dark:border-indigo-800"
-                                        value={currentScores.secondCA ?? assessment?.secondCA ?? ''}
+                                        value={currentScores.secondCA ?? recordedScoreText(assessment, "secondCA")}
                                         onChange={(e) => handleScoreChange(student.id, 'secondCA', e.target.value)}
                                         onKeyDown={(e) => handleKeyDown(e, student.id, 'secondCA')}
                                         data-student-id={student.id}
@@ -106,7 +107,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                         min="0"
                                         max="60"
                                         className="w-14 h-8 text-center text-sm px-1 border-purple-200 focus:border-purple-400 dark:border-purple-800"
-                                        value={currentScores.exam ?? assessment?.exam ?? ''}
+                                        value={currentScores.exam ?? recordedScoreText(assessment, "exam")}
                                         onChange={(e) => handleScoreChange(student.id, 'exam', e.target.value)}
                                         onKeyDown={(e) => handleKeyDown(e, student.id, 'exam')}
                                         data-student-id={student.id}
@@ -134,7 +135,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                           size="icon"
                                           className="h-6 w-6 text-muted-foreground hover:text-red-500"
                                           onClick={() => {
-                                            if (window.confirm(`Delete score for ${formatStudentName(student.user)}?`)) {
+                                            if (window.confirm(`Delete score for ${formatStudentName(student.user || student)}?`)) {
                                               onDelete?.(assessment.id);
                                             }
                                           }}

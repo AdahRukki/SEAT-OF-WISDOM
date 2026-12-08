@@ -1,6 +1,9 @@
-import { QueryClient, QueryFunction, defaultShouldDehydrateQuery } from "@tanstack/react-query";
-import { persistQueryClient } from "@tanstack/react-query-persist-client";
-import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
+import { QueryClient, QueryFunction } from "@tanstack/react-query";
+import { bindUserQueryCache, DATA_FRESHNESS_MS } from './query-persistence';
+import { getSessionUserId, clearSessionCredentials } from './offline-session';
+import { fetchWithTimeout } from './request';
+import { defaultQueryUrl } from './school-query-url';
+import { isTransportError, retryRead, requireFreshRead } from './connectivity';
 import { enqueueOperation, generateClientRequestId } from "./offline-queue";
 
 export class OfflineQueuedError extends Error {
@@ -23,18 +26,6 @@ async function throwIfResNotOk(res: Response) {
   }
 }
 
-function dispatchOffline() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('app:api-offline'));
-  }
-}
-
-function dispatchOnline() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('app:api-online'));
-  }
-}
-
 // Detects the offline stub returned by the service worker (503 + JSON marker).
 async function isOfflineStub(res: Response): Promise<boolean> {
   if (res.status !== 503) return false;
@@ -47,13 +38,7 @@ async function isOfflineStub(res: Response): Promise<boolean> {
   }
 }
 
-function clearAuthOnly() {
-  localStorage.removeItem('auth_token');
-  localStorage.removeItem('firebase_token');
-  localStorage.removeItem('user_data');
-  localStorage.removeItem('auth_user');
-  sessionStorage.clear();
-}
+const clearAuthOnly = clearSessionCredentials;
 
 export async function apiRequest(
   url: string,
@@ -85,32 +70,25 @@ export async function apiRequest(
 
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await fetchWithTimeout(url, {
       method,
       headers,
       body: isFormData ? options!.body as FormData : (requestBody ? JSON.stringify(requestBody) : undefined),
       credentials: "include",
     });
   } catch (err) {
-    if (err instanceof TypeError) {
-      dispatchOffline();
-      if (isWriteMethod(method) && !isFormData) {
-        enqueueOperation(url, method, requestBody, 'generic');
-        throw new OfflineQueuedError();
-      }
+    if (isTransportError(err) && isWriteMethod(method) && !isFormData) {
+      enqueueOperation(url, method, requestBody, 'generic');
+      throw new OfflineQueuedError();
     }
     throw err;
   }
 
-  if (await isOfflineStub(res)) {
-    dispatchOffline();
-    if (isWriteMethod(method) && !isFormData) {
-      enqueueOperation(url, method, requestBody, 'generic');
-      throw new OfflineQueuedError();
-    }
-  } else if (res.ok) {
-    dispatchOnline();
+  if (isWriteMethod(method) && !isFormData && await isOfflineStub(res)) {
+    enqueueOperation(url, method, requestBody, 'generic');
+    throw new OfflineQueuedError();
   }
+  if (method.toUpperCase() === 'GET') requireFreshRead(res);
 
   if (res.status === 401) {
     clearAuthOnly();
@@ -127,7 +105,7 @@ export const getQueryFn: <T>(options: {
   on401: UnauthorizedBehavior;
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
-  async ({ queryKey }) => {
+  async ({ queryKey, signal }) => {
     const token = localStorage.getItem('auth_token');
     const headers: Record<string, string> = {};
     
@@ -135,27 +113,12 @@ export const getQueryFn: <T>(options: {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    let res: Response;
-    try {
-      res = await fetch(queryKey.join("") as string, {
-        headers,
-        credentials: "include",
-      });
-    } catch (err) {
-      // Only swallow genuine network/offline errors (TypeError: Failed to fetch).
-      // Rethrow anything unexpected so real bugs are not silently hidden.
-      if (err instanceof TypeError) {
-        dispatchOffline();
-        return undefined as T;
-      }
-      throw err;
-    }
-
-    if (await isOfflineStub(res)) {
-      dispatchOffline();
-    } else if (res.ok) {
-      dispatchOnline();
-    }
+    const res = await fetchWithTimeout(defaultQueryUrl(queryKey), {
+      signal,
+      headers,
+      credentials: "include",
+    });
+    requireFreshRead(res);
 
     if (res.status === 401) {
       clearAuthOnly();
@@ -179,11 +142,15 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       queryFn: getQueryFn({ on401: "throw" }),
+      // Poll only features that explicitly need live progress.
       refetchInterval: false,
+      refetchIntervalInBackground: false,
+      refetchOnReconnect: true,
       refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 60,
-      retry: false,
-      gcTime: 1000 * 60 * 60 * 24,
+      staleTime: DATA_FRESHNESS_MS,
+      retry: retryRead,
+      retryDelay: 300,
+      gcTime: 10 * 60_000,
     },
     mutations: {
       retry: false,
@@ -191,23 +158,16 @@ export const queryClient = new QueryClient({
   },
 });
 
-if (typeof window !== 'undefined') {
-  const localStoragePersister = createSyncStoragePersister({
-    storage: window.localStorage,
-    key: 'sowa_query_cache',
-    throttleTime: 1000,
-  });
-
-  persistQueryClient({
-    queryClient,
-    persister: localStoragePersister,
-    maxAge: 1000 * 60 * 60 * 24,
-    buster: 'sowa-ledger-v3',
-    dehydrateOptions: {
-      // Management reports include names and mutable financial figures. Always
-      // fetch them for the current authenticated user; don't persist them offline.
-      shouldDehydrateQuery: query => defaultShouldDehydrateQuery(query)
-        && !(typeof query.queryKey[0] === 'string' && query.queryKey[0].startsWith('/api/admin/analytics/')),
-    },
+// Stable metadata need not compete with live operational records.
+for (const key of [
+  '/api/admin/schools', '/api/admin/subjects', '/api/admin/academic-sessions',
+  '/api/admin/academic-terms', '/api/admin/fee-types',
+]) {
+  queryClient.setQueryDefaults([key], {
+    staleTime: 30 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
   });
 }
+
+export const setQueryCacheUser = bindUserQueryCache(queryClient, getSessionUserId());
