@@ -27,7 +27,10 @@ async function teacherRequest<T>(path: string, token: string, init?: RequestInit
 export default function TeacherDashboard() {
   const { user, logout } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
-  const [assignedClass, setAssignedClass] = useState<ClassInfo | null>(null);
+  const [assignedClasses, setAssignedClasses] = useState<ClassInfo[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState("");
+  const [rosterReady, setRosterReady] = useState("");
+  const assignedClass = assignedClasses.find(cls => cls.id === selectedClassId) ?? null;
   const [students, setStudents] = useState<StudentInfo[]>([]);
   const [subjects, setSubjects] = useState<SubjectInfo[]>([]);
   const [error, setError] = useState("");
@@ -53,24 +56,51 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     if (!token || user?.role !== "teacher") return;
+    let cancelled = false;
+    setAssignedClasses([]);
+    setSelectedClassId("");
+    teacherRequest<ClassInfo[]>("/api/teacher/classes", token).then(list => {
+      if (cancelled) return;
+      setAssignedClasses(list);
+      setSelectedClassId(list[0]?.id ?? "");
+      if (!list.length) setError("No classes assigned. Contact your administrator.");
+    }).catch(err => { if (!cancelled) setError(err.message); });
+    return () => { cancelled = true; };
+  }, [token, user?.id, user?.role]);
+
+  useEffect(() => {
+    setRosterReady("");
+    setStudents([]);
+    setSubjects([]);
+    setSubjectId("");
+    setScores({});
+    setOriginalScores({});
+    setLoadedContext("");
+    setSavedMessage("");
+    if (!token || !selectedClassId) return;
+    let cancelled = false;
+    const query = new URLSearchParams({ classId: selectedClassId });
     Promise.all([
-      teacherRequest<ClassInfo>("/api/teacher/class", token),
-      teacherRequest<StudentInfo[]>("/api/teacher/students", token),
-      teacherRequest<SubjectInfo[]>("/api/teacher/subjects", token),
-    ]).then(([classInfo, classStudents, classSubjects]) => {
-      setAssignedClass(classInfo);
+      teacherRequest<StudentInfo[]>(`/api/teacher/students?${query}`, token),
+      teacherRequest<SubjectInfo[]>(`/api/teacher/subjects?${query}`, token),
+    ]).then(([classStudents, classSubjects]) => {
+      if (cancelled) return;
       setStudents(classStudents);
       setSubjects(classSubjects);
-    }).catch((err) => setError(err.message));
-  }, [token, user?.role]);
+      setRosterReady(selectedClassId);
+    }).catch(err => { if (!cancelled) setError(err.message); });
+    return () => { cancelled = true; };
+  }, [token, selectedClassId]);
 
   async function loadScores() {
-    if (!subjectId || !term || !session) return setError("Enter subject ID, term and session.");
+    if (busy || !selectedClassId || rosterReady !== selectedClassId || !subjectId || !term || !session) return setError("Select a class, subject, term and session.");
+    if (dirtyStudents.length && !window.confirm("Reload scores and discard unsaved changes?")) return;
+    setBusy(true);
     setError("");
     setLoadedContext("");
     setSavedMessage("");
     try {
-      const query = new URLSearchParams({ subjectId, term, session });
+      const query = new URLSearchParams({ classId: selectedClassId, subjectId, term, session });
       const assessments = await teacherRequest<Assessment[]>(`/api/teacher/assessments?${query}`, token);
       const values: typeof scores = {};
       for (const score of assessments) {
@@ -82,13 +112,14 @@ export default function TeacherDashboard() {
       }
       setScores(values);
       setOriginalScores(values);
-      setLoadedContext([subjectId, term, session].join("|"));
+      setLoadedContext([selectedClassId, subjectId, term, session].join("|"));
     } catch (err: any) { setError(err.message); }
+    finally { setBusy(false); }
   }
 
   async function saveScore(studentId: string) {
     if (!assignedClass || !subjectId || !session) return setError("Select a class, subject and session first.");
-    if (loadedContext !== [subjectId, term, session].join("|")) return setError("Load scores for the selected subject, term and session before saving.");
+    if (loadedContext !== [selectedClassId, subjectId, term, session].join("|")) return setError("Load scores for the selected subject, term and session before saving.");
     const values = scores[studentId];
     if (!values || [values.firstCA, values.secondCA, values.exam].every(value => value === "")) return setError("Enter at least one score before saving.");
     if ([["firstCA", 20], ["secondCA", 20], ["exam", 60]].some(([field, maximum]) => { const value = values[field as keyof typeof values]; return value !== "" && (!Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > Number(maximum)); })) return setError("Scores must be within CA1 /20, CA2 /20, and Exam /60.");
@@ -112,13 +143,29 @@ export default function TeacherDashboard() {
   }
 
 
-  const context = [subjectId, term, session].join("|");
+  const context = [selectedClassId, subjectId, term, session].join("|");
   const dirtyStudents = students.filter(student => {
     const current = scores[student.id];
     if (!current) return false;
     const saved = originalScores[student.id];
     return SCORE_FIELDS.some(field => current[field] !== "" && current[field] !== (saved?.[field] ?? ""));
   });
+  function allowContextChange() {
+    return !busy && (!dirtyStudents.length || window.confirm("You have unsaved scores. Change selection without saving them?"));
+  }
+  function changeClass(classId: string) {
+    if (!allowContextChange()) return;
+    setRosterReady("");
+    setLoadedContext("");
+    setScores({});
+    setOriginalScores({});
+    setStudents([]);
+    setSubjects([]);
+    setSubjectId("");
+    setSavedMessage("");
+    setError("");
+    setSelectedClassId(classId);
+  }
   function handleLogout() {
     if (busy || loggingOut) return;
     if (dirtyStudents.length && !window.confirm("You have unsaved scores. Log out without saving them?")) return;
@@ -126,7 +173,7 @@ export default function TeacherDashboard() {
     logout();
   }
   async function saveAllScores() {
-    if (busy || loadedContext !== context) return setError("Load scores for the selected subject and term before saving.");
+    if (busy || !assignedClass || rosterReady !== selectedClassId || loadedContext !== context) return setError("Load scores for the selected subject and term before saving.");
     if (!dirtyStudents.length) return setSavedMessage("No changes to save.");
     for (const student of dirtyStudents) {
       const v = scores[student.id];
@@ -185,7 +232,7 @@ export default function TeacherDashboard() {
     <header className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <h1 className="text-2xl font-bold">Scores</h1>
-        <p className="text-sm text-muted-foreground">Assigned class: {assignedClass?.name || "Loading..."}</p>
+        <p className="text-sm text-muted-foreground">{assignedClasses.length} assigned {assignedClasses.length === 1 ? "class" : "classes"}{assignedClass ? " · " + assignedClass.name : ""}</p>
       </div>
       <Button type="button" variant="outline" size="sm" className="shrink-0 min-h-11" onClick={handleLogout} disabled={busy || loggingOut} data-testid="teacher-logout">
         <LogOut className="mr-2 h-4 w-4" />{loggingOut ? "Logging out…" : "Logout"}
@@ -201,7 +248,7 @@ export default function TeacherDashboard() {
       <CardContent className="px-3 sm:px-6 pt-0 pb-4">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mb-4">
           <label className="space-y-1 text-xs">Term
-            <select aria-label="Term" className="block w-full border rounded h-9 p-2 text-sm" value={term} onChange={e => {setTerm(e.target.value);setLoadedContext("");setScores({});}}>
+            <select aria-label="Term" className="block w-full border rounded h-9 p-2 text-sm" value={term} disabled={busy} onChange={e => {if (!allowContextChange()) return; setTerm(e.target.value);setLoadedContext("");setScores({});setOriginalScores({});setSavedMessage("");}}>
               {["First Term","Second Term","Third Term"].map(t => <option key={t} value={t}>{t}</option>)}
             </select>
           </label>
@@ -209,17 +256,20 @@ export default function TeacherDashboard() {
             <Input className="h-9" value={session} readOnly aria-label="Session" />
           </label>
           <label className="space-y-1 text-xs">Class
-            <Input className="h-9" value={assignedClass?.name || ""} readOnly aria-label="Assigned class" />
+            <select aria-label="Assigned class" className="block w-full min-w-0 border rounded h-9 px-2 text-sm bg-background" value={selectedClassId} disabled={busy || !assignedClasses.length} onChange={e => changeClass(e.target.value)}>
+              <option value="" disabled>Select class</option>
+              {assignedClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
+            </select>
           </label>
           <label className="space-y-1 text-xs">Subject
-            <select aria-label="Subject" className="block w-full border rounded h-9 p-2 text-sm" value={subjectId} onChange={e => {setSubjectId(e.target.value);setLoadedContext("");setScores({});}}>
+            <select aria-label="Subject" className="block w-full border rounded h-9 p-2 text-sm" value={subjectId} disabled={busy || rosterReady !== selectedClassId || !selectedClassId} onChange={e => {if (!allowContextChange()) return; setSubjectId(e.target.value);setLoadedContext("");setScores({});setOriginalScores({});setSavedMessage("");}}>
               <option value="">Select subject</option>
               {subjects.map(subject => <option key={subject.id} value={subject.id}>{subject.customName || subject.name}</option>)}
             </select>
           </label>
         </div>
-        <Button className="mb-4" variant="outline" onClick={loadScores} disabled={!subjectId || !term || !session || busy}>Load scores</Button>
-        {loadedContext === context && subjectId ? <>
+        <Button className="mb-4" variant="outline" onClick={loadScores} disabled={!selectedClassId || rosterReady !== selectedClassId || !subjectId || !term || !session || busy}>Load scores</Button>
+        {loadedContext === context && selectedClassId && rosterReady === selectedClassId && subjectId ? <>
           <div className="rounded-xl border border-border overflow-hidden">
             <div className="flex justify-between px-3 py-2 bg-muted/40 border-b text-xs">
               <span>{students.length} students</span>
