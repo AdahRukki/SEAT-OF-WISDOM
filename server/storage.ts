@@ -915,6 +915,7 @@ export class DatabaseStorage implements IStorage {
         role: users.role,
         schoolId: users.schoolId,
         assignedClassId: users.assignedClassId,
+        assignedClassIds: users.assignedClassIds,
         isActive: users.isActive,
         permissions: users.permissions,
         createdAt: users.createdAt,

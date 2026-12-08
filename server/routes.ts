@@ -1,3 +1,4 @@
+import { teacherClassIds, selectTeacherClassId, validateTeacherClassAssignment as validateAssignment } from "../shared/teacher-class-assignment";
 import { loadPreservedSubjectReport } from "./report-subject-history";
 import { registerSubjectManagementRoutes } from "./subject-management-routes";
 import { summarizeTuition, summarizeTuitionByClass } from "../shared/tuition-summary";
@@ -302,6 +303,9 @@ const requirePermission = (permissionKey: string) => (req: Request, res: Respons
   }
   next();
 };
+
+const validateTeacherClassAssignment = (schoolId: unknown, input: { assignedClassIds?: unknown; assignedClassId?: unknown }, existing?: Parameters<typeof validateAssignment>[3]) =>
+  validateAssignment(schoolId, input, id => storage.getClassById(id), existing);
 
 export async function registerRoutes(app: Express): Promise<Server> {
   registerSubjectManagementRoutes(app, authenticate, requireMainAdmin);
@@ -639,10 +643,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userData = insertUserSchema.parse(req.body);
       if (userData.role === 'teacher') {
-        if (!userData.schoolId || !userData.assignedClassId) return res.status(400).json({ error: 'Teacher requires a school and assigned class' });
-        const assignedClass = await storage.getClassById(userData.assignedClassId);
-        if (!assignedClass || assignedClass.schoolId !== userData.schoolId) return res.status(400).json({ error: 'Assigned class must belong to the selected school' });
-      } else if (userData.assignedClassId) {
+        try {
+          Object.assign(userData, await validateTeacherClassAssignment(userData.schoolId, userData));
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+      } else if (userData.assignedClassId || userData.assignedClassIds != null) {
         return res.status(400).json({ error: 'Class assignment is only available for teachers' });
       }
       const user = await storage.createUser(userData);
@@ -675,9 +681,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         if (mode === 'create') {
           const data = insertUserSchema.parse({ ...row, role: 'teacher' });
-          if (!data.schoolId || !data.assignedClassId) throw new Error('School and assigned class are required');
-          const assignedClass = await storage.getClassById(data.assignedClassId);
-          if (!assignedClass || assignedClass.schoolId !== data.schoolId) throw new Error('Class does not belong to the selected school');
+          Object.assign(data, await validateTeacherClassAssignment(data.schoolId, data));
           const created = await storage.createUser(data);
           await logActivity(req, { action: 'create_user', entityType: 'user', entityId: created.id, schoolId: created.schoolId, newData: sanitizeUserForAudit(created) });
           results.push({ index, ok: true, id: created.id, name: [created.firstName, created.lastName].filter(Boolean).join(' ') });
@@ -686,13 +690,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (!existing || existing.role !== 'teacher') throw new Error('Teacher account not found');
           const { id: _id, password, ...fields } = row;
           const update = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
-            ['firstName', 'middleName', 'lastName', 'email', 'schoolId', 'assignedClassId', 'isActive'].includes(key) && value !== undefined
+            ['firstName', 'middleName', 'lastName', 'email', 'schoolId', 'assignedClassId', 'assignedClassIds', 'isActive'].includes(key) && value !== undefined
           ));
-          const schoolId = (update.schoolId as string | undefined) ?? existing.schoolId;
-          const assignedClassId = (update.assignedClassId as string | undefined) ?? existing.assignedClassId;
-          if (!schoolId || !assignedClassId) throw new Error('School and assigned class are required');
-          const assignedClass = await storage.getClassById(assignedClassId);
-          if (!assignedClass || assignedClass.schoolId !== schoolId) throw new Error('Class does not belong to the selected school');
+          const schoolId = update.schoolId !== undefined ? update.schoolId : existing.schoolId;
+          if ('schoolId' in update || 'assignedClassId' in update || 'assignedClassIds' in update) {
+            Object.assign(update, await validateTeacherClassAssignment(schoolId, update, existing));
+          }
           if (!Object.keys(update).length && !password) throw new Error('No changes provided');
           const updated = Object.keys(update).length ? await storage.updateUserProfile(existing.id, update) : existing;
           if (typeof password === 'string' && password.length) await storage.updateUserPassword(existing.id, password);
@@ -1461,6 +1464,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         updateData.schoolId = schoolId;
       }
       
+      // Teacher assignments may only be changed by the main admin.
+      if ('assignedClassId' in req.body || 'assignedClassIds' in req.body || (existingUser.role === 'teacher' && schoolId !== undefined && schoolId !== existingUser.schoolId)) {
+        if (actor.role !== 'admin' || existingUser.role !== 'teacher') return res.status(403).json({ error: 'Only main admins can assign teacher classes' });
+        const nextSchoolId = schoolId !== undefined ? schoolId : existingUser.schoolId;
+        try {
+          Object.assign(updateData, await validateTeacherClassAssignment(nextSchoolId, req.body, existingUser), { schoolId: nextSchoolId });
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+      }
+
       // Update user profile
       const updatedUser = await storage.updateUserProfile(id, updateData);
       
@@ -1525,17 +1539,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
         );
       }
       
-      if (actor.role === 'admin' && existingUser.role === 'teacher' && ('assignedClassId' in updatePayload || 'schoolId' in updatePayload)) {
-        const nextSchoolId = updatePayload.schoolId ?? existingUser.schoolId;
-        const nextClassId = updatePayload.assignedClassId ?? existingUser.assignedClassId;
-        if (!nextSchoolId || !nextClassId) return res.status(400).json({ error: 'Teacher requires a school and class' });
-        const nextClass = await storage.getClassById(nextClassId);
-        if (!nextClass || nextClass.schoolId !== nextSchoolId) return res.status(400).json({ error: 'Teacher class must belong to assigned school' });
+      if (actor.role === 'admin' && existingUser.role === 'teacher' && ('assignedClassId' in updatePayload || 'assignedClassIds' in updatePayload || 'schoolId' in updatePayload)) {
+        const nextSchoolId = updatePayload.schoolId !== undefined ? updatePayload.schoolId : existingUser.schoolId;
+        try {
+          Object.assign(updatePayload, await validateTeacherClassAssignment(nextSchoolId, updatePayload, existingUser));
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
       }
-      if (actor.role === 'admin' && existingUser.role !== 'teacher' && 'assignedClassId' in updatePayload && updatePayload.assignedClassId != null) return res.status(400).json({ error: 'Class assignment is only for teachers' });
+      if (actor.role === 'admin' && existingUser.role !== 'teacher' && (updatePayload.assignedClassId != null || updatePayload.assignedClassIds != null)) return res.status(400).json({ error: 'Class assignment is only for teachers' });
 
-      // Update password if provided
-      if (password) {
+      // Apply profile and assignment changes even when a new password is supplied.
+      if (Object.keys(updatePayload).length > 0) {
+        const updatedUser = await storage.updateUserProfile(id, updatePayload);
+        if (password) await storage.updateUserPassword(id, password);
+        await logActivity(req, {
+          action: 'update_user',
+          entityType: 'user',
+          entityId: id,
+          schoolId: updatedUser.schoolId,
+          previousData: sanitizeUserForAudit(existingUser),
+          newData: { ...sanitizeUserForAudit(updatedUser), ...(password ? { passwordChanged: true } : {}) },
+        });
+        res.json(sanitizeUserForAudit(updatedUser));
+      } else if (password) {
         await storage.updateUserPassword(id, password);
         await logActivity(req, {
           action: 'change_user_password',
@@ -1545,18 +1572,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
           newData: { passwordChanged: true },
         });
         res.json({ message: 'Password updated successfully' });
-      } else if (Object.keys(updatePayload).length > 0) {
-        // Handle other profile updates
-        const updatedUser = await storage.updateUserProfile(id, updatePayload);
-        await logActivity(req, {
-          action: 'update_user',
-          entityType: 'user',
-          entityId: id,
-          schoolId: existingUser.schoolId,
-          previousData: sanitizeUserForAudit(existingUser),
-          newData: sanitizeUserForAudit(updatedUser),
-        });
-        res.json(updatedUser);
       } else {
         res.status(400).json({ error: 'No data provided for update' });
       }
@@ -3448,10 +3463,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const requireAssignedTeacherClass = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actor = (req as any).user;
-      if (!actor || actor.role !== 'teacher' || !actor.schoolId || !actor.assignedClassId) {
+      if (!actor || actor.role !== 'teacher' || !actor.schoolId) {
         return res.status(403).json({ error: 'Assigned teacher access required' });
       }
-      const assignedClass = await storage.getClassById(actor.assignedClassId);
+      const allowed = teacherClassIds(actor);
+      const requestedClassId = selectTeacherClassId(actor, req.method === 'POST' ? req.body?.classId : (req.query.classId ?? allowed[0]));
+      if (!requestedClassId) {
+        return res.status(403).json({ error: 'You are not assigned to this class' });
+      }
+      const assignedClass = await storage.getClassById(requestedClassId);
       if (!assignedClass || assignedClass.schoolId !== actor.schoolId) {
         return res.status(403).json({ error: 'Invalid teacher class assignment' });
       }
@@ -3462,6 +3482,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: 'Failed to validate teacher assignment' });
     }
   };
+
+  app.get('/api/teacher/classes', authenticate, async (req, res) => {
+    try {
+      const actor = (req as any).user;
+      if (actor?.role !== 'teacher' || !actor.schoolId) return res.status(403).json({ error: 'Assigned teacher access required' });
+      const assigned = await Promise.all(teacherClassIds(actor).map(id => storage.getClassById(id)));
+      res.json(assigned.filter(cls => cls && cls.schoolId === actor.schoolId));
+    } catch (error) {
+      console.error('Teacher classes error:', error);
+      res.status(500).json({ error: 'Failed to fetch assigned classes' });
+    }
+  });
 
   app.get('/api/teacher/class', authenticate, requireAssignedTeacherClass, (req, res) => {
     res.json((req as any).assignedTeacherClass);
@@ -3526,8 +3558,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Teacher score writes use the class assignment from the authenticated user,
-  // never a class ID supplied by the browser.
+  // Validate the requested class against the current authenticated teacher's assignments.
+  // Student membership and subject membership are checked again before writing.
   app.post('/api/teacher/assessments', authenticate, requireAssignedTeacherClass, async (req, res) => {
     try {
       const actor = (req as any).user;
