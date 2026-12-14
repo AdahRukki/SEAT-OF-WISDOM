@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { getEffectivePermissions, hasPermission, validateTeacherPermissions, validatePermissions } from "../../shared/permissions";
+
+const comments = "report_comments_teacher_access";
+const attendance = "teacher_attendance_access";
+test("teacher access is opt-in and independent", () => {
+  assert.deepEqual(getEffectivePermissions("teacher", null), []);
+  assert.equal(hasPermission("teacher", [comments], comments), true);
+  assert.equal(hasPermission("teacher", [comments], attendance), false);
+  assert.equal(hasPermission("teacher", [attendance], comments), false);
+  assert.equal(hasPermission("teacher", [], attendance), false);
+});
+test("teacher grants cannot open admin features and may all be revoked", () => {
+  assert.deepEqual(validateTeacherPermissions([comments, attendance, comments]), [comments, attendance]);
+  assert.deepEqual(validateTeacherPermissions([]), []);
+  for (const value of [null, "tab_finance", ["tab_finance"], [1], ["tab_users"], ["tab_reports"]]) {
+    assert.throws(() => validateTeacherPermissions(value));
+  }
+  assert.deepEqual(getEffectivePermissions("teacher", ["tab_finance", "tab_users", comments]), [comments]);
+  assert.equal(hasPermission("teacher", ["tab_users"], "tab_users"), false);
+  assert.equal(hasPermission("student", [comments, attendance], comments), false);
+  assert.equal(hasPermission("sub-admin", null, comments), false);
+  assert.equal(hasPermission("admin", null, comments), true);
+  assert.throws(() => validatePermissions([]));
+});
+test("existing teacher dashboard reuses report comment selector and attendance manager", () => {
+  const source = readFileSync("client/src/pages/teacher-dashboard.tsx", "utf8");
+  assert.match(source, /<ReportCommentSelector[\s\S]*?mode="teacher"/);
+  assert.match(source, /<AttendanceManagement[\s\S]*?teacherContext=/);
+});
+test("login uses a single 30 second deadline and does not expose native abort error", () => {
+  const source = readFileSync("client/src/hooks/use-auth.tsx", "utf8");
+  const login = source.slice(source.indexOf("const loginMutation"), source.indexOf("onSuccess:", source.indexOf("const loginMutation")));
+  assert.match(login, /fetchWithTimeout\('\/api\/auth\/login'/);
+  assert.match(login, /}, 30000\)/);
+  assert.doesNotMatch(login, /new AbortController|8000/);
+  assert.match(login, /The server is taking longer than expected/);
+  assert.match(login, /err\?\.name !== 'AbortError' && err\?\.name !== 'TypeError'/);
+});
