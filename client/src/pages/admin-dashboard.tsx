@@ -14,7 +14,7 @@ import { useLocation, useSearch } from "wouter";
 import { AdminMenuButton } from "@/components/admin-sidebar";
 import { AdminPagePanel } from "@/components/admin-page-panel";
 import { useAdminPage } from "@/hooks/use-admin-page";
-import { ADMIN_PAGES, preserveAdminPage } from "@/lib/admin-pages";
+import { ADMIN_PAGES, preserveAdminPage, permittedAssessmentTabs } from "@/lib/admin-pages";
 import { SchoolSelection } from "@/pages/general-school";
 import { GENERAL_SCHOOL_OPTION, schoolSelectionPath } from "@/lib/admin-navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -809,6 +809,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const { activePage: activeTab, selectPage: setActiveTab } = useAdminPage();
   const activePageLabel = ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
   const financePageActive = activeTab === 'finance' && perm('tab_finance');
+  const assessmentTabs = permittedAssessmentTabs(user?.role, user?.permissions);
+  const assessmentSearch = useSearch();
+  const [selectedAssessmentTab, setSelectedAssessmentTab] = useState<string>(() => new URLSearchParams(assessmentSearch).get('tab') === 'grading' ? 'ratings' : 'scores');
+  const assessmentTab = assessmentTabs.find(tab => tab.id === selectedAssessmentTab)?.id ?? assessmentTabs[0]?.id;
   const scoresPageActive = activeTab === 'scores' && perm('tab_scores');
   const needsSchoolStudents = activeTab === 'overview' || activeTab === 'students'
     || activeTab === 'users' || activeTab === 'reports';
@@ -1525,7 +1529,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     useQuery<ClassScoreProgress>({
       queryKey: ['/api/admin/score-entry/class-progress', scoresClassId, scoresTerm, scoresSession],
       queryFn: () => apiRequest(`/api/admin/score-entry/class-progress?classId=${encodeURIComponent(scoresClassId)}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
-      enabled: !!scoresClassId && !!scoresTerm && !!scoresSession && activeTab === 'scores',
+      enabled: !!scoresClassId && !!scoresTerm && !!scoresSession && scoresPageActive,
       refetchInterval: 15000, // Include records saved by another teacher/admin.
       refetchOnWindowFocus: true,
     });
@@ -1545,7 +1549,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         });
         return apiRequest(`/api/admin/score-entry/classes-progress?${params}`);
       },
-      enabled: !!scoresTerm && !!scoresSession && !!(selectedSchoolId || user?.schoolId) && activeTab === 'scores',
+      enabled: !!scoresTerm && !!scoresSession && !!(selectedSchoolId || user?.schoolId) && scoresPageActive,
       refetchInterval: 60000,
       refetchOnWindowFocus: true,
     });
@@ -5144,6 +5148,69 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
           {/* Scores Management Tab */}
           <AdminPagePanel activePage={activeTab} value="scores" className="space-y-4 table-container">
+            <nav aria-label="Student assessment navigation" className="flex flex-wrap gap-1 rounded-lg border bg-card p-1" data-testid="admin-assessment-navigation">
+              {assessmentTabs.map(tab => <Button key={tab.id} type="button" variant={assessmentTab === tab.id ? "default" : "ghost"}
+                className="min-h-11 flex-1 px-2 text-sm" aria-current={assessmentTab === tab.id ? "page" : undefined}
+                data-testid={`assessment-tab-${tab.id}`} onClick={() => setSelectedAssessmentTab(tab.id)}>{tab.label}</Button>)}
+            </nav>
+            <Card><CardContent className="p-3 sm:p-4">
+                {/* Filters */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term</Label>
+                    <Select value={scoresTerm} onValueChange={(term) => { setScoresTerm(term); setScoreInputs({}); }}>
+                      <SelectTrigger className="h-9 text-sm" data-testid="select-scores-term">
+                        <SelectValue placeholder="Select term" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="First Term">First Term</SelectItem>
+                        <SelectItem value="Second Term">Second Term</SelectItem>
+                        <SelectItem value="Third Term">Third Term</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Session</Label>
+                    <Select value={scoresSession} onValueChange={(session) => { setScoresSession(session); setScoreInputs({}); }}>
+                      <SelectTrigger className="h-9 text-sm" data-testid="select-academic-session">
+                        <SelectValue placeholder="Session" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {academicSessions.map((session) => (
+                          <SelectItem key={session.id} value={session.sessionYear}>
+                            {session.sessionYear}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
+                    <Select value={scoresClassId} onValueChange={(classId) => { setScoresClassId(classId); setScoresSubjectId(""); setScoreInputs({}); }}>
+                      <SelectTrigger className="h-9 text-sm">
+                        <SelectValue placeholder="Select class" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {sortClassesByOrder(classes).map((classItem) => (
+                          <SelectItem key={classItem.id} value={classItem.id}>
+                            <span className="flex w-full min-w-[150px] items-center justify-between gap-4 pr-5">
+                              <span className="truncate">{classItem.name}</span>
+                              {perm('tab_scores') && scoresTerm && scoresSession && (
+                                <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400">
+                                  {classPickerPercentages.has(classItem.id)
+                                    ? `${classPickerPercentages.get(classItem.id)}%`
+                                    : classPickerProgressLoading ? "…" : "—"}
+                                </span>
+                              )}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+            </CardContent></Card>
+            {perm('tab_scores') && <section hidden={assessmentTab !== 'scores'} className="space-y-4" aria-label="Score entry">
             {classSubjectsError && <RequestError message="Subjects for this class could not be loaded." retry={() => void retryClassSubjects()} busy={fetchingClassSubjects} />}
             {scoresClassId && scoreStudentsError && <RequestError message="Student list for this class could not be loaded." retry={() => { if (isHistoricalScores) void retryHistoricalStudents(); else void currentScoreRoster.refetch(); }} />}
             <Card>
@@ -5257,60 +5324,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </span>
                 </div>
 
-                {/* Filters */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mb-4">
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term</Label>
-                    <Select value={scoresTerm} onValueChange={(term) => { setScoresTerm(term); setScoreInputs({}); }}>
-                      <SelectTrigger className="h-9 text-sm" data-testid="select-scores-term">
-                        <SelectValue placeholder="Select term" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="First Term">First Term</SelectItem>
-                        <SelectItem value="Second Term">Second Term</SelectItem>
-                        <SelectItem value="Third Term">Third Term</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Session</Label>
-                    <Select value={scoresSession} onValueChange={(session) => { setScoresSession(session); setScoreInputs({}); }}>
-                      <SelectTrigger className="h-9 text-sm" data-testid="select-academic-session">
-                        <SelectValue placeholder="Session" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {academicSessions.map((session) => (
-                          <SelectItem key={session.id} value={session.sessionYear}>
-                            {session.sessionYear}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
-                    <Select value={scoresClassId} onValueChange={(classId) => { setScoresClassId(classId); setScoresSubjectId(""); setScoreInputs({}); }}>
-                      <SelectTrigger className="h-9 text-sm">
-                        <SelectValue placeholder="Select class" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {sortClassesByOrder(classes).map((classItem) => (
-                          <SelectItem key={classItem.id} value={classItem.id}>
-                            <span className="flex w-full min-w-[150px] items-center justify-between gap-4 pr-5">
-                              <span className="truncate">{classItem.name}</span>
-                              {scoresTerm && scoresSession && (
-                                <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400">
-                                  {classPickerPercentages.has(classItem.id)
-                                    ? `${classPickerPercentages.get(classItem.id)}%`
-                                    : classPickerProgressLoading ? "…" : "—"}
-                                </span>
-                              )}
-                            </span>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                <div className="mb-4 max-w-md">
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground uppercase tracking-wide">Subject</Label>
                     <Select value={scoresSubjectId} onValueChange={(subjectId) => {
@@ -5335,20 +5349,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     </Select>
                   </div>
                 </div>
-
-                {/* Class teacher remarks are selected once per student/term,
-                    independent of the subject currently open in Score Entry. */}
-                {scoresClassId && scoresTerm && scoresSession && perm('report_comments_teacher_access') && (
-                  <div className="mb-4">
-                    <ReportCommentSelector
-                      key={`${scoresClassId}-${scoresTerm}-${scoresSession}`}
-                      classId={scoresClassId}
-                      term={scoresTerm}
-                      session={scoresSession}
-                      mode="teacher"
-                    />
-                  </div>
-                )}
 
                 <input
                   type="file"
@@ -5464,30 +5464,28 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 )}
               </CardContent>
             </Card>
-          </AdminPagePanel>
-
-          {/* Teacher Grading Interface Tab */}
-          <AdminPagePanel activePage={activeTab} value="grading" className="space-y-6 table-container">
-            <TeacherGradesInterface 
-              currentTerm="First Term"
-              currentSession="2024/2025"
-              userSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
-            />
-            <Separator className="my-6" />
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <ClipboardCheck className="h-5 w-5" />
-                  Attendance Management
-                </CardTitle>
-                <CardDescription>
-                  Record and track student attendance by entering total attendance scores for each term and session
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <AttendanceManagement selectedSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId} />
-              </CardContent>
-            </Card>
+            </section>}
+            {assessmentTabs.some(tab => tab.id === 'ratings') && <section hidden={assessmentTab !== 'ratings'} aria-label="Student ratings">
+              {scoresClassId && scoresTerm && scoresSession ? <TeacherGradesInterface
+                key={`ratings-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                currentTerm={scoresTerm} currentSession={scoresSession}
+                sharedClassId={scoresClassId}
+                userSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
+              /> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter ratings.</CardContent></Card>}
+            </section>}
+            {assessmentTabs.some(tab => tab.id === 'attendance') && <section hidden={assessmentTab !== 'attendance'} aria-label="Student attendance">
+              {scoresClassId && scoresTerm && scoresSession ? <Card><CardHeader><CardTitle>Attendance Management</CardTitle></CardHeader><CardContent>
+                <AttendanceManagement key={`attendance-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                  selectedSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
+                  adminContext={{ classId: scoresClassId, className: classes.find(cls => cls.id === scoresClassId)?.name ?? '', term: scoresTerm, session: scoresSession }} />
+              </CardContent></Card> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter attendance.</CardContent></Card>}
+            </section>}
+            {assessmentTabs.some(tab => tab.id === 'comments') && <section hidden={assessmentTab !== 'comments'} aria-label="Teacher comments">
+              {scoresClassId && scoresTerm && scoresSession ? <ReportCommentSelector
+                key={`comments-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                classId={scoresClassId} term={scoresTerm} session={scoresSession} mode="teacher" defaultExpanded
+              /> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter teacher comments.</CardContent></Card>}
+            </section>}
           </AdminPagePanel>
 
           {/* Finance Tab */}

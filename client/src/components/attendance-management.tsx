@@ -20,14 +20,16 @@ interface AttendanceWithStudent extends Attendance {
 interface AttendanceManagementProps {
   selectedSchoolId?: string;
   teacherContext?: { classId: string; className: string; term: string; session: string };
+  adminContext?: { classId: string; className: string; term: string; session: string };
 }
 
 const EMPTY_ATTENDANCE: Attendance[] = [];
 
-export function AttendanceManagement({ selectedSchoolId, teacherContext }: AttendanceManagementProps) {
-  const [selectedClassId, setSelectedClassId] = useState<string>(teacherContext?.classId ?? "");
-  const [selectedTerm, setSelectedTerm] = useState<string>(teacherContext?.term ?? "");
-  const [selectedSession, setSelectedSession] = useState<string>(teacherContext?.session ?? "");
+export function AttendanceManagement({ selectedSchoolId, teacherContext, adminContext }: AttendanceManagementProps) {
+  const sharedContext = teacherContext ?? adminContext;
+  const [selectedClassId, setSelectedClassId] = useState<string>(sharedContext?.classId ?? "");
+  const [selectedTerm, setSelectedTerm] = useState<string>(sharedContext?.term ?? "");
+  const [selectedSession, setSelectedSession] = useState<string>(sharedContext?.session ?? "");
   const [legacyTotalDays, setTotalDaysForClass] = useState<number>(0);
   const [attendanceInputs, setAttendanceInputs] = useState<Record<string, { presentDays: number }>>({});
   
@@ -37,13 +39,13 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
   // Fetch classes for the selected school
   const { data: classes = [], isLoading: classesLoading } = useQuery({
     queryKey: ["/api/admin/classes", selectedSchoolId],
-    enabled: !!selectedSchoolId && !teacherContext,
+    enabled: !!selectedSchoolId && !sharedContext,
   });
 
   // Fetch students in selected class using per-class endpoint (matches prefetch cache)
   const { data: studentsInClass = [], isLoading: studentsLoading, isError: studentsError } = useQuery<StudentWithDetails[]>({
-    queryKey: teacherContext ? ['/api/teacher/students', selectedClassId] : ['/api/admin/classes', selectedClassId, 'students'],
-    queryFn: () => apiRequest(teacherContext ? `/api/teacher/students?classId=${encodeURIComponent(selectedClassId)}` : `/api/admin/classes/${selectedClassId}/students`),
+    queryKey: teacherContext ? ['/api/teacher/students', selectedClassId] : adminContext ? [`/api/admin/students/by-class/${selectedClassId}`] : ['/api/admin/classes', selectedClassId, 'students'],
+    queryFn: () => apiRequest(teacherContext ? `/api/teacher/students?classId=${encodeURIComponent(selectedClassId)}` : adminContext ? `/api/admin/students/by-class/${selectedClassId}` : `/api/admin/classes/${selectedClassId}/students`),
     enabled: !!selectedClassId,
   });
 
@@ -51,7 +53,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
   const { data: academicInfo } = useQuery<{ currentTerm: string | null; currentSession: string | null }>({
     queryKey: selectedSchoolId ? ["/api/current-academic-info", selectedSchoolId] : ["/api/current-academic-info"],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/current-academic-info?schoolId=${selectedSchoolId}` : "/api/current-academic-info"),
-    enabled: !teacherContext,
+    enabled: !sharedContext,
   });
 
   useEffect(() => {
@@ -206,7 +208,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
 
   return (
     <div className="space-y-6">
-      {!teacherContext && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {!sharedContext && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <Label>Class</Label>
           <Select value={selectedClassId} onValueChange={setSelectedClassId}>
@@ -258,7 +260,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
           <div className="flex items-center gap-2">
             <Calendar className="h-5 w-5" />
             <h3 className="text-lg font-semibold">
-              Attendance Management - {teacherContext?.className ?? (classes as Class[]).find((c: Class) => c.id === selectedClassId)?.name} ({selectedTerm} {selectedSession})
+              Attendance Management - {sharedContext?.className ?? (classes as Class[]).find((c: Class) => c.id === selectedClassId)?.name} ({selectedTerm} {selectedSession})
             </h3>
           </div>
 

@@ -46,18 +46,20 @@ interface TeacherGradesInterfaceProps {
   currentTerm: string;
   currentSession: string;
   userSchoolId?: string;
+  sharedClassId?: string;
 }
 
 export function TeacherGradesInterface({ 
   currentTerm, 
   currentSession, 
-  userSchoolId 
+  userSchoolId,
+  sharedClassId
 }: TeacherGradesInterfaceProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   
   // State
-  const [selectedClassId, setSelectedClassId] = useState<string>("");
+  const [selectedClassId, setSelectedClassId] = useState<string>(sharedClassId ?? "");
   const [selectedStudent, setSelectedStudent] = useState<StudentWithDetails | null>(null);
   const [isRatingDialogOpen, setIsRatingDialogOpen] = useState(false);
   
@@ -190,7 +192,7 @@ export function TeacherGradesInterface({
 
   return (
     <div className="space-y-6">
-      <Card>
+      {!sharedClassId && <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <User className="h-5 w-5" />
@@ -249,7 +251,7 @@ export function TeacherGradesInterface({
             </div>
           </div>
         </CardContent>
-      </Card>
+      </Card>}
 
       {selectedClassId && (
         <Card>

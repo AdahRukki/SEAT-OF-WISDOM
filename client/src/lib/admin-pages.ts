@@ -16,14 +16,25 @@ export const ADMIN_PAGES = [
 ] as const;
 export type AdminPage = typeof ADMIN_PAGES[number]['id'];
 
+export function permittedAssessmentTabs(role: string | undefined, permissions: string[] | null | undefined) {
+  const can = (permission: string) => hasPermission(role, permissions, permission);
+  if (role !== 'admin' && role !== 'sub-admin') return [];
+  return [
+    { id: 'scores', label: 'Scores', allowed: can('tab_scores') },
+    { id: 'ratings', label: 'Ratings', allowed: can('tab_grading') },
+    { id: 'attendance', label: 'Attendance', allowed: can('tab_grading') },
+    { id: 'comments', label: 'Comments', allowed: can('tab_scores') && can('report_comments_teacher_access') },
+  ].filter(tab => tab.allowed);
+}
+
 export function permittedAdminPages(role: string | undefined, permissions: string[] | null | undefined) {
-  return ADMIN_PAGES.filter(page => page.id === 'subjects' ? role === 'admin' : hasPermission(role, permissions, `tab_${page.id}`));
+  return ADMIN_PAGES.filter(page => page.id === 'grading' ? false : page.id === 'scores' ? permittedAssessmentTabs(role, permissions).length > 0 : page.id === 'subjects' ? role === 'admin' : hasPermission(role, permissions, `tab_${page.id}`));
 }
 
 export function selectedAdminPage(search: string, role: string | undefined, permissions: string[] | null | undefined): AdminPage | null {
   const pages = permittedAdminPages(role, permissions);
   const requested = new URLSearchParams(search).get('tab');
-  return pages.find(page => page.id === requested)?.id ?? pages[0]?.id ?? null;
+  return pages.find(page => page.id === (requested === 'grading' ? 'scores' : requested))?.id ?? pages[0]?.id ?? null;
 }
 
 export function adminPageHref(path: string, page: AdminPage, search = '') {

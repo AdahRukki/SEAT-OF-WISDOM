@@ -3632,7 +3632,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get students by class (for teacher interface)
-  app.get('/api/admin/students/by-class/:classId', authenticate, requirePermission('tab_scores'), async (req, res) => {
+  app.get('/api/admin/students/by-class/:classId', authenticate, (req: Request, res: Response, next: NextFunction) => {
+    const actor = (req as any).user;
+    if (!actor || !['admin', 'sub-admin'].includes(actor.role) || !['tab_scores', 'tab_grading'].some(permission => hasPermission(actor.role, actor.permissions, permission))) return res.status(403).json({ error: 'Assessment access required' });
+    next();
+  }, async (req, res) => {
     try {
       const { classId } = req.params;
       const actor = (req as any).user;
@@ -3701,6 +3705,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/admin/non-academic-ratings/:classId/:term/:session', authenticate, requirePermission('tab_grading'), async (req, res) => {
     try {
       const { classId, term, session } = req.params;
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) return res.status(403).json({ error: 'Class is outside your school' });
       const ratings = await storage.getNonAcademicRatingsByClass(classId, term, session);
       res.json(ratings);
     } catch (error) {
@@ -3713,6 +3720,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const user = (req as any).user;
       const ratingData = req.body;
+      if (user.role === 'sub-admin') {
+        const cls = await storage.getClassById(ratingData.classId);
+        if (!cls || cls.schoolId !== user.schoolId) return res.status(403).json({ error: 'Class is outside your school' });
+        const roster = await storage.getStudentsByClass(ratingData.classId);
+        if (!roster.some(student => student.id === ratingData.studentId)) return res.status(403).json({ error: 'Student is not in this class' });
+      }
       const rating = await storage.createOrUpdateNonAcademicRating({
         ...ratingData,
         ratedBy: user.id
