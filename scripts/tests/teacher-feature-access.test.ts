@@ -67,3 +67,15 @@ test("main administrators have a single central user management screen", () => {
   assert.match(page, /<EnableAllTeacherReportAccessButton\b/);
   assert.match(button, /user\?\.role !== "admin"/);
 });
+
+test("teacher bottom navigation separates existing score, attendance and comment views", () => {
+  const page = readFileSync("client/src/pages/teacher-dashboard.tsx", "utf8");
+  assert.match(page, /data-testid="teacher-bottom-navigation"/);
+  assert.match(page, /fixed inset-x-0 bottom-0/);
+  for (const tab of ["scores", "attendance", "comments"]) {
+    assert.ok(page.includes('hidden={activeTab !== "' + tab + '"}'));
+  }
+  assert.match(page, /canEnterAttendance = hasPermission\(user\?\.role, user\?\.permissions, "teacher_attendance_access"\)/);
+  assert.match(page, /canSelectComments = hasPermission\(user\?\.role, user\?\.permissions, "report_comments_teacher_access"\)/);
+  assert.equal((page.match(/aria-label="Assigned class"/g) || []).length, 1);
+});

@@ -8,7 +8,9 @@ import { Input } from "@/components/ui/input";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
 import { SCORE_FIELDS, recordedScoreText } from "@shared/score-completion";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { BookOpen, Save, LogOut } from "lucide-react";
+import { BookOpen, Save, LogOut, CalendarCheck, MessageSquare } from "lucide-react";
+
+type TeacherTab = "scores" | "attendance" | "comments";
 
 type ClassInfo = { id: string; name: string };
 type StudentInfo = { id: string; firstName?: string; lastName?: string; studentId?: string; user?: { firstName?: string; lastName?: string } };
@@ -29,6 +31,15 @@ async function teacherRequest<T>(path: string, token: string, init?: RequestInit
 
 export default function TeacherDashboard() {
   const { user, logout } = useAuth();
+  const [selectedTab, setSelectedTab] = useState<TeacherTab>("scores");
+  const canEnterAttendance = hasPermission(user?.role, user?.permissions, "teacher_attendance_access");
+  const canSelectComments = hasPermission(user?.role, user?.permissions, "report_comments_teacher_access");
+  const tabs = [
+    { id: "scores" as const, label: "Scores", icon: BookOpen },
+    ...(canEnterAttendance ? [{ id: "attendance" as const, label: "Attendance", icon: CalendarCheck }] : []),
+    ...(canSelectComments ? [{ id: "comments" as const, label: "Comments", icon: MessageSquare }] : []),
+  ];
+  const activeTab = tabs.find(tab => tab.id === selectedTab)?.id ?? "scores";
   const [loggingOut, setLoggingOut] = useState(false);
   const [assignedClasses, setAssignedClasses] = useState<ClassInfo[]>([]);
   const [selectedClassId, setSelectedClassId] = useState("");
@@ -232,17 +243,26 @@ export default function TeacherDashboard() {
     ...Object.fromEntries((["firstCA","secondCA","exam"] as const).map(field => [field, originalScores[student.id][field] === "" ? null : Number(originalScores[student.id][field])])),
   }));
   if (!token) return <p className="p-6">Please sign in again.</p>;
-  return <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-4">
+  return <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-4 pb-28 sm:pb-28" style={{ paddingBottom: "calc(7rem + env(safe-area-inset-bottom, 0px))" }}>
     <header className="flex items-start justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold">Scores</h1>
+        <h1 className="text-2xl font-bold">{tabs.find(tab => tab.id === activeTab)?.label}</h1>
         <p className="text-sm text-muted-foreground">{assignedClasses.length} assigned {assignedClasses.length === 1 ? "class" : "classes"}{assignedClass ? " · " + assignedClass.name : ""}</p>
       </div>
       <Button type="button" variant="outline" size="sm" className="shrink-0 min-h-11" onClick={handleLogout} disabled={busy || loggingOut} data-testid="teacher-logout">
         <LogOut className="mr-2 h-4 w-4" />{loggingOut ? "Logging out…" : "Logout"}
       </Button>
     </header>
+    <div className="rounded-lg border bg-card p-3">
+      <label className="block space-y-1 text-sm font-medium">Assigned class
+        <select aria-label="Assigned class" className="block w-full min-w-0 border rounded min-h-11 px-2 text-sm bg-background" value={selectedClassId} disabled={busy || !assignedClasses.length} onChange={e => changeClass(e.target.value)}>
+          <option value="" disabled>Select class</option>
+          {assignedClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
+        </select>
+      </label>
+    </div>
     {error && <p role="alert" className="text-red-600">{error}</p>}
+    <section hidden={activeTab !== "scores"} aria-label="Score entry">
     {savedMessage && <p role="status" className="text-green-700">{savedMessage}</p>}
     <Card>
       <CardHeader className="pb-3">
@@ -250,7 +270,7 @@ export default function TeacherDashboard() {
         <CardDescription>CA1 /20 · CA2 /20 · Exam /60 · Total /100</CardDescription>
       </CardHeader>
       <CardContent className="px-3 sm:px-6 pt-0 pb-4">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mb-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-3 mb-4">
           <label className="space-y-1 text-xs">Term
             <select aria-label="Term" className="block w-full border rounded h-9 p-2 text-sm" value={term} disabled={busy} onChange={e => {if (!allowContextChange()) return; setTerm(e.target.value);setLoadedContext("");setScores({});setOriginalScores({});setSavedMessage("");}}>
               {["First Term","Second Term","Third Term"].map(t => <option key={t} value={t}>{t}</option>)}
@@ -259,12 +279,7 @@ export default function TeacherDashboard() {
           <label className="space-y-1 text-xs">Session
             <Input className="h-9" value={session} readOnly aria-label="Session" />
           </label>
-          <label className="space-y-1 text-xs">Class
-            <select aria-label="Assigned class" className="block w-full min-w-0 border rounded h-9 px-2 text-sm bg-background" value={selectedClassId} disabled={busy || !assignedClasses.length} onChange={e => changeClass(e.target.value)}>
-              <option value="" disabled>Select class</option>
-              {assignedClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
-            </select>
-          </label>
+
           <label className="space-y-1 text-xs">Subject
             <select aria-label="Subject" className="block w-full border rounded h-9 p-2 text-sm" value={subjectId} disabled={busy || rosterReady !== selectedClassId || !selectedClassId} onChange={e => {if (!allowContextChange()) return; setSubjectId(e.target.value);setLoadedContext("");setScores({});setOriginalScores({});setSavedMessage("");}}>
               <option value="">Select subject</option>
@@ -297,11 +312,15 @@ export default function TeacherDashboard() {
         </> : <div className="py-12 text-center border-2 border-dashed rounded-xl text-muted-foreground">Select a subject and load scores for your assigned class.</div>}
       </CardContent>
     </Card>
-    {assignedClass && currentTerm && session && hasPermission(user?.role, user?.permissions, "report_comments_teacher_access") && (
+    </section>
+    {canSelectComments && <section hidden={activeTab !== "comments"} aria-label="Teacher comments">
+    {assignedClass && currentTerm && session ? (
       <ReportCommentSelector key={`comments-${assignedClass.id}-${currentTerm}-${session}`}
         classId={assignedClass.id} term={currentTerm} session={session} mode="teacher" defaultExpanded />
-    )}
-    {assignedClass && currentTerm && session && hasPermission(user?.role, user?.permissions, "teacher_attendance_access") && (
+    ) : <p className="p-4 text-sm text-muted-foreground">Select an assigned class. The current academic term and session must be configured.</p>}
+    </section>}
+    {canEnterAttendance && <section hidden={activeTab !== "attendance"} aria-label="Attendance">
+    {assignedClass && currentTerm && session ? (
       <Card>
         <CardHeader><CardTitle>Attendance</CardTitle><CardDescription>{assignedClass.name} · {currentTerm} · {session}</CardDescription></CardHeader>
         <CardContent>
@@ -309,6 +328,22 @@ export default function TeacherDashboard() {
             selectedSchoolId={user?.schoolId} teacherContext={{ classId: assignedClass.id, className: assignedClass.name, term: currentTerm, session }} />
         </CardContent>
       </Card>
-    )}
+    ) : <p className="p-4 text-sm text-muted-foreground">Select an assigned class. The current academic term and session must be configured.</p>}
+    </section>}
+    <nav aria-label="Teacher navigation" data-testid="teacher-bottom-navigation"
+      className="fixed inset-x-0 bottom-0 z-40 border-t bg-background shadow-sm print:hidden"
+      style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}>
+      <div className="mx-auto flex max-w-6xl items-stretch">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" data-testid={`teacher-tab-${id}`}
+            aria-current={activeTab === id ? "page" : undefined}
+            onClick={() => { setSelectedTab(id); window.scrollTo({ top: 0 }); }}
+            className={`flex min-h-16 flex-1 flex-col items-center justify-center gap-1 px-2 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${activeTab === id ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted"}`}>
+            <Icon className="h-5 w-5" aria-hidden="true" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+    </nav>
   </main>;
 }
