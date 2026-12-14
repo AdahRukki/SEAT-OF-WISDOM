@@ -17,13 +17,13 @@ function CompletionBar({ label, count }: { label: string; count: ProgressCount |
     </div>
   </div>;
 }
-export function AcademyAssessmentProgress({ schools, userId }: { schools: School[]; userId: string }) {
+export function AcademyAssessmentProgress({ schools, userId, standalone = false }: { schools: School[]; userId: string; standalone?: boolean }) {
   const sessions = useQuery<{id: string; sessionYear: string}[]>({ queryKey: ["/api/admin/academic-sessions"] });
   const [chosenTerm, setTerm] = useState("");
   const [chosenSession, setSession] = useState("");
   const [schoolId, setSchoolId] = useState("");
   const [incompleteOnly, setIncompleteOnly] = useState(false);
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(standalone);
   const currentTerms = [...new Set(schools.map(s => s.currentTerm))];
   const currentSessions = [...new Set(schools.map(s => s.currentSession))];
   const term = chosenTerm || (currentTerms.length === 1 ? currentTerms[0] ?? "" : "");
@@ -48,7 +48,7 @@ export function AcademyAssessmentProgress({ schools, userId }: { schools: School
     <CardHeader>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div><CardTitle>Assessment Recording Progress</CardTitle><CardDescription>Track saved scores, attendance and teacher comments for every class in every school.</CardDescription></div>
-        <Button variant="outline" onClick={() => setOpened(v => !v)}>{opened ? "Hide progress" : "View progress"}</Button>
+        {!standalone && <Button variant="outline" onClick={() => setOpened(v => !v)}>{opened ? "Hide progress" : "View progress"}</Button>}
       </div>
     </CardHeader>
     {opened && <CardContent className="space-y-4">

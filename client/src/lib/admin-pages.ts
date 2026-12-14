@@ -1,11 +1,12 @@
 import { hasPermission } from '@shared/permissions';
+import { GENERAL_SCHOOL_PATH } from './admin-navigation';
 
 export const ADMIN_GROUPS = ['Overview', 'Students', 'Academics', 'Finance', 'Administration'] as const;
 export const ADMIN_PAGES = [
   { id: 'overview', label: 'School overview', group: 'Overview', icon: 'overview' },
   { id: 'students', label: 'Students', group: 'Students', icon: 'students' },
   { id: 'subjects', label: 'Subject management', group: 'Academics', icon: 'scores' },
-  { id: 'scores', label: 'Scores', group: 'Academics', icon: 'scores' },
+  { id: 'scores', label: 'Academics', group: 'Academics', icon: 'scores' },
   { id: 'grading', label: 'Ratings', group: 'Academics', icon: 'grading' },
   { id: 'finance', label: 'Finance', group: 'Finance', icon: 'finance' },
   { id: 'reports', label: 'Report cards', group: 'Academics', icon: 'reports' },
@@ -34,6 +35,7 @@ export function permittedAdminPages(role: string | undefined, permissions: strin
 export function selectedAdminPage(search: string, role: string | undefined, permissions: string[] | null | undefined): AdminPage | null {
   const pages = permittedAdminPages(role, permissions);
   const requested = new URLSearchParams(search).get('tab');
+  if (requested === 'home' && role === 'sub-admin') return pages.some(page => page.id === 'overview') ? 'overview' : null;
   return pages.find(page => page.id === (requested === 'grading' ? 'scores' : requested))?.id ?? pages[0]?.id ?? null;
 }
 
@@ -53,5 +55,19 @@ export function preserveAdminPage(path: string, search: string) {
 // Stable order and the same permission rules as the full navigation.
 export function mobileAdminPages(role: string | undefined, permissions: string[] | null | undefined) {
   const allowed = permittedAdminPages(role, permissions);
-  return ['students', 'finance', 'scores'].flatMap(id => allowed.filter(page => page.id === id));
+  return ['students', 'scores', 'finance'].flatMap(id => allowed.filter(page => page.id === id));
+}
+
+export type GeneralSchoolView = 'home' | 'progress' | 'reports' | 'attendance';
+export function selectedGeneralSchoolView(search: string): GeneralSchoolView {
+  const view = new URLSearchParams(search).get('view');
+  return view === 'progress' || view === 'reports' || view === 'attendance' ? view : 'home';
+}
+export function generalSchoolViewHref(view: GeneralSchoolView): string {
+  return view === 'home' ? GENERAL_SCHOOL_PATH : `${GENERAL_SCHOOL_PATH}?view=${view}`;
+}
+export function adminHomeHref(role: string | undefined, permissions: string[] | null | undefined): string | null {
+  if (role === 'admin') return GENERAL_SCHOOL_PATH;
+  if (role === 'sub-admin') return hasPermission(role, permissions, 'tab_overview') ? '/admin?tab=overview' : '/admin?tab=home';
+  return null;
 }

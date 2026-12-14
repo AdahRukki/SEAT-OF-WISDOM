@@ -807,7 +807,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // URL-backed pages preserve direct links, refresh and browser history.
   const pageSearch = useSearch();
   const { activePage: activeTab, selectPage: setActiveTab } = useAdminPage();
-  const activePageLabel = ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
+  const activePageLabel = activeTab === 'overview' || (user?.role === 'sub-admin' && !activeTab && new URLSearchParams(pageSearch).get('tab') === 'home') ? 'Home' : ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
   const financePageActive = activeTab === 'finance' && perm('tab_finance');
   const assessmentTabs = permittedAssessmentTabs(user?.role, user?.permissions);
   const assessmentSearch = useSearch();
@@ -4015,64 +4015,14 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   {legacyRetrying ? "Retrying…" : `Legacy sync (${legacyPending})`}
                 </Button>
               )}
-              {/* User Info - Clickable Profile Link */}
-              <a 
-                href="/portal/profile"
-                className="flex min-h-11 items-center space-x-1 sm:space-x-2 text-sm text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
-              >
-                <User className="h-4 w-4" />
-                <span className="hidden md:inline">{user.firstName} {user.lastName}</span>
-                <span className="md:hidden text-xs">{user.firstName}</span>
-              </a>
-              
-              {/* PWA Install Button */}
-              {canInstall && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button 
-                      variant="default" 
-                      size="sm"
-                      onClick={async () => {
-                        const success = await installApp();
-                        if (success) {
-                          toast({
-                            title: "App Installed!",
-                            description: "You can now access SOWA Academy from your desktop or home screen."
-                          });
-                        }
-                      }}
-                      className="px-2 sm:px-4"
-                      aria-label="Install app"
-                      data-testid="button-install-app"
-                    >
-                      <Download className="h-4 w-4" />
-                      <span className="hidden sm:inline sm:ml-2">Install App</span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>Install as desktop or mobile app</p>
-                  </TooltipContent>
-                </Tooltip>
-              )}
-
-              {/* Logout Button - Icon only on mobile */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button 
-                    variant="outline" 
-                    size="sm"
-                    onClick={logout}
-                    aria-label="Logout"
-                    className="min-h-11 px-2 sm:px-4"
-                  >
-                    <LogOut className="h-4 w-4" />
-                    <span className="hidden sm:inline sm:ml-2">Logout</span>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>Sign out of your administrator account</p>
-                </TooltipContent>
-              </Tooltip>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="min-h-11 gap-2" aria-label="Account menu"><User className="h-4 w-4" /><span className="max-w-24 truncate">{user.firstName}</span><ChevronDown className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem asChild><a href="/portal/profile">My profile</a></DropdownMenuItem>
+                  {canInstall && <DropdownMenuItem data-testid="button-install-app" onSelect={async () => { if (await installApp()) toast({ title: "App Installed!", description: "You can now access SOWA Academy from your home screen." }); }}><Download className="mr-2 h-4 w-4" />Install app</DropdownMenuItem>}
+                  <DropdownMenuItem onSelect={logout}><LogOut className="mr-2 h-4 w-4" />Logout</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </div>
           
@@ -4113,6 +4063,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           {needsSchoolStudents && studentsPending && <div role="status" className="flex gap-1.5 py-3" aria-label="Loading students"><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/></div>}
           {needsSchoolStudents && studentsError && <RequestError message="Students could not be refreshed. The list and counts may be incomplete." retry={() => void retryStudents()} busy={fetchingStudents} />}
 
+          {user.role === 'sub-admin' && !activeTab && new URLSearchParams(pageSearch).get('tab') === 'home' && <Card><CardContent className="space-y-2 p-5"><h2 className="text-lg font-semibold">Welcome, {user.firstName}</h2><p className="text-sm text-muted-foreground">{getSchoolName(user.schoolId || '')}{academicInfo?.currentTerm ? ` · ${academicInfo.currentTerm}` : ''}{academicInfo?.currentSession ? ` · ${academicInfo.currentSession}` : ''}</p><p className="text-sm text-muted-foreground">Use the navigation to open the areas assigned to your account. School summary access can be enabled by the main administrator.</p></CardContent></Card>}
           {/* Overview Tab */}
           {user.role === "admin" && activeTab === "subjects" && <SubjectManagementDashboard />}
           {perm('tab_overview') && <AdminPagePanel activePage={activeTab} value="overview" className="space-y-4 sm:space-y-6">
@@ -4451,16 +4402,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </CardDescription>
                 </div>
                 <div className="flex gap-2 flex-col sm:flex-row">
-                  <Button 
-                    onClick={() => setIsBatchUploadDialogOpen(true)}
-                    variant="outline"
-                    className="w-full sm:w-auto"
-                    data-testid="button-batch-upload"
-                  >
-                    <Upload className="h-4 w-4 mr-2" />
-                    <span className="hidden sm:inline">Batch Upload</span>
-                    <span className="sm:hidden">Batch</span>
-                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild><Button variant="outline" className="w-full sm:w-auto">More actions<ChevronDown className="ml-2 h-4 w-4" /></Button></DropdownMenuTrigger>
+                    <DropdownMenuContent align="end"><DropdownMenuItem data-testid="button-batch-upload" onSelect={() => setIsBatchUploadDialogOpen(true)}><Upload className="mr-2 h-4 w-4" />Batch upload students</DropdownMenuItem></DropdownMenuContent>
+                  </DropdownMenu>
                   
                   <Button 
                     onClick={() => setIsStudentDialogOpen(true)}

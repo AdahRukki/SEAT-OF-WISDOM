@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ADMIN_PAGES, ADMIN_GROUPS, mobileAdminPages, permittedAdminPages, permittedAssessmentTabs, selectedAdminPage, adminPageHref, preserveAdminPage } from '../../client/src/lib/admin-pages';
+import { ADMIN_PAGES, ADMIN_GROUPS, adminHomeHref, generalSchoolViewHref, selectedGeneralSchoolView, mobileAdminPages, permittedAdminPages, permittedAssessmentTabs, selectedAdminPage, adminPageHref, preserveAdminPage } from '../../client/src/lib/admin-pages';
 import { TAB_PERMISSIONS } from '../../shared/permissions';
 
 test('all existing pages retain their permissions and logical groups', () => {
@@ -27,7 +27,7 @@ test('school changes retain only the valid page, without stale class/student fil
 });
 
 test('mobile shortcuts stay in a predictable order and respect restricted accounts', () => {
-  assert.deepEqual(mobileAdminPages('admin', []).map(page => page.id), ['students', 'finance', 'scores']);
+  assert.deepEqual(mobileAdminPages('admin', []).map(page => page.id), ['students', 'scores', 'finance']);
   assert.deepEqual(mobileAdminPages('sub-admin', ['tab_finance']).map(page => page.id), ['finance']);
   assert.deepEqual(mobileAdminPages('sub-admin', ['tab_activity']), []);
   assert.deepEqual(mobileAdminPages('student', null), []);
@@ -41,4 +41,16 @@ test('assessment tabs retain independent permissions and legacy ratings links', 
   assert.deepEqual(permittedAssessmentTabs('teacher', ['report_comments_teacher_access']), []);
   assert.equal(selectedAdminPage('?tab=grading', 'sub-admin', ['tab_grading']), 'scores');
   assert.equal(selectedAdminPage('?tab=scores', 'sub-admin', ['tab_finance']), 'finance');
+});
+
+test('Home respects overview access and general school pages have dedicated destinations', () => {
+  assert.equal(adminHomeHref('admin', []), '/admin/general');
+  assert.equal(adminHomeHref('sub-admin', ['tab_overview']), '/admin?tab=overview');
+  assert.equal(adminHomeHref('sub-admin', ['tab_scores']), '/admin?tab=home');
+  assert.equal(selectedAdminPage('?tab=home', 'sub-admin', ['tab_scores']), null);
+  assert.equal(selectedAdminPage('?tab=home', 'sub-admin', ['tab_overview']), 'overview');
+  assert.equal(adminHomeHref('student', []), null);
+  assert.equal(generalSchoolViewHref('progress'), '/admin/general?view=progress');
+  assert.equal(selectedGeneralSchoolView('?view=attendance'), 'attendance');
+  assert.equal(selectedGeneralSchoolView('?view=unknown'), 'home');
 });

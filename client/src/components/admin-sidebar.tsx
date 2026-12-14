@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Building2, ChevronDown, ClipboardCheck, FileText, Globe2, History, Inbox, LayoutDashboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Settings, Users, Wallet, Bell } from 'lucide-react';
+import { BookOpen, Building2, ClipboardCheck, FileText, History, Inbox, LayoutDashboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Settings, Users, Wallet, Bell, House, ChartNoAxesColumnIncreasing, CalendarCheck } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
-import { ADMIN_GROUPS, ADMIN_PAGES, adminPageHref, mobileAdminPages, permittedAdminPages, selectedAdminPage } from '@/lib/admin-pages';
+import { adminHomeHref, adminPageHref, generalSchoolViewHref, mobileAdminPages, permittedAdminPages, selectedAdminPage, selectedGeneralSchoolView } from '@/lib/admin-pages';
 import { GENERAL_SCHOOL_PATH, SCHOOL_SELECTION_PATH } from '@/lib/admin-navigation';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -11,16 +11,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { cn } from '@/lib/utils';
 
 const icons = { overview: LayoutDashboard, students: Users, scores: BookOpen, grading: ClipboardCheck, finance: Wallet, reports: FileText, users: Settings, news: Bell, inquiries: Inbox, activity: History };
-type Preferences = { collapsed: boolean; groups: Record<string, boolean> };
+type Preferences = { collapsed: boolean };
 const NavigationContext = createContext<((trigger: HTMLButtonElement) => void) | null>(null);
 
 function readPreferences(key: string): Preferences {
   try {
     const value = JSON.parse(localStorage.getItem(key) || '{}');
-    const groups: Record<string, boolean> = {};
-    for (const group of ADMIN_GROUPS) groups[group] = typeof value?.groups?.[group] === 'boolean' ? value.groups[group] : true;
-    return { collapsed: value?.collapsed === true, groups };
-  } catch { return { collapsed: false, groups: {} }; }
+    return { collapsed: value?.collapsed === true };
+  } catch { return { collapsed: false }; }
 }
 
 export function AdminMenuButton() {
@@ -52,12 +50,20 @@ function SidebarLayout({ user, children }: { user: NonNullable<ReturnType<typeof
   const branch = path.startsWith('/admin/school/');
   const dashboard = branch || user.role === 'sub-admin' && (path === '/' || path === '/admin');
   const activePage = path === "/admin/subjects" ? "subjects" : dashboard ? selectedAdminPage(search, user.role, user.permissions) : null;
-  const activeGroup = ADMIN_PAGES.find(page => page.id === activePage)?.group ?? (path === '/users' || path === '/profile' ? 'Administration' : 'Overview');
+  const general = user.role === 'admin' && ['/', '/admin', GENERAL_SCHOOL_PATH].includes(path);
+  const generalView = selectedGeneralSchoolView(search);
+  const homeActive = general && generalView === 'home' || user.role === 'sub-admin' && dashboard && (activePage === 'overview' || new URLSearchParams(search).get('tab') === 'home' && activePage === null);
   const activeKey = `${path}?${search}`;
   const pages = permittedAdminPages(user.role, user.permissions);
   const quickPages = mobileAdminPages(user.role, user.permissions);
-  const moreActive = !quickPages.some(page => page.id === activePage);
+  const homeHref = adminHomeHref(user.role, user.permissions);
   const schoolPath = branch ? path : user.role === 'admin' ? SCHOOL_SELECTION_PATH : '/admin';
+  const requestedPage = path === SCHOOL_SELECTION_PATH ? new URLSearchParams(search).get('tab') : activePage;
+  const primary = [
+    ...(homeHref ? [{ id: 'home', label: 'Home', href: homeHref, Icon: House, active: homeActive }] : []),
+    ...quickPages.map(page => ({ id: page.id, label: page.label, href: adminPageHref(schoolPath, page.id), Icon: icons[page.icon], active: requestedPage === page.id })),
+  ];
+  const moreActive = !primary.some(page => page.active);
   // Observe the dashboard's existing request cache; do not issue an additional
   // request or expose a different school's pending student notifications.
   const schoolId = branch ? path.slice('/admin/school/'.length) : user.schoolId || '';
@@ -66,10 +72,6 @@ function SidebarLayout({ user, children }: { user: NonNullable<ReturnType<typeof
     enabled: false,
   });
   const pendingNames = user.role === 'admin' && dashboard && Array.isArray(nameChanges) ? nameChanges.length : 0;
-
-  useEffect(() => {
-    setPreferences(previous => previous.groups[activeGroup] !== false ? previous : { ...previous, groups: { ...previous.groups, [activeGroup]: true } });
-  }, [activeKey, activeGroup]);
 
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(preferences)); } catch { /* Private browsing must not block navigation. */ }
@@ -128,31 +130,28 @@ function SidebarLayout({ user, children }: { user: NonNullable<ReturnType<typeof
     return collapsed ? <Tooltip key={label}><TooltipTrigger asChild>{link}</TooltipTrigger><TooltipContent side="right">{label}</TooltipContent></Tooltip> : <div key={label}>{link}</div>;
   }
 
-  function navigation(collapsed: boolean, mobile = false) {
-    return <nav aria-label="Admin navigation" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-      {ADMIN_GROUPS.map(group => {
-        const entries = pages.filter(page => page.group === group);
-        const overview = group === 'Overview' && user.role === 'admin';
-        const administration = group === 'Administration' && user.role === 'admin';
-        if (!entries.length && !overview && !administration) return null;
-        const expanded = mobile || preferences.groups[group] !== false;
-        return <section key={group} aria-label={group} className="space-y-1">
-          {mobile ? <h3 className="px-3 pt-2 text-xs font-semibold text-muted-foreground">{group}</h3> : collapsed ? <div className="mx-2 border-t first:mt-0" /> : <button type="button"
-            className="flex min-h-11 w-full items-center justify-between rounded-md px-3 text-xs font-semibold tracking-wide text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-            aria-expanded={expanded} aria-controls={`admin-group-${group}${open ? '-drawer' : ''}`}
-            onClick={() => setPreferences(previous => ({ ...previous, groups: { ...previous.groups, [group]: !expanded } }))}>
-            {group}<ChevronDown className={cn('h-4 w-4 transition-transform', !expanded && '-rotate-90')} aria-hidden="true" />
-          </button>}
-          {(collapsed || expanded) && <div id={`admin-group-${group}${open ? '-drawer' : ''}`} className="space-y-1">
-            {overview && <>
-              {item('General School', GENERAL_SCHOOL_PATH, Globe2, ['/', '/admin', GENERAL_SCHOOL_PATH].includes(path), collapsed)}
-              {item('Choose a school', SCHOOL_SELECTION_PATH, Building2, path === SCHOOL_SELECTION_PATH, collapsed)}
-            </>}
-            {entries.map(page => item(page.label, page.id === "subjects" ? "/admin/subjects" : adminPageHref(schoolPath, page.id), icons[page.icon], activePage === page.id, collapsed))}
-            {administration && item('Users', '/users', Users, path === '/users', collapsed)}
-          </div>}
-        </section>;
-      })}
+  function primaryNavigation(collapsed: boolean) {
+    return <nav aria-label="Admin navigation" className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+      {primary.map(page => item(page.label, page.href, page.Icon, page.active, collapsed))}
+      <button type="button" aria-label="More" aria-haspopup="dialog" aria-expanded={open} onClick={event => openNavigation(event.currentTarget)}
+        className={cn('flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring', moreActive ? 'bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-100' : 'text-muted-foreground hover:bg-accent', collapsed && 'justify-center px-2')}>
+        <MoreHorizontal className="h-5 w-5 shrink-0"/>{!collapsed && 'More'}
+      </button>
+    </nav>;
+  }
+  function moreNavigation() {
+    const secondary = pages.filter(page => !['students', 'scores', 'finance'].includes(page.id) && (page.id !== 'overview' || user.role === 'admin'));
+    return <nav aria-label="More options" className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+      {user.role === 'admin' && <>
+        <p className="px-3 pt-2 text-xs font-semibold text-muted-foreground">All schools</p>
+        {item('Recording progress', generalSchoolViewHref('progress'), ChartNoAxesColumnIncreasing, general && generalView === 'progress', false)}
+        {item('School reports', generalSchoolViewHref('reports'), FileText, general && generalView === 'reports', false)}
+        {item('General attendance', generalSchoolViewHref('attendance'), CalendarCheck, general && generalView === 'attendance', false)}
+        {item('Users', '/users', Users, path === '/users', false)}
+        <p className="px-3 pt-3 text-xs font-semibold text-muted-foreground">School management</p>
+        {item('Choose a school', SCHOOL_SELECTION_PATH, Building2, path === SCHOOL_SELECTION_PATH && !requestedPage, false)}
+      </>}
+      {secondary.map(page => item(page.label, page.id === 'subjects' ? '/admin/subjects' : adminPageHref(schoolPath, page.id), icons[page.icon], activePage === page.id, false))}
     </nav>;
   }
 
@@ -170,24 +169,24 @@ function SidebarLayout({ user, children }: { user: NonNullable<ReturnType<typeof
             {preferences.collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
           </Button>
         </div>
-        {!open && navigation(preferences.collapsed)}
+        {!open && primaryNavigation(preferences.collapsed)}
       </aside>
       <div id="admin-content" ref={content} tabIndex={-1} className="admin-portal-content min-w-0 flex-1 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:pb-0 print:pb-0 outline-none">{children}</div>
     </div>
     <nav aria-label="Quick navigation" data-testid="mobile-navigation"
       className={cn('fixed inset-x-0 bottom-0 z-40 flex border-t border-slate-200 bg-background px-2 pt-1 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] lg:hidden print:hidden', keyboardOpen && 'hidden')}
       style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom, 0px))' }}>
-      {quickPages.map(page => {
-        const Icon = icons[page.icon];
-        const active = activePage === page.id;
-        return <Link key={page.id} href={page.id === "subjects" ? "/admin/subjects" : adminPageHref(schoolPath, page.id)} onClick={selected}
+      {primary.map(page => {
+        const Icon = page.Icon;
+        const active = page.active;
+        return <Link key={page.id} href={page.href} onClick={selected}
           aria-current={active ? 'page' : undefined}
           className={cn('flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg border-t-4 px-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', active ? 'border-blue-700 bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-100' : 'border-transparent text-muted-foreground hover:bg-accent')}>
           <span className="relative"><Icon className="h-5 w-5" aria-hidden="true" />{page.id === 'students' && pendingNames > 0 && <span className="absolute -right-3 -top-2 rounded-full bg-amber-600 px-1 text-[10px] text-white" aria-label={`${pendingNames} pending name change requests`}>{pendingNames > 9 ? '9+' : pendingNames}</span>}</span>
           <span>{page.label}</span>
         </Link>;
       })}
-      <button type="button" aria-haspopup="dialog" aria-expanded={open} onClick={event => openNavigation(event.currentTarget)}
+      <button type="button" aria-label="More" aria-haspopup="dialog" aria-expanded={open} onClick={event => openNavigation(event.currentTarget)}
         className={cn('flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-lg border-t-4 px-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring', moreActive || open ? 'border-blue-700 bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-100' : 'border-transparent text-muted-foreground hover:bg-accent')}>
         <MoreHorizontal className="h-5 w-5" aria-hidden="true" /><span>More</span>
       </button>
@@ -199,8 +198,8 @@ function SidebarLayout({ user, children }: { user: NonNullable<ReturnType<typeof
         else menuTrigger.current?.focus();
         navigationClose.current = false;
       }}>
-      <SheetHeader className="border-b px-6 py-5 pr-16 text-left"><SheetTitle>All sections</SheetTitle><SheetDescription>Choose where you want to go</SheetDescription></SheetHeader>
-      {navigation(false, true)}
+      <SheetHeader className="border-b px-6 py-5 pr-16 text-left"><SheetTitle>More</SheetTitle><SheetDescription>Reports, settings and other tools</SheetDescription></SheetHeader>
+      {moreNavigation()}
     </SheetContent>
   </Sheet></NavigationContext.Provider>;
 }
