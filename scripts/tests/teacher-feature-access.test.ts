@@ -39,3 +39,17 @@ test("login uses a single 30 second deadline and does not expose native abort er
   assert.match(login, /The server is taking longer than expected/);
   assert.match(login, /err\?\.name !== 'AbortError' && err\?\.name !== 'TypeError'/);
 });
+
+test("bulk teacher report access is main-admin only and updates only teacher permissions", () => {
+  const routes = readFileSync("server/routes.ts", "utf8");
+  const start = routes.indexOf("app.post('/api/admin/teachers/enable-report-access'");
+  assert.ok(start >= 0);
+  const route = routes.slice(start, routes.indexOf("// Create sub-admin", start));
+  assert.match(route, /authenticate, requireMainAdmin/);
+  assert.match(route, /validateTeacherPermissions\(\["report_comments_teacher_access", "teacher_attendance_access"\]\)/);
+  assert.match(route, /\.set\(\{ permissions \}\)\s*\.where\(eq\(users.role, 'teacher'\)\)/);
+  assert.match(route, /await logActivity/);
+  const page = readFileSync("client/src/pages/user-management.tsx", "utf8");
+  assert.match(page, /fetchWithTimeout\('\/api\/admin\/teachers\/enable-report-access'/);
+  assert.match(page, /onClick=\{\(\) => enableAllTeacherReportAccess.mutate\(\)\}/);
+});

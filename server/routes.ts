@@ -1683,6 +1683,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // One explicit main-admin action grants the two existing reporting permissions
+  // to every teacher, regardless of school or client-side account filters.
+  app.post('/api/admin/teachers/enable-report-access', authenticate, requireMainAdmin, async (req, res) => {
+    try {
+      const permissions = validateTeacherPermissions(["report_comments_teacher_access", "teacher_attendance_access"]);
+      // One atomic SQL update. Preserve all other account fields and roles.
+      const affected = await db.update(users)
+        .set({ permissions })
+        .where(eq(users.role, 'teacher'))
+        .returning({ id: users.id });
+      await logActivity(req, {
+        action: 'update_user_permissions',
+        entityType: 'user',
+        newData: { operation: 'enable_report_access_all_teachers', permissions, count: affected.length, teacherIds: affected.map(row => row.id) },
+      });
+      res.json({ count: affected.length });
+    } catch (error) {
+      console.error("Error enabling report access for teachers:", error);
+      res.status(500).json({ error: "Could not confirm the bulk permission update. Refresh and retry." });
+    }
+  });
+
   // Create sub-admin (with school assignment) - main admin only
   app.post('/api/admin/create-sub-admin', authenticate, requireMainAdmin, async (req, res) => {
     try {
