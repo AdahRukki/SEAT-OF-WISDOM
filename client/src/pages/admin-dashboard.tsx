@@ -11,7 +11,6 @@ import { PaymentDateFilters } from "@/components/payment-date-filters";
 import { confirmationRangeLabel } from "@/components/confirmation-date-filter";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { useLocation, useSearch } from "wouter";
-import { AdminMenuButton } from "@/components/admin-sidebar";
 import { AdminPagePanel } from "@/components/admin-page-panel";
 import { useAdminPage } from "@/hooks/use-admin-page";
 import { ADMIN_PAGES, preserveAdminPage, permittedAssessmentTabs } from "@/lib/admin-pages";
@@ -807,7 +806,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // URL-backed pages preserve direct links, refresh and browser history.
   const pageSearch = useSearch();
   const { activePage: activeTab, selectPage: setActiveTab } = useAdminPage();
-  const activePageLabel = activeTab === 'overview' || (user?.role === 'sub-admin' && !activeTab && new URLSearchParams(pageSearch).get('tab') === 'home') ? 'Home' : ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
+  const activePageLabel = user?.role === 'sub-admin' && (activeTab === 'overview' || !activeTab && new URLSearchParams(pageSearch).get('tab') === 'home') ? 'Home' : ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
   const financePageActive = activeTab === 'finance' && perm('tab_finance');
   const assessmentTabs = permittedAssessmentTabs(user?.role, user?.permissions);
   const assessmentSearch = useSearch();
@@ -3942,7 +3941,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           <div className="flex justify-between items-center h-16">
             {/* Left side - Page title and school info */}
             <div className="flex items-center space-x-2 sm:space-x-4 min-w-0 flex-1">
-              <AdminMenuButton />
               <div className="flex items-center space-x-2 min-w-0">
                 <div className="min-w-0">
                   <div className="flex items-center space-x-2">

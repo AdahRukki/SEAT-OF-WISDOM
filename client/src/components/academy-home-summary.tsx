@@ -22,7 +22,7 @@ export function AcademyHomeSummary({ userId }: { userId: string }) {
     {r && !report.isError && <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {[
         {label:"Students", value:formatMetric(r.population.combined.activeEnrolled)},
-        {label:"Fees collected", value:formatMetric(r.finance.combined.confirmedRevenue, "money")},
+        {label:"Confirmed payments", value:formatMetric(r.finance.combined.confirmedRevenue, "money")},
         {label:"Outstanding tuition", value:formatMetric(r.finance.combined.outstandingTuition, "money")},
         {label:"Average score", value:formatMetric(r.academics.averageScore), note:"Provisional"},
       ].map(metric => <Card key={metric.label}><CardContent className="p-3 sm:p-4"><p className="text-sm text-muted-foreground">{metric.label}</p><p className="mt-2 break-words text-xl font-bold tabular-nums">{metric.value}</p>{metric.note && <p className="text-xs text-muted-foreground">{metric.note}</p>}</CardContent></Card>)}

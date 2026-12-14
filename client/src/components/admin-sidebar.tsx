@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Building2, ClipboardCheck, FileText, History, Inbox, LayoutDashboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Settings, Users, Wallet, Bell, House, ChartNoAxesColumnIncreasing, CalendarCheck } from 'lucide-react';
+import { BookOpen, Building2, ClipboardCheck, FileText, History, Inbox, LayoutDashboard, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Settings, Users, Wallet, Bell, House, BarChart3, CalendarCheck } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { adminHomeHref, adminPageHref, generalSchoolViewHref, mobileAdminPages, permittedAdminPages, selectedAdminPage, selectedGeneralSchoolView } from '@/lib/admin-pages';
 import { GENERAL_SCHOOL_PATH, SCHOOL_SELECTION_PATH } from '@/lib/admin-navigation';
@@ -144,7 +144,7 @@ function SidebarLayout({ user, children }: { user: NonNullable<ReturnType<typeof
     return <nav aria-label="More options" className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
       {user.role === 'admin' && <>
         <p className="px-3 pt-2 text-xs font-semibold text-muted-foreground">All schools</p>
-        {item('Recording progress', generalSchoolViewHref('progress'), ChartNoAxesColumnIncreasing, general && generalView === 'progress', false)}
+        {item('Recording progress', generalSchoolViewHref('progress'), BarChart3, general && generalView === 'progress', false)}
         {item('School reports', generalSchoolViewHref('reports'), FileText, general && generalView === 'reports', false)}
         {item('General attendance', generalSchoolViewHref('attendance'), CalendarCheck, general && generalView === 'attendance', false)}
         {item('Users', '/users', Users, path === '/users', false)}

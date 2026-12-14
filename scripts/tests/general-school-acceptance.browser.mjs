@@ -69,7 +69,7 @@ for (const width of [1440, 390]) {
     });
     const selectSection = async name => { await page.getByRole('button', { name, exact: true }).click(); await page.getByRole('heading', { name, exact: true }).waitFor(); };
     try {
-      await page.goto(`${baseURL}/portal`);
+      await page.goto(`${baseURL}/portal/admin/general?view=reports`);
       await page.getByRole('heading', { name: 'Executive Overview', exact: true }).waitFor();
       await page.getByLabel('Academic session', { exact: true }).selectOption('2026/2027');
       await page.getByLabel('Academic term', { exact: true }).selectOption('First Term');
@@ -151,7 +151,7 @@ test('database setup errors identify the missing migration and Retry reports als
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    await page.goto(`${baseURL}/portal/admin/general`);
+    await page.goto(`${baseURL}/portal/admin/general?view=reports`);
     await page.getByRole('heading', { name: 'History setup required', exact: true }).first().waitFor();
     assert.equal(await page.getByRole('heading', { name: 'Executive Overview', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Download Excel', exact: true }).count(), 0);

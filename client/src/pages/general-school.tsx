@@ -1,5 +1,4 @@
 import { Link, useLocation, useSearch } from 'wouter';
-import { AdminMenuButton } from '@/components/admin-sidebar';
 import { preserveAdminPage, selectedGeneralSchoolView, generalSchoolViewHref } from '@/lib/admin-pages';
 import { GENERAL_SCHOOL_OPTION, schoolSelectionPath } from '@/lib/admin-navigation';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -51,7 +50,6 @@ function ManagementHome({ selectionOnly }: { selectionOnly: boolean }) {
     <header className="border-b bg-white dark:bg-gray-800">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">
         <div className="flex min-w-0 items-center gap-3">
-          <AdminMenuButton />
           <img src={logoUrl} alt="Seat of Wisdom Academy" className="h-12 w-12 shrink-0 rounded-lg bg-white object-contain p-1" />
           <div><p className="text-base font-bold sm:text-lg">Seat of Wisdom Academy</p><p className="text-sm text-muted-foreground">Main Administrator</p></div>
         </div>
@@ -65,7 +63,7 @@ function ManagementHome({ selectionOnly }: { selectionOnly: boolean }) {
     <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
 
       <div className="space-y-1">
-        <h1 id="management-heading" className="text-2xl font-bold sm:text-3xl">{selectionOnly ? 'Choose your school' : view === 'progress' ? 'Recording progress' : view === 'reports' ? 'School reports' : view === 'attendance' ? 'General attendance' : 'Home'}</h1>
+        <h1 id="management-heading" className="text-2xl font-bold sm:text-3xl">{selectionOnly ? 'Choose your school' : view === 'progress' ? 'Recording progress' : view === 'reports' ? 'School reports' : view === 'attendance' ? 'General attendance' : 'General School'}</h1>
         <p className="text-sm text-muted-foreground">{selectionOnly ? 'Choose the school you want to manage.' : 'General School — All Schools'}</p>
       </div>
       {!selectionOnly && view === 'home' && user && <AcademyHomeSummary userId={user.id} />}
