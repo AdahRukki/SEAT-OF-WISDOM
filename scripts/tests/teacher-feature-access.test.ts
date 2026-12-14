@@ -49,7 +49,16 @@ test("bulk teacher report access is main-admin only and updates only teacher per
   assert.match(route, /validateTeacherPermissions\(\["report_comments_teacher_access", "teacher_attendance_access"\]\)/);
   assert.match(route, /\.set\(\{ permissions \}\)\s*\.where\(eq\(users.role, 'teacher'\)\)/);
   assert.match(route, /await logActivity/);
-  const page = readFileSync("client/src/pages/user-management.tsx", "utf8");
+  const page = readFileSync("client/src/components/enable-all-teacher-report-access-button.tsx", "utf8");
   assert.match(page, /fetchWithTimeout\('\/api\/admin\/teachers\/enable-report-access'/);
   assert.match(page, /onClick=\{\(\) => enableAllTeacherReportAccess.mutate\(\)\}/);
+});
+
+test("both user management screens expose the same one-click teacher access action", () => {
+  const dashboard = readFileSync("client/src/pages/admin-dashboard.tsx", "utf8");
+  const page = readFileSync("client/src/pages/user-management.tsx", "utf8");
+  const button = readFileSync("client/src/components/enable-all-teacher-report-access-button.tsx", "utf8");
+  assert.match(dashboard.slice(dashboard.indexOf("{/* User Management Tab - Admin Only */}")), /<EnableAllTeacherReportAccessButton\s*\/>/);
+  assert.match(page, /<EnableAllTeacherReportAccessButton\b/);
+  assert.match(button, /user\?\.role !== "admin"/);
 });

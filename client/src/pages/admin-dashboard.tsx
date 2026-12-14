@@ -21,6 +21,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { apiRequest } from "@/lib/queryClient";
+import { EnableAllTeacherReportAccessButton } from "@/components/enable-all-teacher-report-access-button";
 import { queuedApiRequest, addSyncListener, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
 import type { OfflineStudent } from "@/lib/offline-queue";
 import { useToast } from "@/hooks/use-toast";
@@ -5918,6 +5919,13 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 </div>
               </CardHeader>
               <CardContent>
+                {user?.role === "admin" && (
+                  <div className="mb-4 rounded-lg border p-3 space-y-2">
+                    <p className="text-sm font-semibold">Teacher Access — All Schools</p>
+                    <p className="text-xs text-muted-foreground">Enable the existing comment and attendance permissions for every teacher account at once.</p>
+                    <EnableAllTeacherReportAccessButton />
+                  </div>
+                )}
                 <div className="flex items-center gap-2 mb-4">
                   <Users className="w-5 h-5" />
                   <span className="text-lg font-semibold">
