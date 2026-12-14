@@ -140,7 +140,6 @@ export default function UserManagement() {
     email: "",
     schoolId: "",
     assignedClassIds: [] as string[],
-    role: "" as string,
     isActive: true,
     password: "",
     confirmPassword: "",
@@ -419,7 +418,6 @@ export default function UserManagement() {
       email: userData.email,
       schoolId: userData.schoolId || "",
       assignedClassIds: assignedIds(userData),
-      role: userData.role,
       isActive: userData.isActive ?? true,
       password: "",
       confirmPassword: "",
@@ -1011,15 +1009,6 @@ export default function UserManagement() {
                 </div>
               </div>
 
-              {selectedUser && ['admin', 'sub-admin'].includes(selectedUser.role) && selectedUser.id !== user?.id && (
-                <div>
-                  <Label>Role</Label>
-                  <Select value={editUserForm.role} onValueChange={role => setEditUserForm(prev => ({ ...prev, role, schoolId: role === 'admin' ? '' : prev.schoolId }))}>
-                    <SelectTrigger><SelectValue placeholder="Select role" /></SelectTrigger>
-                    <SelectContent><SelectItem value="admin">Main Administrator</SelectItem><SelectItem value="sub-admin">Sub-Administrator</SelectItem></SelectContent>
-                  </Select>
-                </div>
-              )}
               {/* Email and School */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1174,7 +1163,6 @@ export default function UserManagement() {
                     email: editUserForm.email,
                     schoolId: editUserForm.schoolId || null,
                     ...(selectedUser?.role === 'teacher' ? { assignedClassIds: editUserForm.assignedClassIds } : {}),
-                    ...(selectedUser && selectedUser.id !== user?.id && ['admin', 'sub-admin'].includes(selectedUser.role) && editUserForm.role !== selectedUser.role ? { role: editUserForm.role } : {}),
                     isActive: editUserForm.isActive,
                     ...(editUserForm.changePassword && editUserForm.password && {
                       password: editUserForm.password
@@ -1183,7 +1171,7 @@ export default function UserManagement() {
                   
                   editUserMutation.mutate(updateData);
                 }}
-                disabled={editUserMutation.isPending || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length)) || (editUserForm.role === "sub-admin" && !editUserForm.schoolId)}
+                disabled={editUserMutation.isPending || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length))}
                 data-testid="button-save-edit"
               >
                 {editUserMutation.isPending ? "Saving..." : "Save Changes"}

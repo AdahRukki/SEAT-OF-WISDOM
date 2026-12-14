@@ -26,7 +26,7 @@ import type { OfflineStudent } from "@/lib/offline-queue";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
+import { hasPermission as checkPermission } from "@shared/permissions";
 import { useLogo } from "@/hooks/use-logo";
 
 import { 
@@ -5912,7 +5912,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 <div>
                   <CardTitle>User Management</CardTitle>
                   <CardDescription>
-                    Manage admin accounts and create sub-administrators for schools
+                    View and manage permitted accounts at your school
                   </CardDescription>
                 </div>
               </CardHeader>
@@ -6001,7 +6001,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 {adminUsers.length === 0 && (
                   <div className="text-center py-8 text-muted-foreground">
                     <p className="text-sm">
-                      No admin users found. Click "Add Main Admin" or "Add Sub-Admin" to create administrators.
+                      No permitted accounts found.
                     </p>
                   </div>
                 )}
@@ -6145,78 +6145,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       <Label htmlFor="edit-isActive">User is active</Label>
                     </div>
 
-                    {/* Password Change Section - Only for main admins */}
-                    {perm('tab_users') && checkPermission(user?.role, user?.permissions, 'tab_users') && String(user?.role) === 'admin' && (
-                      <div className="border rounded-lg p-4 bg-gray-50 dark:bg-gray-800">
-                        <div className="flex items-center space-x-2 mb-3">
-                          <input
-                            type="checkbox"
-                            id="edit-change-password"
-                            checked={editChangePassword}
-                            onChange={(e) => {
-                              setEditChangePassword(e.target.checked);
-                              if (!e.target.checked) {
-                                setEditPassword("");
-                                setEditConfirmPassword("");
-                              }
-                            }}
-                            className="rounded border-gray-300"
-                          />
-                          <Label htmlFor="edit-change-password" className="text-sm font-medium">
-                            Change user password
-                          </Label>
-                        </div>
-
-                        {editChangePassword && (
-                          <div className="space-y-3">
-                            <div>
-                              <Label htmlFor="edit-new-password">New Password</Label>
-                              <div className="relative">
-                                <Input
-                                  id="edit-new-password"
-                                  data-testid="input-edit-new-password"
-                                  type={showEditPassword ? "text" : "password"}
-                                  value={editPassword}
-                                  onChange={(e) => setEditPassword(e.target.value)}
-                                  placeholder="Enter new password"
-                                />
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                                  onClick={() => setShowEditPassword(!showEditPassword)}
-                                >
-                                  {showEditPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                </Button>
-                              </div>
-                            </div>
-                            <div>
-                              <Label htmlFor="edit-confirm-password">Confirm New Password</Label>
-                              <div className="relative">
-                                <Input
-                                  id="edit-confirm-password"
-                                  data-testid="input-edit-confirm-password"
-                                  type={showEditConfirmPassword ? "text" : "password"}
-                                  value={editConfirmPassword}
-                                  onChange={(e) => setEditConfirmPassword(e.target.value)}
-                                  placeholder="Confirm new password"
-                                />
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                                  onClick={() => setShowEditConfirmPassword(!showEditConfirmPassword)}
-                                >
-                                  {showEditConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
                 )}
                 <div className="flex justify-end gap-3">
