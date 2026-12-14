@@ -13,6 +13,7 @@ import { GENERAL_SCHOOL_PATH, SCHOOL_SELECTION_PATH, schoolManagementPath } from
 import type { School } from '@shared/schema';
 import GeneralSchoolAnalytics from '@/components/analytics/general-school-analytics';
 import { AcademyAttendanceTotal } from '@/components/academy-attendance-total';
+import { AcademyAssessmentProgress } from '@/components/academy-assessment-progress';
 
 export function ManagementAccessDenied() {
   return <main className="min-h-screen bg-gray-50 px-4 py-16 dark:bg-gray-900">
@@ -67,6 +68,7 @@ function ManagementHome({ selectionOnly }: { selectionOnly: boolean }) {
         <p className="mt-3 max-w-2xl text-blue-100">{selectionOnly ? 'Open General School for the academy view, or choose a branch to manage its students, assessments and payments.' : 'All Schools — monitor population, enrolment, retention, finance and learning across the academy. Compare recorded terms and sessions.'}</p>
       </section>
       {!selectionOnly && <AcademyAttendanceTotal schools={schools} />}
+      {!selectionOnly && user && <AcademyAssessmentProgress schools={schools} userId={user.id} />}
        {!selectionOnly && user && <GeneralSchoolAnalytics userId={user.id} />}
       <section aria-labelledby="branches-heading" className="space-y-4">
         <h2 id="branches-heading" className="text-xl font-semibold">{selectionOnly ? 'Available management views' : 'School branches'}</h2>

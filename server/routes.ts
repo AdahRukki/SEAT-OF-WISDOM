@@ -12,6 +12,7 @@ import { registerAnalyticsRoutes } from './analytics-routes';
 import { studentStatusEvents, studentPopulationSnapshots } from '@shared/schema';
 import { formatStudentName } from "../shared/student-name";
 import { SCORE_FIELDS, isRecordedScore, completionPercent } from "../shared/score-completion";
+import { progressCount, countRecordedStudents, validRecordedAttendance, type AssessmentProgressReport } from "../shared/assessment-progress";
 import { issueStudentReceipts, ReceiptError } from "./payment-receipts";
 import { recordPaymentBatch, PaymentBatchError } from "./payment-batch";
 import { getLedgerPayments } from "./ledger-payments";
@@ -70,6 +71,7 @@ import {
   reportCardVersions,
   studentSubjectRegistrations,
   studentReportComments,
+  attendance as attendanceProgressTable,
   classSubjects,
   classSubjectSessionSettings,
   calculateGrade,
@@ -2747,15 +2749,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     session: string,
     schoolId: string | null,
     academicOverride?: { currentSession: string | null; currentTerm: string | null },
+    rosterOverride?: Awaited<ReturnType<typeof storage.getStudentsByClass>>,
   ) => {
       const academicInfo = academicOverride ?? await storage.getCurrentAcademicInfo(schoolId || undefined);
       const historical = !!academicInfo.currentSession &&
         (academicInfo.currentSession !== session || academicInfo.currentTerm !== term);
       const [assignedSubjects, roster, storedScores, registrations] = await Promise.all([
         storage.getClassSubjects(classId, session),
-        historical
+        rosterOverride ?? (historical
           ? storage.getStudentsByClassTermSession(classId, term, session)
-          : storage.getStudentsByClass(classId),
+          : storage.getStudentsByClass(classId)),
         db.select({
           studentId: assessments.studentId,
           subjectId: assessments.subjectId,
@@ -2825,6 +2828,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
         subjects: subjectsProgress,
       };
   };
+
+  // Main-admin-only, read-only completion report for all branches.
+  app.get('/api/admin/assessment-progress', authenticate, requireMainAdmin, async (req, res) => {
+    const { term, session } = req.query;
+    if (typeof term !== 'string' || typeof session !== 'string' || !validAttendancePeriod(term, session)) {
+      return res.status(400).json({ error: 'Select a valid term and session' });
+    }
+    try {
+      const [schoolRows, classRows, setting, attendanceRows, commentRows] = await Promise.all([
+        storage.getAllSchools(),
+        db.select({ id: classes.id, name: classes.name, schoolId: classes.schoolId, sortOrder: classes.sortOrder, ignoreAttendance: classes.ignoreAttendance }).from(classes),
+        storage.getSetting(attendanceTotalKey(term, session)),
+        db.select({ classId: attendanceProgressTable.classId, studentId: attendanceProgressTable.studentId, totalDays: attendanceProgressTable.totalDays, presentDays: attendanceProgressTable.presentDays, absentDays: attendanceProgressTable.absentDays }).from(attendanceProgressTable).where(and(eq(attendanceProgressTable.term, term), eq(attendanceProgressTable.session, session))),
+        db.select({ classId: studentReportComments.classId, studentId: studentReportComments.studentId, teacherCommentId: studentReportComments.teacherCommentId }).from(studentReportComments).where(and(eq(studentReportComments.term, term), eq(studentReportComments.session, session))),
+      ]);
+      const totalSchoolDays = readAttendanceTotal(setting?.value);
+      const report: AssessmentProgressReport = { term, session, totalSchoolDays, generatedAt: '', schools: [] };
+      for (const school of schoolRows) {
+        const academic = await storage.getCurrentAcademicInfo(school.id);
+        const historical = !!academic.currentSession && (academic.currentSession !== session || academic.currentTerm !== term);
+        const schoolClasses = classRows.filter(cls => cls.schoolId === school.id)
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
+        const branch: AssessmentProgressReport['schools'][number] = { schoolId: school.id, schoolName: school.name, classes: [] };
+        // Keep DB load bounded and reuse exactly the same roster for all three metrics.
+        for (let i = 0; i < schoolClasses.length; i += 3) {
+          const batch = await Promise.all(schoolClasses.slice(i, i + 3).map(async cls => {
+            const roster = historical ? await storage.getStudentsByClassTermSession(cls.id, term, session) : await storage.getStudentsByClass(cls.id);
+            const ids = new Set(roster.map(student => student.id));
+            const score = await calculateClassScoreEntryProgress(cls.id, term, session, school.id, academic, roster);
+            const classCode = resolveReportCommentClassCode(cls.id, cls.name);
+            return { classId: cls.id, className: cls.name, studentCount: ids.size, historical,
+              scores: progressCount(score.savedRecords, score.expectedRecords),
+              attendance: cls.ignoreAttendance ? null : countRecordedStudents(ids, attendanceRows.filter(row => row.classId === cls.id), row => validRecordedAttendance(row, totalSchoolDays)),
+              comments: countRecordedStudents(ids, commentRows.filter(row => row.classId === cls.id), row => !!row.teacherCommentId && !!validateReportCommentId(row.teacherCommentId, classCode, 'teacher')),
+              commentLibraryAvailable: getReportCommentOptions(classCode, 'teacher').length > 0,
+            };
+          }));
+          branch.classes.push(...batch);
+        }
+        report.schools.push(branch);
+      }
+      report.generatedAt = new Date().toISOString();
+      res.set('Cache-Control', 'no-store');
+      res.json(report);
+    } catch (error) {
+      console.error('Assessment completion report failed:', error);
+      res.status(500).json({ error: 'Unable to load assessment progress' });
+    }
+  });
 
   // One request for the class picker, rather than a browser request per class.
   // School isolation is checked before any progress data is queried.
