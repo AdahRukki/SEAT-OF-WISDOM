@@ -1,3 +1,4 @@
+import { TEACHER_PERMISSIONS } from "@shared/permissions";
 import { teacherClassIds as assignedIds } from "@shared/teacher-class-assignment";
 import { formatStudentName } from "@shared/student-name";
 import { AdminMenuButton } from "@/components/admin-sidebar";
@@ -132,6 +133,7 @@ export default function UserManagement() {
     email: "",
     schoolId: "",
     assignedClassIds: [] as string[],
+    permissions: [] as string[],
     isActive: true,
     password: "",
     confirmPassword: "",
@@ -380,6 +382,7 @@ export default function UserManagement() {
       email: userData.email,
       schoolId: userData.schoolId || "",
       assignedClassIds: assignedIds(userData),
+      permissions: (userData.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(p => p.key === key)),
       isActive: userData.isActive ?? true,
       password: "",
       confirmPassword: "",
@@ -1005,10 +1008,25 @@ export default function UserManagement() {
                 <div>
                   <Label>Assigned Classes</Label>
                    <TeacherClassPicker classes={editTeacherClasses} value={editUserForm.assignedClassIds} disabled={!editUserForm.schoolId} onChange={ids => setEditUserForm(prev => ({ ...prev, assignedClassIds: ids }))} />
-                  <p className="text-xs text-muted-foreground mt-1">Teachers can view students and edit scores only. They cannot add students or change names.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Teachers can enter scores for assigned classes. Enable additional access below.</p>
                 </div>
               )}
 
+              {user?.role === 'admin' && selectedUser?.role === 'teacher' && (
+                <div className="rounded-md border p-3 space-y-3">
+                  <Label>Teacher Access</Label>
+                  {TEACHER_PERMISSIONS.map(permission => (
+                    <div key={permission.key} className="flex items-center gap-2">
+                      <Switch id={permission.key} checked={editUserForm.permissions.includes(permission.key)}
+                        onCheckedChange={checked => setEditUserForm(prev => ({
+                          ...prev, permissions: checked ? [...new Set([...prev.permissions, permission.key])] : prev.permissions.filter(key => key !== permission.key)
+                        }))} />
+                      <Label htmlFor={permission.key}>{permission.label}</Label>
+                    </div>
+                  ))}
+                  <p className="text-xs text-muted-foreground">Assigned classes and current term only. Principal remarks remain administrator-only.</p>
+                </div>
+              )}
               {/* Account Status */}
               <div className="flex items-center space-x-2">
                 <Switch
@@ -1120,7 +1138,7 @@ export default function UserManagement() {
                     lastName: editUserForm.lastName,
                     email: editUserForm.email,
                     schoolId: editUserForm.schoolId || null,
-                    ...(selectedUser?.role === 'teacher' ? { assignedClassIds: editUserForm.assignedClassIds } : {}),
+                    ...(selectedUser?.role === 'teacher' ? { assignedClassIds: editUserForm.assignedClassIds, permissions: editUserForm.permissions } : {}),
                     isActive: editUserForm.isActive,
                     ...(editUserForm.changePassword && editUserForm.password && {
                       password: editUserForm.password

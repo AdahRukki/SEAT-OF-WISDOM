@@ -146,32 +146,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (navigator.onLine) {
         try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-          let response: Response;
-          try {
-            response = await fetchWithTimeout('/api/auth/login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(data),
-              signal: controller.signal,
-            });
-            clearTimeout(timeoutId);
-          } catch (fetchErr: any) {
-            clearTimeout(timeoutId);
-            const isNetworkError = fetchErr?.name === 'AbortError' || fetchErr?.name === 'TypeError';
-            if (isNetworkError) {
-              const offlineResult = await attemptOfflineLogin(data.email, data.password);
-              if (offlineResult) {
-                return { token: offlineResult.token, user: offlineResult.user, offlineMode: true };
-              }
-            }
-            throw fetchErr;
-          }
-
+          const response = await fetchWithTimeout('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+          }, 30000);
           if (!response.ok) {
-            const error = await response.json();
+            const error = await response.json().catch(() => ({}));
+            if (response.status >= 500) throw new Error('The server is temporarily unavailable. Please try again.');
             throw new Error(error.error || 'Login failed');
           }
 
@@ -181,14 +163,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
           return { ...result, offlineMode: false };
         } catch (err: any) {
-          if (err.message === 'Login failed' || err.message === 'Invalid credentials') {
-            throw err;
-          }
+          // Only actual transport failures may fall back to cached credentials.
+          // Never bypass an explicit server rejection (invalid or disabled account).
+          if (err?.name !== 'AbortError' && err?.name !== 'TypeError') throw err;
           const offlineResult = await attemptOfflineLogin(data.email, data.password);
           if (offlineResult) {
             return { token: offlineResult.token, user: offlineResult.user, offlineMode: true };
           }
-          throw err;
+          throw new Error(err.name === 'AbortError'
+            ? 'The server is taking longer than expected. Please check your internet connection and try again.'
+            : 'Unable to connect to the server. Please check your internet connection and try again.');
         }
       }
 

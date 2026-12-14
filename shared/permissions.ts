@@ -41,6 +41,18 @@ export const FEATURE_PERMISSIONS: PermissionDef[] = [
   { key: "report_comments_teacher_access", label: "Allow Teacher Report Card Comments", group: "Reports" },
 ];
 
+export const TEACHER_PERMISSIONS: PermissionDef[] = [
+  FEATURE_PERMISSIONS.find(p => p.key === "report_comments_teacher_access")!,
+  { key: "teacher_attendance_access", label: "Allow Teacher Attendance Entry", group: "Reports" },
+];
+const TEACHER_PERMISSION_KEYS = TEACHER_PERMISSIONS.map(p => p.key);
+export function validateTeacherPermissions(permissions: unknown): string[] {
+  if (!Array.isArray(permissions) || permissions.some(p => typeof p !== "string" || !TEACHER_PERMISSION_KEYS.includes(p))) {
+    throw new Error("Invalid teacher permissions");
+  }
+  return Array.from(new Set(permissions));
+}
+
 export const ALL_PERMISSIONS: PermissionDef[] = [...TAB_PERMISSIONS, ...FEATURE_PERMISSIONS];
 export const ALL_PERMISSION_KEYS: string[] = ALL_PERMISSIONS.map((p) => p.key);
 export const TAB_PERMISSION_KEYS: string[] = TAB_PERMISSIONS.map((p) => p.key);
@@ -62,6 +74,7 @@ export function getEffectivePermissions(
   permissions: string[] | null | undefined,
 ): string[] {
   if (role === "admin") return ALL_PERMISSION_KEYS;
+  if (role === "teacher") return (permissions ?? []).filter(key => TEACHER_PERMISSION_KEYS.includes(key));
   if (role !== "sub-admin") return [];
   return permissions == null ? DEFAULT_SUB_ADMIN_PERMISSIONS : permissions;
 }
@@ -72,7 +85,7 @@ export function hasPermission(
   key: string,
 ): boolean {
   if (role === "admin") return true;
-  if (role !== "sub-admin") return false;
+  if (role !== "sub-admin" && role !== "teacher") return false;
   return getEffectivePermissions(role, permissions).includes(key);
 }
 

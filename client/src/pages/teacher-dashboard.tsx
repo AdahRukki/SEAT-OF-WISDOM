@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { ReportCommentSelector } from "@/components/report-comment-selector";
+import { AttendanceManagement } from "@/components/attendance-management";
+import { hasPermission } from "@shared/permissions";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +39,7 @@ export default function TeacherDashboard() {
   const [error, setError] = useState("");
   const [subjectId, setSubjectId] = useState("");
   const [term, setTerm] = useState("");
+  const [currentTerm, setCurrentTerm] = useState("");
   const [session, setSession] = useState("");
   const [scores, setScores] = useState<Record<string, { firstCA: string; secondCA: string; exam: string }>>({});
   const [busy, setBusy] = useState(false);
@@ -48,7 +52,7 @@ export default function TeacherDashboard() {
     if (!token || !user?.schoolId) return;
     teacherRequest<{ currentTerm?: string; currentSession?: string }>(`/api/current-academic-info?schoolId=${user.schoolId}`, token)
       .then(info => {
-        if (info.currentTerm) setTerm(info.currentTerm);
+        if (info.currentTerm) { setTerm(info.currentTerm); setCurrentTerm(info.currentTerm); }
         if (info.currentSession) setSession(info.currentSession);
       })
       .catch(err => setError(err.message));
@@ -293,5 +297,18 @@ export default function TeacherDashboard() {
         </> : <div className="py-12 text-center border-2 border-dashed rounded-xl text-muted-foreground">Select a subject and load scores for your assigned class.</div>}
       </CardContent>
     </Card>
+    {assignedClass && currentTerm && session && hasPermission(user?.role, user?.permissions, "report_comments_teacher_access") && (
+      <ReportCommentSelector key={`comments-${assignedClass.id}-${currentTerm}-${session}`}
+        classId={assignedClass.id} term={currentTerm} session={session} mode="teacher" defaultExpanded />
+    )}
+    {assignedClass && currentTerm && session && hasPermission(user?.role, user?.permissions, "teacher_attendance_access") && (
+      <Card>
+        <CardHeader><CardTitle>Attendance</CardTitle><CardDescription>{assignedClass.name} · {currentTerm} · {session}</CardDescription></CardHeader>
+        <CardContent>
+          <AttendanceManagement key={`attendance-${assignedClass.id}-${currentTerm}-${session}`}
+            selectedSchoolId={user?.schoolId} teacherContext={{ classId: assignedClass.id, className: assignedClass.name, term: currentTerm, session }} />
+        </CardContent>
+      </Card>
+    )}
   </main>;
 }

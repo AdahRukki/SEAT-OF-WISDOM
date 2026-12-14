@@ -26,7 +26,7 @@ import type { OfflineStudent } from "@/lib/offline-queue";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
+import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, TEACHER_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
 import { useLogo } from "@/hooks/use-logo";
 
 import { 
@@ -5990,16 +5990,16 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               >
                                 <Edit className="w-4 h-4" />
                               </Button>
-                              {user?.role === 'admin' && adminUser.role === 'sub-admin' && (
+                              {user?.role === 'admin' && ['sub-admin', 'teacher'].includes(adminUser.role) && (
                                 <Button
                                   variant="outline"
                                   size="sm"
                                   onClick={() => {
                                     setSelectedUserForAccess(adminUser);
                                     setPendingPermissions(
-                                      adminUser.permissions && adminUser.permissions.length > 0
-                                        ? adminUser.permissions
-                                        : DEFAULT_SUB_ADMIN_PERMISSIONS
+                                      adminUser.role === 'teacher'
+                                        ? (adminUser.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(p => p.key === key))
+                                        : adminUser.permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS
                                     );
                                     setIsManageAccessDialogOpen(true);
                                   }}
@@ -6285,7 +6285,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       Principal remarks remain main-administrator only.
                     </p>
                   </div>
-                  <div>
+                  {selectedUserForAccess?.role !== 'teacher' && <div>
                     <h4 className="text-sm font-semibold mb-2">Tabs</h4>
                     <div className="grid grid-cols-2 gap-2">
                       {TAB_PERMISSIONS.map((p) => (
@@ -6308,11 +6308,11 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </div>}
                   <div>
-                    <h4 className="text-sm font-semibold mb-2">Granular Features</h4>
+                    <h4 className="text-sm font-semibold mb-2">{selectedUserForAccess?.role === 'teacher' ? 'Teacher Access' : 'Granular Features'}</h4>
                     <div className="grid grid-cols-2 gap-2">
-                      {FEATURE_PERMISSIONS.map((p) => (
+                      {(selectedUserForAccess?.role === "teacher" ? TEACHER_PERMISSIONS : FEATURE_PERMISSIONS).map((p) => (
                         <div key={p.key} className="flex items-center space-x-2">
                           <input
                             type="checkbox"
@@ -6333,7 +6333,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       ))}
                     </div>
                   </div>
-                  {pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0 && (
+                  {selectedUserForAccess?.role !== "teacher" && pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0 && (
                     <p className="text-xs text-red-600">At least one tab must remain enabled.</p>
                   )}
                 </div>
@@ -6358,7 +6358,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     }}
                     disabled={
                       !selectedUserForAccess ||
-                      pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0 ||
+                      (selectedUserForAccess.role !== "teacher" && pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0) ||
                       updateUserPermissionsMutation.isPending
                     }
                     data-testid="button-save-access"

@@ -18,12 +18,15 @@ interface AttendanceWithStudent extends Attendance {
 
 interface AttendanceManagementProps {
   selectedSchoolId?: string;
+  teacherContext?: { classId: string; className: string; term: string; session: string };
 }
 
-export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementProps) {
-  const [selectedClassId, setSelectedClassId] = useState<string>("");
-  const [selectedTerm, setSelectedTerm] = useState<string>("");
-  const [selectedSession, setSelectedSession] = useState<string>("");
+const EMPTY_ATTENDANCE: Attendance[] = [];
+
+export function AttendanceManagement({ selectedSchoolId, teacherContext }: AttendanceManagementProps) {
+  const [selectedClassId, setSelectedClassId] = useState<string>(teacherContext?.classId ?? "");
+  const [selectedTerm, setSelectedTerm] = useState<string>(teacherContext?.term ?? "");
+  const [selectedSession, setSelectedSession] = useState<string>(teacherContext?.session ?? "");
   const [totalDaysForClass, setTotalDaysForClass] = useState<number>(0);
   const [attendanceInputs, setAttendanceInputs] = useState<Record<string, { presentDays: number }>>({});
   
@@ -33,13 +36,13 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
   // Fetch classes for the selected school
   const { data: classes = [], isLoading: classesLoading } = useQuery({
     queryKey: ["/api/admin/classes", selectedSchoolId],
-    enabled: !!selectedSchoolId,
+    enabled: !!selectedSchoolId && !teacherContext,
   });
 
   // Fetch students in selected class using per-class endpoint (matches prefetch cache)
-  const { data: studentsInClass = [], isLoading: studentsLoading } = useQuery<StudentWithDetails[]>({
-    queryKey: ['/api/admin/classes', selectedClassId, 'students'],
-    queryFn: () => apiRequest(`/api/admin/classes/${selectedClassId}/students`),
+  const { data: studentsInClass = [], isLoading: studentsLoading, isError: studentsError } = useQuery<StudentWithDetails[]>({
+    queryKey: teacherContext ? ['/api/teacher/students', selectedClassId] : ['/api/admin/classes', selectedClassId, 'students'],
+    queryFn: () => apiRequest(teacherContext ? `/api/teacher/students?classId=${encodeURIComponent(selectedClassId)}` : `/api/admin/classes/${selectedClassId}/students`),
     enabled: !!selectedClassId,
   });
 
@@ -47,6 +50,7 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
   const { data: academicInfo } = useQuery<{ currentTerm: string | null; currentSession: string | null }>({
     queryKey: selectedSchoolId ? ["/api/current-academic-info", selectedSchoolId] : ["/api/current-academic-info"],
     queryFn: () => apiRequest(selectedSchoolId ? `/api/current-academic-info?schoolId=${selectedSchoolId}` : "/api/current-academic-info"),
+    enabled: !teacherContext,
   });
 
   useEffect(() => {
@@ -59,7 +63,7 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
   }, [academicInfo]);
 
   // Fetch existing attendance records for the class
-  const { data: existingAttendance = [], isLoading: attendanceLoading } = useQuery({
+  const { data: existingAttendance = EMPTY_ATTENDANCE, isLoading: attendanceLoading, isError: attendanceError } = useQuery({
     queryKey: ["/api/admin/attendance/class", selectedClassId, selectedTerm, selectedSession],
     queryFn: () => apiRequest(`/api/admin/attendance/class/${selectedClassId}?term=${encodeURIComponent(selectedTerm)}&session=${encodeURIComponent(selectedSession)}`),
     enabled: !!(selectedClassId && selectedTerm && selectedSession),
@@ -116,7 +120,7 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
       return;
     }
 
-    if (totalDaysForClass <= 0) {
+    if (!Number.isInteger(totalDaysForClass) || totalDaysForClass <= 0 || totalDaysForClass > 200) {
       toast({
         title: "Error",
         description: "Please enter total days for the class",
@@ -125,7 +129,7 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
       return;
     }
 
-    const attendance = attendanceInputs[studentId];
+    const attendance = attendanceInputs[studentId] ?? (getExistingAttendanceForStudent(studentId) ? { presentDays: getExistingAttendanceForStudent(studentId)!.presentDays } : undefined);
     if (!attendance) {
       toast({
         title: "Error",
@@ -135,9 +139,13 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
       return;
     }
 
+    if (!Number.isInteger(attendance.presentDays) || attendance.presentDays < 0 || attendance.presentDays > totalDaysForClass) {
+      toast({ title: "Invalid attendance", description: "Present days must be between zero and total school days.", variant: "destructive" });
+      return;
+    }
     const absentDays = totalDaysForClass - attendance.presentDays;
 
-    await recordAttendanceMutation.mutateAsync({
+    recordAttendanceMutation.mutate({
       studentId,
       classId: selectedClassId,
       term: selectedTerm,
@@ -162,6 +170,8 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
     }
   }, [existingAttendance, selectedClassId, selectedTerm, selectedSession]);
 
+  useEffect(() => { setAttendanceInputs({}); }, [selectedClassId, selectedTerm, selectedSession]);
+
   const calculateAttendancePercentage = (present: number, total: number): number => {
     return total > 0 ? Math.round((present / total) * 100) : 0;
   };
@@ -184,7 +194,7 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {!teacherContext && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <Label>Class</Label>
           <Select value={selectedClassId} onValueChange={setSelectedClassId}>
@@ -228,14 +238,14 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
             </SelectContent>
           </Select>
         </div>
-      </div>
+      </div>}
 
       {selectedClassId && selectedTerm && selectedSession && (
         <div className="space-y-4">
           <div className="flex items-center gap-2">
             <Calendar className="h-5 w-5" />
             <h3 className="text-lg font-semibold">
-              Attendance Management - {(classes as Class[]).find((c: Class) => c.id === selectedClassId)?.name} ({selectedTerm} {selectedSession})
+              Attendance Management - {teacherContext?.className ?? (classes as Class[]).find((c: Class) => c.id === selectedClassId)?.name} ({selectedTerm} {selectedSession})
             </h3>
           </div>
 
@@ -244,6 +254,8 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
               <Loader2 className="h-6 w-6 animate-spin" />
               <span className="ml-2">Loading students and attendance data...</span>
             </div>
+          ) : studentsError || attendanceError ? (
+            <p role="alert" className="text-sm text-red-600">Could not load attendance. Check your connection or contact your administrator.</p>
           ) : (studentsInClass as StudentWithDetails[]).length === 0 ? (
             <div className="text-center py-8">
               <Users className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
@@ -308,7 +320,7 @@ export function AttendanceManagement({ selectedSchoolId }: AttendanceManagementP
                               type="number"
                               min="0"
                               max={totalDaysForClass}
-                              value={currentInput.presentDays || ""}
+                              value={attendanceInputs[student.id]?.presentDays ?? existingRecord?.presentDays ?? ""}
                               onChange={(e) => handlePresentDaysChange(student.id, e.target.value === "" ? 0 : parseInt(e.target.value) || 0)}
                               placeholder="Enter present days"
                             />
