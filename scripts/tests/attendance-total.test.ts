@@ -18,9 +18,13 @@ test("global total is main-admin-only and attendance writes respect it", () => {
   const storage = readFileSync("server/storage.ts", "utf8");
   const component = readFileSync("client/src/components/attendance-management.tsx", "utf8");
   assert.match(routes, /app.put\("\/api\/admin\/attendance\/total-days", authenticate, requireMainAdmin/);
-  assert.match(routes, /storage.upsertAttendance\(validatedData, user.role === "teacher"\)/);
+  assert.match(routes, /storage.upsertAttendance\(validatedData, true\)/);
   assert.match(storage, /attendanceData.totalDays !== total/);
   assert.match(storage, /requireAcademyTotal && total === null/);
   assert.match(storage, /pg_advisory_xact_lock/);
-  assert.match(component, /readOnly=\{totalLocked\}/);
+  assert.match(storage, /requireAcademyTotal = true/);
+  assert.match(component, /const totalDaysForClass = academyTotal\?\.totalDays \?\? 0/);
+  assert.match(component, /data-testid="academy-total-school-days"/);
+  assert.doesNotMatch(component, /legacyTotalDays|setTotalDaysForClass|totalLocked/);
+  assert.match(component, /totalDaysForClass > 0 &&/);
 });

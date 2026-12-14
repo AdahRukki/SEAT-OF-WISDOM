@@ -30,7 +30,6 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
   const [selectedClassId, setSelectedClassId] = useState<string>(sharedContext?.classId ?? "");
   const [selectedTerm, setSelectedTerm] = useState<string>(sharedContext?.term ?? "");
   const [selectedSession, setSelectedSession] = useState<string>(sharedContext?.session ?? "");
-  const [legacyTotalDays, setTotalDaysForClass] = useState<number>(0);
   const [attendanceInputs, setAttendanceInputs] = useState<Record<string, { presentDays: number }>>({});
   
   const { toast } = useToast();
@@ -79,8 +78,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
-  const totalDaysForClass = academyTotal?.totalDays ?? (teacherContext ? 0 : legacyTotalDays);
-  const totalLocked = !!teacherContext || academyTotal?.totalDays != null;
+  const totalDaysForClass = academyTotal?.totalDays ?? 0;
 
   // Record attendance mutation
   const recordAttendanceMutation = useMutation({
@@ -137,7 +135,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
     if (totalLoading || totalError || !academyTotal || !Number.isInteger(totalDaysForClass) || totalDaysForClass <= 0 || totalDaysForClass > 200) {
       toast({
         title: "Error",
-        description: teacherContext ? "The main administrator must set total school days for this term." : "Load or enter valid total school days first.",
+        description: "The main administrator must set total school days for this term in General School.",
         variant: "destructive",
       });
       return;
@@ -173,16 +171,6 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
   const getExistingAttendanceForStudent = (studentId: string): AttendanceWithStudent | undefined => {
     return (existingAttendance as AttendanceWithStudent[]).find((att: AttendanceWithStudent) => att.studentId === studentId);
   };
-
-  // Effect to set total days from existing records or reset when class/term/session changes
-  useEffect(() => {
-    if (existingAttendance && (existingAttendance as AttendanceWithStudent[]).length > 0) {
-      const firstRecord = (existingAttendance as AttendanceWithStudent[])[0];
-      setTotalDaysForClass(firstRecord.totalDays);
-    } else {
-      setTotalDaysForClass(0);
-    }
-  }, [existingAttendance, selectedClassId, selectedTerm, selectedSession]);
 
   useEffect(() => { setAttendanceInputs({}); }, [selectedClassId, selectedTerm, selectedSession]);
 
@@ -278,7 +266,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
             </div>
           ) : (
             <div className="space-y-6">
-              {/* Total Days Input for the Class */}
+              {/* Read-only academy-wide total for the selected term and session */}
               <Card className="p-4 bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800">
                 <div className="flex items-center gap-2 mb-2">
                   <Calendar className="h-4 w-4 text-blue-600" />
@@ -287,18 +275,11 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
                   </Label>
                 </div>
                 <div className="flex items-center gap-4">
-                  <Input
-                    type="number"
-                    min="1"
-                    max="200"
-                    readOnly={totalLocked}
-                     value={totalDaysForClass || ""}
-                    onChange={(e) => setTotalDaysForClass(e.target.value === "" ? 0 : parseInt(e.target.value) || 0)}
-                    placeholder="Enter total days (e.g., 65)"
-                    className="max-w-48"
-                  />
+                  <div className="text-2xl font-semibold tabular-nums" data-testid="academy-total-school-days">
+                    {totalDaysForClass > 0 ? `${totalDaysForClass} days` : "Not set"}
+                  </div>
                   <p className="text-sm text-muted-foreground">
-                    {totalLocked ? "Set by the main administrator for all schools." : "Applies to this class until an academy-wide total is set."}
+                    Only the main administrator can set total school days in General School for all schools.
                   </p>
                 </div>
               </Card>
@@ -371,7 +352,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
               {totalDaysForClass <= 0 && (
                 <div className="text-center py-8">
                   <Calendar className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                  <p className="text-muted-foreground">{teacherContext ? "Waiting for the main administrator to set total school days." : "Please enter the total school days first"}</p>
+                  <p className="text-muted-foreground">Waiting for the main administrator to set total school days for this term and session.</p>
                 </div>
               )}
             </div>

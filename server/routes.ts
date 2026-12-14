@@ -4950,13 +4950,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const validatedData = addAttendanceSchema.parse(req.body);
+      if (!validAttendancePeriod(validatedData.term, validatedData.session) ||
+          !validTotalSchoolDays(validatedData.totalDays) ||
+          ![validatedData.presentDays, validatedData.absentDays].every(Number.isInteger)) {
+        return res.status(400).json({ error: "Enter valid whole attendance days for a valid term and session" });
+      }
       if (user.role === "teacher") {
-        const { classId, term, session, studentId, totalDays, presentDays, absentDays } = validatedData;
+        const { classId, term, session, studentId } = validatedData;
         if (!(await canTeacherAccessClassPeriod(user, classId, term, session, "teacher_attendance_access"))) {
           return res.status(403).json({ error: "Attendance access is limited to approved teachers, assigned classes and the current term" });
-        }
-        if (![totalDays, presentDays, absentDays].every(Number.isInteger) || totalDays < 1 || totalDays > 200) {
-          return res.status(400).json({ error: "Enter valid whole attendance days (1–200 total)" });
         }
         const roster = await storage.getStudentsByClass(classId);
         if (!roster.some(student => student.id === studentId)) return res.status(403).json({ error: "Student is not in your assigned class" });
@@ -4969,7 +4971,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const roster = await storage.getStudentsByClass(validatedData.classId);
         if (!roster.some(student => student.id === validatedData.studentId)) return res.status(403).json({ error: "Student is not in this class" });
       }
-      const attendance = await storage.upsertAttendance(validatedData, user.role === "teacher");
+      const attendance = await storage.upsertAttendance(validatedData, true);
       
       res.json(attendance);
     } catch (error: any) {

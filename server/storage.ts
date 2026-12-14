@@ -2960,7 +2960,7 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async upsertAttendance(attendanceData: InsertAttendance, requireAcademyTotal = false): Promise<Attendance> {
+  async upsertAttendance(attendanceData: InsertAttendance, requireAcademyTotal = true): Promise<Attendance> {
     const key = attendanceTotalKey(attendanceData.term, attendanceData.session);
     return db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
