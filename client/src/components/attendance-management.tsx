@@ -1,4 +1,5 @@
 import { formatStudentName } from "@shared/student-name";
+import { validAttendancePeriod } from "@shared/attendance-total";
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -27,7 +28,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
   const [selectedClassId, setSelectedClassId] = useState<string>(teacherContext?.classId ?? "");
   const [selectedTerm, setSelectedTerm] = useState<string>(teacherContext?.term ?? "");
   const [selectedSession, setSelectedSession] = useState<string>(teacherContext?.session ?? "");
-  const [totalDaysForClass, setTotalDaysForClass] = useState<number>(0);
+  const [legacyTotalDays, setTotalDaysForClass] = useState<number>(0);
   const [attendanceInputs, setAttendanceInputs] = useState<Record<string, { presentDays: number }>>({});
   
   const { toast } = useToast();
@@ -69,6 +70,16 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
     enabled: !!(selectedClassId && selectedTerm && selectedSession),
   });
 
+  const { data: academyTotal, isLoading: totalLoading, isError: totalError } = useQuery<{ totalDays: number | null }>({
+    queryKey: ["/api/admin/attendance/total-days", selectedTerm, selectedSession],
+    queryFn: () => apiRequest(`/api/admin/attendance/total-days?term=${encodeURIComponent(selectedTerm)}&session=${encodeURIComponent(selectedSession)}`),
+    enabled: validAttendancePeriod(selectedTerm, selectedSession),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+  const totalDaysForClass = academyTotal?.totalDays ?? (teacherContext ? 0 : legacyTotalDays);
+  const totalLocked = !!teacherContext || academyTotal?.totalDays != null;
+
   // Record attendance mutation
   const recordAttendanceMutation = useMutation({
     mutationFn: async (attendanceData: {
@@ -87,6 +98,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/attendance"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/attendance/class", selectedClassId, selectedTerm, selectedSession] });
       toast({
         title: "Success",
         description: "Attendance recorded successfully",
@@ -120,10 +132,10 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
       return;
     }
 
-    if (!Number.isInteger(totalDaysForClass) || totalDaysForClass <= 0 || totalDaysForClass > 200) {
+    if (totalLoading || totalError || !academyTotal || !Number.isInteger(totalDaysForClass) || totalDaysForClass <= 0 || totalDaysForClass > 200) {
       toast({
         title: "Error",
-        description: "Please enter total days for the class",
+        description: teacherContext ? "The main administrator must set total school days for this term." : "Load or enter valid total school days first.",
         variant: "destructive",
       });
       return;
@@ -235,6 +247,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
               <SelectItem value="2023/2024">2023/2024</SelectItem>
               <SelectItem value="2024/2025">2024/2025</SelectItem>
               <SelectItem value="2025/2026">2025/2026</SelectItem>
+               {academicInfo?.currentSession && !["2023/2024", "2024/2025", "2025/2026"].includes(academicInfo.currentSession) && <SelectItem value={academicInfo.currentSession}>{academicInfo.currentSession}</SelectItem>}
             </SelectContent>
           </Select>
         </div>
@@ -249,12 +262,12 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
             </h3>
           </div>
 
-          {studentsLoading || attendanceLoading ? (
+          {studentsLoading || attendanceLoading || totalLoading ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-6 w-6 animate-spin" />
               <span className="ml-2">Loading students and attendance data...</span>
             </div>
-          ) : studentsError || attendanceError ? (
+          ) : studentsError || attendanceError || totalError || !academyTotal ? (
             <p role="alert" className="text-sm text-red-600">Could not load attendance. Check your connection or contact your administrator.</p>
           ) : (studentsInClass as StudentWithDetails[]).length === 0 ? (
             <div className="text-center py-8">
@@ -276,13 +289,14 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
                     type="number"
                     min="1"
                     max="200"
-                    value={totalDaysForClass || ""}
+                    readOnly={totalLocked}
+                     value={totalDaysForClass || ""}
                     onChange={(e) => setTotalDaysForClass(e.target.value === "" ? 0 : parseInt(e.target.value) || 0)}
                     placeholder="Enter total days (e.g., 65)"
                     className="max-w-48"
                   />
                   <p className="text-sm text-muted-foreground">
-                    This applies to all students in the class
+                    {totalLocked ? "Set by the main administrator for all schools." : "Applies to this class until an academy-wide total is set."}
                   </p>
                 </div>
               </Card>
@@ -296,7 +310,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
                     const currentInput = attendanceInputs[student.id] || {
                       presentDays: existingRecord?.presentDays || 0,
                     };
-                    const absentDays = totalDaysForClass - currentInput.presentDays;
+                    const absentDays = Math.max(0, totalDaysForClass - currentInput.presentDays);
 
                     return (
                       <Card key={student.id} className="p-4">
@@ -341,7 +355,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
 
                         <Button 
                           onClick={() => handleSubmitAttendance(student.id)}
-                          disabled={recordAttendanceMutation.isPending}
+                          disabled={recordAttendanceMutation.isPending || totalLoading || totalError || currentInput.presentDays > totalDaysForClass}
                           className="w-full"
                         >
                           {recordAttendanceMutation.isPending ? "Saving..." : "Save Attendance"}
@@ -355,7 +369,7 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext }: Atten
               {totalDaysForClass <= 0 && (
                 <div className="text-center py-8">
                   <Calendar className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                  <p className="text-muted-foreground">Please enter the total school days first</p>
+                  <p className="text-muted-foreground">{teacherContext ? "Waiting for the main administrator to set total school days." : "Please enter the total school days first"}</p>
                 </div>
               )}
             </div>

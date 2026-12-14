@@ -18,7 +18,8 @@ import { getLedgerPayments } from "./ledger-payments";
 import { firstPaymentStudents, inConfirmationRange } from "@shared/ledger-payments";
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage";
+import { storage, AttendanceTotalConflict } from "./storage";
+import { attendanceTotalKey, readAttendanceTotal, validAttendancePeriod, validTotalSchoolDays } from "../shared/attendance-total";
 import { emailService } from "./email";
 import multer from "multer";
 import * as XLSX from "xlsx";
@@ -4858,6 +4859,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return !!term && !!session && academic.currentTerm === term && academic.currentSession === session;
   };
 
+  // Academy-wide total school days, stored by academic period in existing settings.
+  app.get("/api/admin/attendance/total-days", authenticate, async (req, res) => {
+    const actor = (req as any).user;
+    if (actor.role !== "admin" && actor.role !== "sub-admin" &&
+        !(actor.role === "teacher" && hasPermission(actor.role, actor.permissions, "teacher_attendance_access"))) {
+      return res.status(403).json({ error: "Attendance access denied" });
+    }
+    const { term, session } = req.query;
+    if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term, session)) return res.status(400).json({ error: "Select a valid academic term and session" });
+    try {
+      const setting = await storage.getSetting(attendanceTotalKey(term, session));
+      res.set("Cache-Control", "no-store");
+      return res.json({ totalDays: readAttendanceTotal(setting?.value) });
+    } catch (error) {
+      console.error("Error reading academy attendance total", error);
+      return res.status(500).json({ error: "Could not load total school days" });
+    }
+  });
+  app.put("/api/admin/attendance/total-days", authenticate, requireMainAdmin, async (req, res) => {
+    const { term, session, totalDays } = req.body ?? {};
+    if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term, session) || !validTotalSchoolDays(totalDays)) {
+      return res.status(400).json({ error: "Select a valid term, session and 1–200 whole school days" });
+    }
+    try {
+      const result = await storage.setAcademyAttendanceTotal(term, session, totalDays);
+      await logActivity(req, { action: "set_academy_attendance_total", entityType: "school", schoolId: null, newData: { term, session, ...result } });
+      return res.json(result);
+    } catch (error) {
+      if (error instanceof AttendanceTotalConflict) return res.status(409).json({ error: error.message });
+      console.error("Error saving academy attendance total", error);
+      return res.status(500).json({ error: "Could not confirm total school days update" });
+    }
+  });
+
   // Attendance tracking routes
   app.get("/api/admin/attendance/class/:classId", authenticate, async (req: Request, res: Response) => {
     const { classId } = req.params;
@@ -4921,13 +4956,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const roster = await storage.getStudentsByClass(validatedData.classId);
         if (!roster.some(student => student.id === validatedData.studentId)) return res.status(403).json({ error: "Student is not in this class" });
       }
-      const attendance = await storage.upsertAttendance(validatedData);
+      const attendance = await storage.upsertAttendance(validatedData, user.role === "teacher");
       
       res.json(attendance);
     } catch (error: any) {
       if (error.name === "ZodError") {
         return res.status(400).json({ error: "Invalid attendance data", details: error.errors });
       }
+      if (error instanceof AttendanceTotalConflict) return res.status(409).json({ error: error.message });
       console.error("Error recording attendance:", error);
       res.status(500).json({ error: "Failed to record attendance" });
     }
