@@ -21,13 +21,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { apiRequest } from "@/lib/queryClient";
-import { EnableAllTeacherReportAccessButton } from "@/components/enable-all-teacher-report-access-button";
 import { queuedApiRequest, addSyncListener, saveOfflineStudent, getOfflineStudents, generateClientRequestId } from "@/lib/offline-queue";
 import type { OfflineStudent } from "@/lib/offline-queue";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, TEACHER_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
+import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
 import { useLogo } from "@/hooks/use-logo";
 
 import { 
@@ -1385,7 +1384,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // User Management queries
   const { data: adminUsers = [] } = useQuery<User[]>({
     queryKey: ['/api/admin/users?adminOnly=true'],
-    enabled: activeTab === 'users' && perm('tab_users')
+    enabled: activeTab === 'users' && perm('tab_users') && user?.role === 'sub-admin'
   });
 
   const { data: inactiveStudents = [], isLoading: inactiveStudentsLoading } = useQuery<StudentWithDetails[]>({
@@ -5894,8 +5893,20 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
             </AdminPagePanel>
           )}
 
-          {/* User Management Tab - Admin Only */}
+          {/* Academy settings; main-admin accounts have one canonical Users page. */}
           {perm('tab_users') && <AdminPagePanel activePage={activeTab} value="users" className="space-y-6 table-container">
+            {user?.role === 'admin' && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>User Management</CardTitle>
+                  <CardDescription>Manage all staff accounts, assigned classes and permissions in one place.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button onClick={() => navigate('/users')} data-testid="open-central-user-management"><Users className="w-4 h-4 mr-2" />Open User Management</Button>
+                </CardContent>
+              </Card>
+            )}
+            {user?.role === 'sub-admin' && <>
             <Card>
               <CardHeader className="flex flex-row items-center justify-between">
                 <div>
@@ -5904,28 +5915,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     Manage admin accounts and create sub-administrators for schools
                   </CardDescription>
                 </div>
-                <div className="flex gap-2">
-                  <Button 
-                    variant="outline"
-                    onClick={() => setIsCreateMainAdminDialogOpen(true)}
-                  >
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Add Main Admin
-                  </Button>
-                  <Button onClick={() => setIsCreateSubAdminDialogOpen(true)}>
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Add Sub-Admin
-                  </Button>
-                </div>
               </CardHeader>
               <CardContent>
-                {user?.role === "admin" && (
-                  <div className="mb-4 rounded-lg border p-3 space-y-2">
-                    <p className="text-sm font-semibold">Teacher Access — All Schools</p>
-                    <p className="text-xs text-muted-foreground">Enable the existing comment and attendance permissions for every teacher account at once.</p>
-                    <EnableAllTeacherReportAccessButton />
-                  </div>
-                )}
                 <div className="flex items-center gap-2 mb-4">
                   <Users className="w-5 h-5" />
                   <span className="text-lg font-semibold">
@@ -5998,25 +5989,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               >
                                 <Edit className="w-4 h-4" />
                               </Button>
-                              {user?.role === 'admin' && ['sub-admin', 'teacher'].includes(adminUser.role) && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => {
-                                    setSelectedUserForAccess(adminUser);
-                                    setPendingPermissions(
-                                      adminUser.role === 'teacher'
-                                        ? (adminUser.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(p => p.key === key))
-                                        : adminUser.permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS
-                                    );
-                                    setIsManageAccessDialogOpen(true);
-                                  }}
-                                  data-testid={`button-manage-access-${adminUser.id}`}
-                                >
-                                  <Shield className="w-4 h-4 sm:mr-1" />
-                                  <span className="hidden sm:inline">Manage Access</span>
-                                </Button>
-                              )}
+
                             </div>
                           </TableCell>
                         </TableRow>
@@ -6034,190 +6007,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 )}
               </CardContent>
             </Card>
-
-            {/* Create Main Admin Dialog */}
-            <Dialog open={isCreateMainAdminDialogOpen} onOpenChange={setIsCreateMainAdminDialogOpen}>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Create Main Administrator</DialogTitle>
-                  <DialogDescription>
-                    Create a new main admin with full system access
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="grid gap-4 py-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="main-firstName">First Name</Label>
-                      <Input
-                        id="main-firstName"
-                        value={adminFirstName}
-                        onChange={(e) => setAdminFirstName(e.target.value)}
-                        placeholder="Enter first name"
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="main-lastName">Last Name</Label>
-                      <Input
-                        id="main-lastName"
-                        value={adminLastName}
-                        onChange={(e) => setAdminLastName(e.target.value)}
-                        placeholder="Enter last name"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="main-email">Email</Label>
-                    <Input
-                      id="main-email"
-                      type="email"
-                      value={adminEmail}
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="Enter email address"
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="main-password">Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="main-password"
-                        type={showAdminPassword ? "text" : "password"}
-                        value={adminPassword}
-                        onChange={(e) => setAdminPassword(e.target.value)}
-                        placeholder="Enter password"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                        onClick={() => setShowAdminPassword(!showAdminPassword)}
-                      >
-                        {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex justify-end gap-3">
-                  <Button 
-                    variant="outline"
-                    onClick={() => setIsCreateMainAdminDialogOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => createMainAdminMutation.mutate({ 
-                      firstName: adminFirstName, 
-                      lastName: adminLastName, 
-                      email: adminEmail, 
-                      password: adminPassword 
-                    })}
-                    disabled={!adminFirstName || !adminLastName || !adminEmail || !adminPassword || createMainAdminMutation.isPending}
-                  >
-                    {createMainAdminMutation.isPending ? "Creating..." : "Create Main Admin"}
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-
-            {/* Create Sub-Admin Dialog */}
-            <Dialog open={isCreateSubAdminDialogOpen} onOpenChange={setIsCreateSubAdminDialogOpen}>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Create Sub-Administrator</DialogTitle>
-                  <DialogDescription>
-                    Create a new sub-admin who will manage a specific school branch
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="grid gap-4 py-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="sub-firstName">First Name</Label>
-                      <Input
-                        id="sub-firstName"
-                        value={adminFirstName}
-                        onChange={(e) => setAdminFirstName(e.target.value)}
-                        placeholder="Enter first name"
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="sub-lastName">Last Name</Label>
-                      <Input
-                        id="sub-lastName"
-                        value={adminLastName}
-                        onChange={(e) => setAdminLastName(e.target.value)}
-                        placeholder="Enter last name"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="sub-email">Email</Label>
-                    <Input
-                      id="sub-email"
-                      type="email"
-                      value={adminEmail}
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="Enter email address"
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="sub-password">Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="sub-password"
-                        type={showAdminPassword ? "text" : "password"}
-                        value={adminPassword}
-                        onChange={(e) => setAdminPassword(e.target.value)}
-                        placeholder="Enter password"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                        onClick={() => setShowAdminPassword(!showAdminPassword)}
-                      >
-                        {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="sub-school">Assign to School</Label>
-                    <Select value={selectedSchoolForAdmin} onValueChange={setSelectedSchoolForAdmin}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select a school" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {schools.map(school => (
-                          <SelectItem key={school.id} value={school.id}>
-                            {school.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="flex justify-end gap-3">
-                  <Button 
-                    variant="outline"
-                    onClick={() => setIsCreateSubAdminDialogOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => createSubAdminMutation.mutate({ 
-                      firstName: adminFirstName, 
-                      lastName: adminLastName, 
-                      email: adminEmail, 
-                      password: adminPassword, 
-                      schoolId: selectedSchoolForAdmin 
-                    })}
-                    disabled={!adminFirstName || !adminLastName || !adminEmail || !adminPassword || !selectedSchoolForAdmin || createSubAdminMutation.isPending}
-                  >
-                    {createSubAdminMutation.isPending ? "Creating..." : "Create Sub-Admin"}
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
 
             {/* User Profile Dialog */}
             <Dialog open={isUserProfileDialogOpen} onOpenChange={setIsUserProfileDialogOpen}>
@@ -6269,109 +6058,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 <div className="flex justify-end">
                   <Button variant="outline" onClick={() => setIsUserProfileDialogOpen(false)}>
                     Close
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-
-            {/* Manage Access (Permissions) Dialog */}
-            <Dialog open={isManageAccessDialogOpen} onOpenChange={setIsManageAccessDialogOpen}>
-              <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-                <DialogHeader>
-                  <DialogTitle>Manage Access</DialogTitle>
-                  <DialogDescription>
-                    {selectedUserForAccess ? `Choose which tabs and features ${selectedUserForAccess.firstName} ${selectedUserForAccess.lastName} can access.` : ''}
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="space-y-6 py-2">
-                  <div className="rounded-md border p-3 space-y-1">
-                    <p className="text-sm font-semibold">Teacher Report Card Comments</p>
-                    <p className="text-xs text-muted-foreground">
-                      Hidden from staff by default. Tick “Allow Teacher Report Card Comments”
-                      below only for the specific user you want to approve.
-                      This permission controls access separately from Scores and Reports.
-                      Principal remarks remain main-administrator only.
-                    </p>
-                  </div>
-                  {selectedUserForAccess?.role !== 'teacher' && <div>
-                    <h4 className="text-sm font-semibold mb-2">Tabs</h4>
-                    <div className="grid grid-cols-2 gap-2">
-                      {TAB_PERMISSIONS.map((p) => (
-                        <div key={p.key} className="flex items-center space-x-2">
-                          <input
-                            type="checkbox"
-                            id={`perm-${p.key}`}
-                            checked={pendingPermissions.includes(p.key)}
-                            onChange={(e) => {
-                              setPendingPermissions((prev) =>
-                                e.target.checked
-                                  ? Array.from(new Set([...prev, p.key]))
-                                  : prev.filter((k) => k !== p.key)
-                              );
-                            }}
-                            className="rounded border-gray-300"
-                            data-testid={`checkbox-${p.key}`}
-                          />
-                          <Label htmlFor={`perm-${p.key}`} className="text-sm font-normal">{p.label}</Label>
-                        </div>
-                      ))}
-                    </div>
-                  </div>}
-                  <div>
-                    <h4 className="text-sm font-semibold mb-2">{selectedUserForAccess?.role === 'teacher' ? 'Teacher Access' : 'Granular Features'}</h4>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(selectedUserForAccess?.role === "teacher" ? TEACHER_PERMISSIONS : FEATURE_PERMISSIONS).map((p) => (
-                        <div key={p.key} className="flex items-center space-x-2">
-                          <input
-                            type="checkbox"
-                            id={`perm-${p.key}`}
-                            checked={pendingPermissions.includes(p.key)}
-                            onChange={(e) => {
-                              setPendingPermissions((prev) =>
-                                e.target.checked
-                                  ? Array.from(new Set([...prev, p.key]))
-                                  : prev.filter((k) => k !== p.key)
-                              );
-                            }}
-                            className="rounded border-gray-300"
-                            data-testid={`checkbox-${p.key}`}
-                          />
-                          <Label htmlFor={`perm-${p.key}`} className="text-sm font-normal">{p.label}</Label>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  {selectedUserForAccess?.role !== "teacher" && pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0 && (
-                    <p className="text-xs text-red-600">At least one tab must remain enabled.</p>
-                  )}
-                </div>
-                <div className="flex justify-end gap-3">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setIsManageAccessDialogOpen(false);
-                      setSelectedUserForAccess(null);
-                      setPendingPermissions([]);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      if (!selectedUserForAccess) return;
-                      updateUserPermissionsMutation.mutate({
-                        id: selectedUserForAccess.id,
-                        permissions: pendingPermissions,
-                      });
-                    }}
-                    disabled={
-                      !selectedUserForAccess ||
-                      (selectedUserForAccess.role !== "teacher" && pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0) ||
-                      updateUserPermissionsMutation.isPending
-                    }
-                    data-testid="button-save-access"
-                  >
-                    {updateUserPermissionsMutation.isPending ? "Saving..." : "Save Access"}
                   </Button>
                 </div>
               </DialogContent>
@@ -6460,7 +6146,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     </div>
 
                     {/* Password Change Section - Only for main admins */}
-                    {user?.role === 'admin' && (
+                    {perm('tab_users') && checkPermission(user?.role, user?.permissions, 'tab_users') && String(user?.role) === 'admin' && (
                       <div className="border rounded-lg p-4 bg-gray-50 dark:bg-gray-800">
                         <div className="flex items-center space-x-2 mb-3">
                           <input
@@ -6595,6 +6281,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 </div>
               </DialogContent>
             </Dialog>
+            </>}
             <Separator className="my-6" />
             <Card>
               <CardHeader>

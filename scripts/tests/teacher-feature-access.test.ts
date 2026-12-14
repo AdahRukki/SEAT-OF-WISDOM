@@ -54,11 +54,16 @@ test("bulk teacher report access is main-admin only and updates only teacher per
   assert.match(page, /onClick=\{\(\) => enableAllTeacherReportAccess.mutate\(\)\}/);
 });
 
-test("both user management screens expose the same one-click teacher access action", () => {
+test("main administrators have a single central user management screen", () => {
   const dashboard = readFileSync("client/src/pages/admin-dashboard.tsx", "utf8");
   const page = readFileSync("client/src/pages/user-management.tsx", "utf8");
   const button = readFileSync("client/src/components/enable-all-teacher-report-access-button.tsx", "utf8");
-  assert.match(dashboard.slice(dashboard.indexOf("{/* User Management Tab - Admin Only */}")), /<EnableAllTeacherReportAccessButton\s*\/>/);
+  assert.doesNotMatch(dashboard, /<EnableAllTeacherReportAccessButton\b/);
+  assert.match(dashboard, /navigate\('\/users'\)/);
+  assert.match(dashboard, /user\?\.role === 'sub-admin' && <>/);
+  assert.match(page, /data-testid="add-user"/);
+  assert.match(page, /openManageAccess\(user\)/);
+  assert.equal((page.match(/<EnableAllTeacherReportAccessButton\b/g) || []).length, 1);
   assert.match(page, /<EnableAllTeacherReportAccessButton\b/);
   assert.match(button, /user\?\.role !== "admin"/);
 });

@@ -1,4 +1,6 @@
-import { TEACHER_PERMISSIONS } from "@shared/permissions";
+import { TEACHER_PERMISSIONS, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS, validatePermissions, validateTeacherPermissions } from "@shared/permissions";
+import { fetchWithTimeout } from "@/lib/request";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { teacherClassIds as assignedIds } from "@shared/teacher-class-assignment";
 import { formatStudentName } from "@shared/student-name";
 import { AdminMenuButton } from "@/components/admin-sidebar";
@@ -59,7 +61,9 @@ import {
   ArrowLeft,
   User as UserIcon,
   LogOut,
-  LayoutDashboard
+  LayoutDashboard,
+  Shield,
+  ChevronDown
 } from "lucide-react";
 import logoImage from "@assets/4oWHptM_1754171230437.gif";
 import type { User, School as SchoolType } from "@shared/schema";
@@ -105,6 +109,8 @@ export default function UserManagement() {
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false);
   const [isEditUserDialogOpen, setIsEditUserDialogOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [accessUser, setAccessUser] = useState<User | null>(null);
+  const [pendingPermissions, setPendingPermissions] = useState<string[]>([]);
   const [selectedUserForDeletion, setSelectedUserForDeletion] = useState<User | null>(null);
   const [isDeleteUserDialogOpen, setIsDeleteUserDialogOpen] = useState(false);
   
@@ -134,7 +140,7 @@ export default function UserManagement() {
     email: "",
     schoolId: "",
     assignedClassIds: [] as string[],
-    permissions: [] as string[],
+    role: "" as string,
     isActive: true,
     password: "",
     confirmPassword: "",
@@ -284,6 +290,36 @@ export default function UserManagement() {
     }
   });
 
+  const openManageAccess = (account: User) => {
+    setAccessUser(account);
+    setPendingPermissions(account.role === 'teacher'
+      ? (account.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(permission => permission.key === key))
+      : account.permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS);
+  };
+
+  const saveAccess = useMutation({
+    mutationFn: async ({ account, permissions }: { account: User; permissions: string[] }) => {
+      const validated = account.role === 'teacher' ? validateTeacherPermissions(permissions) : validatePermissions(permissions);
+      const token = localStorage.getItem('auth_token');
+      if (!navigator.onLine || !token) throw new Error('Connect to the internet and sign in to change access.');
+      const response = await fetchWithTimeout(`/api/admin/users/${encodeURIComponent(account.id)}/permissions`, {
+        method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permissions: validated }),
+      }, 30000);
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || 'Permission update failed.');
+      }
+    },
+    onSuccess: () => {
+      toast({ title: 'Access updated' });
+      setAccessUser(null);
+      setPendingPermissions([]);
+    },
+    onError: (error: Error) => toast({ title: 'Access update not confirmed', description: error.message, variant: 'destructive' }),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['/api/admin/users?adminOnly=true'] }); },
+  });
+
   // Edit user mutation
   const editUserMutation = useMutation({
     mutationFn: async (data: any) => {
@@ -383,7 +419,7 @@ export default function UserManagement() {
       email: userData.email,
       schoolId: userData.schoolId || "",
       assignedClassIds: assignedIds(userData),
-      permissions: (userData.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(p => p.key === key)),
+      role: userData.role,
       isActive: userData.isActive ?? true,
       password: "",
       confirmPassword: "",
@@ -481,7 +517,7 @@ export default function UserManagement() {
           <div className="mb-4 sm:mb-8">
             <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">User Management</h1>
             <p className="mt-2 text-gray-600 dark:text-gray-400">
-              Manage admin accounts and create sub-administrators for schools
+              Manage staff accounts, class assignments and access across all schools
             </p>
           </div>
 
@@ -495,13 +531,17 @@ export default function UserManagement() {
                 </span>
               </div>
               <div className="grid w-full min-w-0 grid-cols-1 min-[400px]:grid-cols-2 gap-2 md:flex md:flex-wrap xl:w-auto [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:h-auto [&>button]:px-2 sm:[&>button]:px-4">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button data-testid="add-user"><UserPlus className="w-4 h-4 mr-2" />Add User<ChevronDown className="w-4 h-4 ml-2" /></Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem onSelect={() => setIsCreateTeacherOpen(true)}>Teacher</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setIsCreateSubAdminDialogOpen(true)}>Sub-Administrator</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setIsCreateMainAdminDialogOpen(true)}>Main Administrator</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Dialog open={isCreateMainAdminDialogOpen} onOpenChange={setIsCreateMainAdminDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button variant="outline">
-                      <UserPlus className="w-4 h-4 mr-2" />
-                      Add Main Admin
-                    </Button>
-                  </DialogTrigger>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader>
                       <DialogTitle>Create Main Administrator</DialogTitle>
@@ -580,7 +620,6 @@ export default function UserManagement() {
                 </Dialog>
 
                 <Dialog open={isCreateTeacherOpen} onOpenChange={setIsCreateTeacherOpen}>
-                  <DialogTrigger asChild><Button variant="outline"><UserPlus className="w-4 h-4 mr-2" />Add Teacher</Button></DialogTrigger>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader><DialogTitle>Create Teacher</DialogTitle><DialogDescription>Teachers can view their assigned class and enter scores. They cannot add students or edit names.</DialogDescription></DialogHeader>
                     <div className="grid gap-3 py-4">
@@ -641,12 +680,6 @@ export default function UserManagement() {
                 </Dialog>
 
                 <Dialog open={isCreateSubAdminDialogOpen} onOpenChange={setIsCreateSubAdminDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button>
-                      <UserPlus className="w-4 h-4 mr-2" />
-                      Add Sub-Admin
-                    </Button>
-                  </DialogTrigger>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader>
                       <DialogTitle>Create Sub-Administrator</DialogTitle>
@@ -852,6 +885,11 @@ export default function UserManagement() {
                               </TooltipContent>
                             </Tooltip>
                             
+                            {['teacher', 'sub-admin'].includes(user.role) && (
+                              <Button type="button" variant="outline" size="sm" title="Manage Access" aria-label={`Manage access for ${user.firstName} ${user.lastName}`} onClick={() => openManageAccess(user)}>
+                                <Shield className="w-4 h-4" /><span className="hidden sm:inline ml-1">Manage Access</span>
+                              </Button>
+                            )}
                             {/* Delete button - Only show for non-admin users */}
                             {user.role !== 'admin' && (
                               <Tooltip>
@@ -973,6 +1011,15 @@ export default function UserManagement() {
                 </div>
               </div>
 
+              {selectedUser && ['admin', 'sub-admin'].includes(selectedUser.role) && selectedUser.id !== user?.id && (
+                <div>
+                  <Label>Role</Label>
+                  <Select value={editUserForm.role} onValueChange={role => setEditUserForm(prev => ({ ...prev, role, schoolId: role === 'admin' ? '' : prev.schoolId }))}>
+                    <SelectTrigger><SelectValue placeholder="Select role" /></SelectTrigger>
+                    <SelectContent><SelectItem value="admin">Main Administrator</SelectItem><SelectItem value="sub-admin">Sub-Administrator</SelectItem></SelectContent>
+                  </Select>
+                </div>
+              )}
               {/* Email and School */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1011,25 +1058,10 @@ export default function UserManagement() {
                 <div>
                   <Label>Assigned Classes</Label>
                    <TeacherClassPicker classes={editTeacherClasses} value={editUserForm.assignedClassIds} disabled={!editUserForm.schoolId} onChange={ids => setEditUserForm(prev => ({ ...prev, assignedClassIds: ids }))} />
-                  <p className="text-xs text-muted-foreground mt-1">Teachers can enter scores for assigned classes. Enable additional access below.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Use Manage Access in the user table to change comment and attendance permissions.</p>
                 </div>
               )}
 
-              {user?.role === 'admin' && selectedUser?.role === 'teacher' && (
-                <div className="rounded-md border p-3 space-y-3">
-                  <Label>Teacher Access</Label>
-                  {TEACHER_PERMISSIONS.map(permission => (
-                    <div key={permission.key} className="flex items-center gap-2">
-                      <Switch id={permission.key} checked={editUserForm.permissions.includes(permission.key)}
-                        onCheckedChange={checked => setEditUserForm(prev => ({
-                          ...prev, permissions: checked ? [...new Set([...prev.permissions, permission.key])] : prev.permissions.filter(key => key !== permission.key)
-                        }))} />
-                      <Label htmlFor={permission.key}>{permission.label}</Label>
-                    </div>
-                  ))}
-                  <p className="text-xs text-muted-foreground">Assigned classes and current term only. Principal remarks remain administrator-only.</p>
-                </div>
-              )}
               {/* Account Status */}
               <div className="flex items-center space-x-2">
                 <Switch
@@ -1141,7 +1173,8 @@ export default function UserManagement() {
                     lastName: editUserForm.lastName,
                     email: editUserForm.email,
                     schoolId: editUserForm.schoolId || null,
-                    ...(selectedUser?.role === 'teacher' ? { assignedClassIds: editUserForm.assignedClassIds, permissions: editUserForm.permissions } : {}),
+                    ...(selectedUser?.role === 'teacher' ? { assignedClassIds: editUserForm.assignedClassIds } : {}),
+                    ...(selectedUser && selectedUser.id !== user?.id && ['admin', 'sub-admin'].includes(selectedUser.role) && editUserForm.role !== selectedUser.role ? { role: editUserForm.role } : {}),
                     isActive: editUserForm.isActive,
                     ...(editUserForm.changePassword && editUserForm.password && {
                       password: editUserForm.password
@@ -1150,10 +1183,37 @@ export default function UserManagement() {
                   
                   editUserMutation.mutate(updateData);
                 }}
-                disabled={editUserMutation.isPending || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length))}
+                disabled={editUserMutation.isPending || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length)) || (editUserForm.role === "sub-admin" && !editUserForm.schoolId)}
                 data-testid="button-save-edit"
               >
                 {editUserMutation.isPending ? "Saving..." : "Save Changes"}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!accessUser} onOpenChange={open => { if (!open && !saveAccess.isPending) { setAccessUser(null); setPendingPermissions([]); } }}>
+          <DialogContent className="w-[94vw] sm:max-w-lg max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Manage Access</DialogTitle>
+              <DialogDescription>{accessUser ? `${accessUser.firstName} ${accessUser.lastName}` : ''}</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3">
+              {(accessUser?.role === 'teacher' ? TEACHER_PERMISSIONS : [...TAB_PERMISSIONS, ...FEATURE_PERMISSIONS]).map(permission => (
+                <div key={permission.key} className="flex items-center gap-2">
+                  <Switch id={`access-${permission.key}`} disabled={saveAccess.isPending}
+                    checked={pendingPermissions.includes(permission.key)}
+                    onCheckedChange={checked => setPendingPermissions(previous => checked ? Array.from(new Set([...previous, permission.key])) : previous.filter(key => key !== permission.key))} />
+                  <Label htmlFor={`access-${permission.key}`}>{permission.label}</Label>
+                </div>
+              ))}
+              {accessUser?.role === 'teacher' && <p className="text-xs text-muted-foreground">Assigned classes and current term only. Principal remarks remain main-administrator only.</p>}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={saveAccess.isPending} onClick={() => { setAccessUser(null); setPendingPermissions([]); }}>Cancel</Button>
+              <Button disabled={!accessUser || saveAccess.isPending || (accessUser.role === 'sub-admin' && !TAB_PERMISSIONS.some(permission => pendingPermissions.includes(permission.key)))}
+                onClick={() => { if (accessUser) saveAccess.mutate({ account: accessUser, permissions: pendingPermissions }); }}>
+                {saveAccess.isPending ? 'Saving…' : 'Save Access'}
               </Button>
             </div>
           </DialogContent>
