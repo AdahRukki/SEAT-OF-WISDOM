@@ -26,5 +26,5 @@ test("global total is main-admin-only and attendance writes respect it", () => {
   assert.match(component, /const totalDaysForClass = academyTotal\?\.totalDays \?\? 0/);
   assert.match(component, /data-testid="academy-total-school-days"/);
   assert.doesNotMatch(component, /legacyTotalDays|setTotalDaysForClass|totalLocked/);
-  assert.match(component, /totalDaysForClass > 0 &&/);
+  assert.match(component, /totalDaysForClass <= 0/);
 });
