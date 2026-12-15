@@ -5084,6 +5084,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Preview the same payload as official generation without publishing or writing.
+  app.get("/api/admin/report-card-preview", authenticate, requirePermission("tab_reports"), async (req, res) => {
+    try {
+      const { classId, term, session, studentId } = req.query;
+      if (typeof classId !== "string" || !classId || typeof studentId !== "string" || !studentId ||
+          typeof term !== "string" || !["First Term", "Second Term", "Third Term"].includes(term) ||
+          typeof session !== "string" || !/^\d{4}\/\d{4}$/.test(session)) {
+        return res.status(400).json({ error: "Class, student, term and session are required" });
+      }
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && (!actor.schoolId || actor.schoolId !== cls.schoolId))) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+      const promoted = cls.schoolId ? await storage.hasBulkPromotionForSession(cls.schoolId, session) : { promoted: false };
+      const historical = promoted.promoted || academic.currentSession !== session || academic.currentTerm !== term;
+      const roster = historical ? await storage.getStudentsByClassTermSession(classId, term, session) : await storage.getStudentsByClass(classId);
+      if (!roster.some(student => student.id === studentId)) return res.status(404).json({ error: "Student is not in this class and period" });
+      const payload = await buildIssuedReport({ classId, term, session, studentId }, { preview: true });
+      res.setHeader("Cache-Control", "no-store");
+      res.json(payload);
+    } catch (error) {
+      if (error instanceof ReportIssueError) return res.status(error.status).json({ error: error.message });
+      console.error("Report card preview error:", error);
+      res.status(500).json({ error: "Could not load report preview" });
+    }
+  });
+
   // Bulk PDF exports must read *only* the current immutable official versions.
   // The browser downloads A4 PDF pages; this route returns at most 80 approved
   // report snapshots per request, with branch-level authorization on each row.

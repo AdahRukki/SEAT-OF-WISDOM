@@ -23,12 +23,12 @@ export class ReportIssueError extends Error {
 
 export async function buildIssuedReport(params: {
   studentId: string; classId: string; term: string; session: string;
-}): Promise<IssuedReportPayload> {
+}, options: { preview?: boolean } = {}): Promise<IssuedReportPayload> {
   const { studentId, classId, term, session } = params;
   const publication = await storage.getPublishedScoreInfo(classId, term, session);
-  if (!publication) throw new ReportIssueError("Publish the class scores before issuing a report");
+  if (!publication && !options.preview) throw new ReportIssueError("Publish the class scores before issuing a report");
   const validation = await storage.validateReportCardData(studentId, classId, term, session);
-  if (!validation.hasAllScores) throw new ReportIssueError(
+  if (!options.preview && !validation.hasAllScores) throw new ReportIssueError(
     "Cannot issue an incomplete report: " + validation.missingSubjects.join(", ")
   );
 
@@ -122,10 +122,10 @@ export async function buildIssuedReport(params: {
   // Early years require a deliberate developmental remark. No academic band
   // should automatically determine nursery or KG teacher observations.
   const earlyYears = !!classCode && /^(PG|N[123]|KG[123])$/.test(classCode);
-  if (classCode && !teacherComment) {
+  if (!options.preview && classCode && !teacherComment) {
     throw new ReportIssueError("Select the class teacher's comment before issuing this student's report", 409);
   }
-  if (earlyYears && !chosenPrincipal) {
+  if (!options.preview && earlyYears && !chosenPrincipal) {
     throw new ReportIssueError("Select a developmental principal remark for this early-years student", 409);
   }
 
@@ -166,7 +166,7 @@ export async function buildIssuedReport(params: {
       gender: identity.student.gender || "N/A",
       ageDisplay: age == null ? "N/A" : age + " yrs",
       term, session,
-      nextTermDate: publication.nextTermResumes ? new Date(publication.nextTermResumes).toISOString() : null,
+      nextTermDate: publication?.nextTermResumes ? new Date(publication.nextTermResumes).toISOString() : null,
       logoUrl: identity.school?.logoUrl || null,
       principalSignatureUrl: identity.school?.principalSignature || null,
       subjects, attendanceDays, behavioralRating: behavior,

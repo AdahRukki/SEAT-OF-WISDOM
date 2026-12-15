@@ -6,11 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 type Cell = { subjectId: string; state: "complete" | "missing" | "not-registered" | "review"; total: number | null };
-type Broadsheet = { className: string; term: string; session: string; historical: boolean;
+export type Broadsheet = { className: string; term: string; session: string; historical: boolean;
   subjects: { id: string; name: string; optional: boolean }[];
   rows: { studentId: string; displayId: string; name: string; cells: Cell[]; total: number | null; average: number | null; generated: boolean }[] };
 
-export function AcademicBroadsheet({ classId, term, session }: { classId: string; term: string; session: string }) {
+export function AcademicBroadsheet({ classId, term, session, onPreview }: { classId: string; term: string; session: string; onPreview?: (id: string) => void }) {
   const [search, setSearch] = useState("");
   const [incompleteOnly, setIncompleteOnly] = useState(false);
   const enabled = !!classId && !!term && !!session;
@@ -73,7 +73,7 @@ export function AcademicBroadsheet({ classId, term, session }: { classId: string
                 <th className="p-2">Total</th><th className="p-2">Average %</th><th className="p-2">Report</th>
               </tr></thead>
               <tbody>{rows.map((row,i) => <tr key={row.studentId} className="border-t">
-                <td className="p-2">{i+1}</td><td className="p-2 sticky left-0 bg-background"><div className="font-medium">{row.name}</div><div className="text-muted-foreground">{row.displayId}</div></td>
+                <td className="p-2">{i+1}</td><td className="p-2 sticky left-0 bg-background">{onPreview ? <button type="button" className="font-medium text-primary text-left underline" onClick={() => onPreview(row.studentId)}>{row.name}</button> : <div className="font-medium">{row.name}</div>}<div className="text-muted-foreground">{row.displayId}</div></td>
                 {data.subjects.map(s => { const cell = row.cells.find(c => c.subjectId === s.id); return <td key={s.id} className={"p-2 text-center tabular-nums " + (cell?.state === "missing" || cell?.state === "review" ? "text-amber-600" : "")}>{textForCell(cell)}</td>; })}
                 <td className="p-2 text-center font-medium">{row.total ?? "—"}</td><td className="p-2 text-center">{row.average === null ? "—" : row.average.toFixed(2)}</td><td className="p-2 text-center">{row.generated ? "Generated" : "Pending"}</td>
               </tr>)}</tbody>

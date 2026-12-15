@@ -79,6 +79,7 @@ import { hasPermission } from "@shared/permissions";
 import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
 import { AcademicBroadsheet } from "./academic-broadsheet";
+import { DraftReportPreview } from "./draft-report-preview";
 import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 
 interface ReportCardManagementProps {
@@ -432,6 +433,7 @@ export function ReportCardManagement({
 
   // Tab state — resets on navigation away (component unmount/remount)
   const [activeTab, setActiveTab] = useState("validate");
+  const [draftStudentId, setDraftStudentId] = useState("");
   const [revisionReport, setRevisionReport] = useState<GeneratedReportCard | null>(null);
   const [revisionReason, setRevisionReason] = useState("");
   const [legacyArchiveReport, setLegacyArchiveReport] = useState<GeneratedReportCard | null>(null);
@@ -1882,10 +1884,15 @@ export function ReportCardManagement({
             )}
           </TabsTrigger>
           <TabsTrigger value="broadsheet" className="flex-1 sm:flex-none text-xs sm:text-sm">Broadsheet</TabsTrigger>
+          <TabsTrigger value="preview" className="flex-1 sm:flex-none text-xs sm:text-sm">Report Card Preview</TabsTrigger>
         </TabsList>
         <TabsContent value="broadsheet" className="mt-4">
           <AcademicBroadsheet key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
-            classId={selectedClass} term={selectedTerm} session={selectedSession} />
+            classId={selectedClass} term={selectedTerm} session={selectedSession} onPreview={id => { setDraftStudentId(id); setActiveTab("preview"); }} />
+        </TabsContent>
+        <TabsContent value="preview" className="mt-4">
+          <DraftReportPreview key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
+            classId={selectedClass} term={selectedTerm} session={selectedSession} initialStudentId={draftStudentId} />
         </TabsContent>
 
         {/* ── Tab 1: Validate & Generate ── */}
