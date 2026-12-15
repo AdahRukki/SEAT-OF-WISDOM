@@ -62,7 +62,10 @@ test("main administrators have a single central user management screen", () => {
   assert.match(dashboard, /navigate\('\/users'\)/);
   assert.match(dashboard, /user\?\.role === 'sub-admin' && <>/);
   assert.match(page, /data-testid="add-user"/);
-  assert.match(page, /openManageAccess\(user\)/);
+  assert.match(page, /openEditUser\(user\)/);
+  assert.match(page, /data-testid="edit-user-permissions"/);
+  assert.match(page, /data-testid="button-save-access"/);
+  assert.doesNotMatch(page, /openManageAccess\(/);
   assert.equal((page.match(/<EnableAllTeacherReportAccessButton\b/g) || []).length, 1);
   assert.match(page, /<EnableAllTeacherReportAccessButton\b/);
   assert.match(button, /user\?\.role !== "admin"/);
