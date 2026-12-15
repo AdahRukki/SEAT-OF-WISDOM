@@ -109,7 +109,6 @@ export default function UserManagement() {
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false);
   const [isEditUserDialogOpen, setIsEditUserDialogOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
-  const [accessUser, setAccessUser] = useState<User | null>(null);
   const [pendingPermissions, setPendingPermissions] = useState<string[]>([]);
   const [selectedUserForDeletion, setSelectedUserForDeletion] = useState<User | null>(null);
   const [isDeleteUserDialogOpen, setIsDeleteUserDialogOpen] = useState(false);
@@ -289,12 +288,12 @@ export default function UserManagement() {
     }
   });
 
-  const openManageAccess = (account: User) => {
-    setAccessUser(account);
-    setPendingPermissions(account.role === 'teacher'
-      ? (account.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(permission => permission.key === key))
-      : account.permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS);
-  };
+  const editablePermissions = (account: User | null): string[] => account?.role === 'teacher'
+    ? (account.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(permission => permission.key === key))
+    : account?.role === 'sub-admin' ? account.permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS : [];
+  const canEditAccess = selectedUser?.role === 'teacher' || selectedUser?.role === 'sub-admin';
+  const originalPermissions = editablePermissions(selectedUser);
+  const permissionsDirty = !!canEditAccess && (originalPermissions.length !== pendingPermissions.length || originalPermissions.some(key => !pendingPermissions.includes(key)));
 
   const saveAccess = useMutation({
     mutationFn: async ({ account, permissions }: { account: User; permissions: string[] }) => {
@@ -310,10 +309,11 @@ export default function UserManagement() {
         throw new Error(result.error || 'Permission update failed.');
       }
     },
-    onSuccess: () => {
-      toast({ title: 'Access updated' });
-      setAccessUser(null);
-      setPendingPermissions([]);
+    onSuccess: (_, { account, permissions }) => {
+      const validated = account.role === 'teacher' ? validateTeacherPermissions(permissions) : validatePermissions(permissions);
+      setSelectedUser(previous => previous?.id === account.id ? { ...previous, permissions: validated } : previous);
+      setPendingPermissions(validated);
+      toast({ title: 'Permissions saved', description: 'Access updated. Account details can be saved separately.' });
     },
     onError: (error: Error) => toast({ title: 'Access update not confirmed', description: error.message, variant: 'destructive' }),
     onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['/api/admin/users?adminOnly=true'] }); },
@@ -412,6 +412,7 @@ export default function UserManagement() {
 
   const openEditUser = (userData: User) => {
     setSelectedUser(userData);
+    setPendingPermissions(editablePermissions(userData));
     setEditUserForm({
       firstName: userData.firstName,
       lastName: userData.lastName,
@@ -873,7 +874,7 @@ export default function UserManagement() {
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => openEditUser(user)}
+                                  onClick={() => openEditUser(user)} aria-label={`Edit user ${user.firstName} ${user.lastName}`}
                                 >
                                   <Edit className="w-4 h-4" />
                                 </Button>
@@ -883,11 +884,6 @@ export default function UserManagement() {
                               </TooltipContent>
                             </Tooltip>
                             
-                            {['teacher', 'sub-admin'].includes(user.role) && (
-                              <Button type="button" variant="outline" size="sm" title="Manage Access" aria-label={`Manage access for ${user.firstName} ${user.lastName}`} onClick={() => openManageAccess(user)}>
-                                <Shield className="w-4 h-4" /><span className="hidden sm:inline ml-1">Manage Access</span>
-                              </Button>
-                            )}
                             {/* Delete button - Only show for non-admin users */}
                             {user.role !== 'admin' && (
                               <Tooltip>
@@ -976,15 +972,46 @@ export default function UserManagement() {
         </Dialog>
 
         {/* Edit User Dialog */}
-        <Dialog open={isEditUserDialogOpen} onOpenChange={setIsEditUserDialogOpen}>
+        <Dialog open={isEditUserDialogOpen} onOpenChange={open => {
+          if (open) { setIsEditUserDialogOpen(true); return; }
+          if (saveAccess.isPending || editUserMutation.isPending) return;
+          if (permissionsDirty && !window.confirm("Discard unsaved permission changes?")) return;
+          setIsEditUserDialogOpen(false); setSelectedUser(null); setPendingPermissions([]);
+        }}>
           <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-2xl">
             <DialogHeader>
               <DialogTitle>Edit User</DialogTitle>
               <DialogDescription>
-                Update user account information and settings
+                Update user details, assigned school and permissions
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-6 py-4">
+              {canEditAccess && selectedUser && <section className="rounded-lg border p-3 sm:p-4 space-y-3" aria-labelledby="edit-permissions-heading" data-testid="edit-user-permissions">
+                <h3 id="edit-permissions-heading" className="flex items-center gap-2 font-semibold"><Shield className="h-4 w-4"/>Permissions &amp; Access</h3>
+                <p className="text-xs text-muted-foreground">Choose what this account can access. Saving permissions does not change account details.</p>
+                {(() => {
+                  const definitions = selectedUser.role === 'teacher' ? TEACHER_PERMISSIONS : [...TAB_PERMISSIONS, ...FEATURE_PERMISSIONS];
+                  return [...new Set(definitions.map(permission => permission.group))].map(group => <fieldset key={group} className="space-y-2 border-t pt-3" disabled={saveAccess.isPending || editUserMutation.isPending}>
+                    <legend className="pr-2 text-xs font-semibold text-muted-foreground">{group === 'Tabs' ? 'Main sections' : group}</legend>
+                    {definitions.filter(permission => permission.group === group).map(permission => <div key={permission.key} className="flex min-h-10 items-center justify-between gap-3">
+                      <Label htmlFor={`access-${permission.key}`} className="min-w-0 flex-1 break-words">{permission.label}</Label>
+                      <Switch id={`access-${permission.key}`} data-testid={`edit-permission-${permission.key}`} disabled={saveAccess.isPending || editUserMutation.isPending}
+                        checked={pendingPermissions.includes(permission.key)}
+                        onCheckedChange={checked => setPendingPermissions(previous => checked ? Array.from(new Set([...previous, permission.key])) : previous.filter(key => key !== permission.key))}/>
+                    </div>)}
+                  </fieldset>);
+                })()}
+                {selectedUser.role === 'teacher' && <p className="text-xs text-muted-foreground">Assigned classes and current term only. Principal remarks remain main-administrator only.</p>}
+                {selectedUser.role === 'sub-admin' && <p className="text-xs text-muted-foreground">Attendance uses Ratings/Grading. Teacher comments also require Scores. At least one main section must remain enabled.</p>}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground" role="status">{permissionsDirty ? 'Unsaved permissions' : 'Current access'}</span>
+                  <div className="flex gap-2">
+                    {permissionsDirty && <Button type="button" variant="ghost" size="sm" disabled={saveAccess.isPending} onClick={() => setPendingPermissions(originalPermissions)}>Reset</Button>}
+                    <Button type="button" size="sm" data-testid="button-save-access" disabled={!permissionsDirty || saveAccess.isPending || editUserMutation.isPending || (selectedUser.role === 'sub-admin' && !TAB_PERMISSIONS.some(permission => pendingPermissions.includes(permission.key)))}
+                      onClick={() => saveAccess.mutate({ account: selectedUser, permissions: pendingPermissions })}>{saveAccess.isPending ? 'Saving…' : 'Save Permissions'}</Button>
+                  </div>
+                </div>
+              </section>}
               {/* Basic Information */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1047,7 +1074,6 @@ export default function UserManagement() {
                 <div>
                   <Label>Assigned Classes</Label>
                    <TeacherClassPicker classes={editTeacherClasses} value={editUserForm.assignedClassIds} disabled={!editUserForm.schoolId} onChange={ids => setEditUserForm(prev => ({ ...prev, assignedClassIds: ids }))} />
-                  <p className="text-xs text-muted-foreground mt-1">Use Manage Access in the user table to change comment and attendance permissions.</p>
                 </div>
               )}
 
@@ -1138,9 +1164,12 @@ export default function UserManagement() {
               <Button 
                 variant="outline"
                 onClick={() => {
+                  if (permissionsDirty && !window.confirm("Discard unsaved permission changes?")) return;
                   setIsEditUserDialogOpen(false);
                   setSelectedUser(null);
+                  setPendingPermissions([]);
                 }}
+                disabled={saveAccess.isPending || editUserMutation.isPending}
                 data-testid="button-cancel-edit"
               >
                 Cancel
@@ -1171,37 +1200,10 @@ export default function UserManagement() {
                   
                   editUserMutation.mutate(updateData);
                 }}
-                disabled={editUserMutation.isPending || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length))}
+                disabled={editUserMutation.isPending || saveAccess.isPending || permissionsDirty || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length))}
                 data-testid="button-save-edit"
               >
-                {editUserMutation.isPending ? "Saving..." : "Save Changes"}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        <Dialog open={!!accessUser} onOpenChange={open => { if (!open && !saveAccess.isPending) { setAccessUser(null); setPendingPermissions([]); } }}>
-          <DialogContent className="w-[94vw] sm:max-w-lg max-h-[85vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Manage Access</DialogTitle>
-              <DialogDescription>{accessUser ? `${accessUser.firstName} ${accessUser.lastName}` : ''}</DialogDescription>
-            </DialogHeader>
-            <div className="space-y-3">
-              {(accessUser?.role === 'teacher' ? TEACHER_PERMISSIONS : [...TAB_PERMISSIONS, ...FEATURE_PERMISSIONS]).map(permission => (
-                <div key={permission.key} className="flex items-center gap-2">
-                  <Switch id={`access-${permission.key}`} disabled={saveAccess.isPending}
-                    checked={pendingPermissions.includes(permission.key)}
-                    onCheckedChange={checked => setPendingPermissions(previous => checked ? Array.from(new Set([...previous, permission.key])) : previous.filter(key => key !== permission.key))} />
-                  <Label htmlFor={`access-${permission.key}`}>{permission.label}</Label>
-                </div>
-              ))}
-              {accessUser?.role === 'teacher' && <p className="text-xs text-muted-foreground">Assigned classes and current term only. Principal remarks remain main-administrator only.</p>}
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" disabled={saveAccess.isPending} onClick={() => { setAccessUser(null); setPendingPermissions([]); }}>Cancel</Button>
-              <Button disabled={!accessUser || saveAccess.isPending || (accessUser.role === 'sub-admin' && !TAB_PERMISSIONS.some(permission => pendingPermissions.includes(permission.key)))}
-                onClick={() => { if (accessUser) saveAccess.mutate({ account: accessUser, permissions: pendingPermissions }); }}>
-                {saveAccess.isPending ? 'Saving…' : 'Save Access'}
+                {editUserMutation.isPending ? "Saving..." : "Save Account Details"}
               </Button>
             </div>
           </DialogContent>
