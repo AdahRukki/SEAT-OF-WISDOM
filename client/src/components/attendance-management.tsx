@@ -1,7 +1,7 @@
 import { formatStudentName } from "@shared/student-name";
 import { validAttendancePeriod, validTotalSchoolDays } from "@shared/attendance-total";
 import { completionPercent } from "@shared/score-completion";
-import { parsePresentDays, savedAttendance, fillEmptyAttendance, attendanceDraftEntries, type AttendanceDrafts, type AttendanceEntry } from "@shared/attendance-register";
+import { parsePresentDays, savedAttendance, fillEmptyAttendance, attendanceDraftEntries, matchesAttendanceStudent, type AttendanceDrafts, type AttendanceEntry } from "@shared/attendance-register";
 import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Check, Lock, Loader2, RefreshCw } from "lucide-react";
+import { Check, Lock, Loader2, RefreshCw, Search, X } from "lucide-react";
 import type { Class, StudentWithDetails } from "@shared/schema";
 
 type AttendanceContext = { classId: string; className: string; term: string; session: string };
@@ -83,6 +83,7 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
   const queryClient = useQueryClient();
   const drafts = useSyncExternalStore(subscribeDrafts, () => draftsByScope.get(scope) ?? EMPTY_DRAFTS);
   const [onlyOutstanding, setOnlyOutstanding] = useState(false);
+  const [studentSearch, setStudentSearch] = useState("");
   const saving = useSyncExternalStore(subscribeDrafts, () => activeSaves.has(scope));
   const [saveProgress, setSaveProgress] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -109,7 +110,10 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
   const recorded = new Map((attendance.data ?? EMPTY_ATTENDANCE).map(record => [record.studentId, record]));
   const entries = attendanceDraftEntries(drafts, ids, totalDaysForClass);
   const invalid = entries.filter(row => row.presentDays === null);
-  const rows = students.filter(s => !onlyOutstanding || !saved.has(s.id) || drafts[s.id] !== undefined);
+  const eligibleRows = students.filter(s => !onlyOutstanding || !saved.has(s.id) || drafts[s.id] !== undefined);
+  const rows = eligibleRows.filter(s => matchesAttendanceStudent(formatStudentName(s.user), s.studentId, studentSearch));
+  const isSearching = studentSearch.trim().length > 0;
+  const rowNumbers = new Map(students.map((student, index) => [student.id, index + 1]));
   const ready = !roster.isError && !attendance.isError && !totalError && !roster.isPending && !attendance.isPending && !totalLoading && validTotalSchoolDays(totalDaysForClass);
   const updateDrafts = (next: AttendanceDrafts) => { if (draftOwner === owner) rememberDraft(scope, next); };
   const edit = (id: string, value: string) => {
@@ -182,6 +186,14 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
         <Button size="sm" variant="outline" disabled={saving || !ready || !ids.some(id => !recorded.has(id) && (drafts[id] === undefined || drafts[id] === ""))} onClick={() => updateDrafts(fillEmptyAttendance(drafts, ids, recorded, totalDaysForClass))}>Fill empty with {totalDaysForClass} days</Button>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyOutstanding} onChange={event => setOnlyOutstanding(event.target.checked)}/>Unrecorded / unsaved only</label>
       </div>
+      <div className="space-y-1">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true"/>
+          <Input type="search" value={studentSearch} onChange={event => setStudentSearch(event.target.value)} placeholder="Search name or student ID" aria-label="Search attendance students" data-testid="attendance-student-search" className="min-h-11 pl-9 pr-10 [&::-webkit-search-cancel-button]:hidden"/>
+          {studentSearch && <button type="button" aria-label="Clear attendance search" onClick={() => setStudentSearch("")} className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="h-4 w-4"/></button>}
+        </div>
+        {isSearching && <p role="status" className="text-xs text-muted-foreground">Showing {rows.length} of {eligibleRows.length} students. Save attendance and bulk fill still apply to the whole class.</p>}
+      </div>
       <div className="rounded-lg border overflow-hidden">
         <div className="grid grid-cols-[minmax(0,1fr)_4rem_3.2rem_2.7rem] sm:grid-cols-[minmax(0,1fr)_5rem_4rem_4rem] gap-2 bg-muted px-2 py-2 text-xs font-semibold"><span>Student</span><span>Present</span><span>Absent</span><span>%</span></div>
         {rows.map((student,index) => {
@@ -193,7 +205,7 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
           const invalidValue = dirty && present === null;
           return <div key={student.id} className="border-t px-2 py-2">
             <div className="grid grid-cols-[minmax(0,1fr)_4rem_3.2rem_2.7rem] sm:grid-cols-[minmax(0,1fr)_5rem_4rem_4rem] gap-2 items-center">
-              <div className="min-w-0"><p className="text-sm font-medium break-words">{index+1}. {formatStudentName(student.user)}</p><p className="text-[11px] text-muted-foreground break-words">{student.studentId} {dirty ? "· Unsaved" : record ? "· Saved" : previousRecord ? "· Review record" : "· Not recorded"}</p></div>
+              <div className="min-w-0"><p className="text-sm font-medium break-words">{rowNumbers.get(student.id)}. {formatStudentName(student.user)}</p><p className="text-[11px] text-muted-foreground break-words">{student.studentId} {dirty ? "· Unsaved" : record ? "· Saved" : previousRecord ? "· Review record" : "· Not recorded"}</p></div>
               <Input ref={el => { if(el) inputRefs.current.set(student.id,el); else inputRefs.current.delete(student.id); }} aria-label={`Present days for ${formatStudentName(student.user)}`} aria-invalid={invalidValue} data-testid={`attendance-present-${student.id}`} type="text" inputMode="numeric" className={`h-10 min-w-0 px-1 text-center tabular-nums ${invalidValue?"border-destructive":""}`} value={value} placeholder="—" disabled={saving} onChange={e => edit(student.id,e.target.value)} onKeyDown={e => { if(e.key==="Enter"){ e.preventDefault(); const next=rows[index+1]; if(next) inputRefs.current.get(next.id)?.focus(); else e.currentTarget.blur(); } }}/>
               <span className="text-center text-sm tabular-nums">{present === null ? "—" : totalDaysForClass-present}</span>
               <span className="text-center text-xs tabular-nums">{present === null ? "—" : Math.round(present/totalDaysForClass*100)+"%"}</span>
@@ -203,7 +215,7 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
             {invalidValue && <p className="text-xs text-destructive mt-1">Enter whole days from 0 to {totalDaysForClass}.</p>}
           </div>;
         })}
-        {!rows.length && <p className="p-3 text-sm text-muted-foreground">All attendance recorded.</p>}
+        {!rows.length && <p className="p-3 text-sm text-muted-foreground">{isSearching ? "No students match your search and filters." : "All attendance recorded."}</p>}
       </div>
       <div className="sticky bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-2 shadow-sm">
         <span className="text-xs text-muted-foreground">{saving ? `Saving ${saveProgress} of ${entries.length}…` : `${entries.length} unsaved`}</span>

@@ -25,3 +25,10 @@ export function attendanceDraftEntries(drafts: AttendanceDrafts, studentIds: rea
     studentId, value, presentDays: parsePresentDays(value, total),
   }));
 }
+
+// Search within the selected class; name tokens may be entered in any order.
+export function matchesAttendanceStudent(name: string, studentId: string, search: string): boolean {
+  const normalize = (value: string) => value.toLowerCase().trim().replace(/\s+/g, " ");
+  const haystack = normalize(`${name} ${studentId}`);
+  return normalize(search).split(" ").every(token => haystack.includes(token));
+}
