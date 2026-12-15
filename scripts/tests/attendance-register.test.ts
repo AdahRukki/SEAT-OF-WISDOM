@@ -15,3 +15,8 @@ test("saved progress includes only eligible valid records", () => {
   assert.equal(savedAttendance(records,["a","b"],65).size,1);
   assert.deepEqual(attendanceDraftEntries({a:"0",b:"",outside:"65"},["a","b"],65),[{studentId:"a",value:"0",presentDays:0},{studentId:"b",value:"",presentDays:null}]);
 });
+
+test("fill empty must not overwrite a saved but inconsistent attendance record", () => {
+  const existing = new Map([["a", {studentId:"a",totalDays:60,presentDays:55,absentDays:5}]]);
+  assert.deepEqual(fillEmptyAttendance({},["a","b"],existing,65),{b:"65"});
+});

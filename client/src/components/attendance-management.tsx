@@ -2,7 +2,7 @@ import { formatStudentName } from "@shared/student-name";
 import { validAttendancePeriod, validTotalSchoolDays } from "@shared/attendance-total";
 import { completionPercent } from "@shared/score-completion";
 import { parsePresentDays, savedAttendance, fillEmptyAttendance, attendanceDraftEntries, type AttendanceDrafts, type AttendanceEntry } from "@shared/attendance-register";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { fetchWithTimeout } from "@/lib/request";
@@ -26,6 +26,11 @@ const EMPTY_ATTENDANCE: AttendanceEntry[] = [];
 // Drafts are in memory only, scoped to the authenticated user and academic period.
 // Switching classes/tabs preserves work; a full reload/logout clears it.
 const draftsByScope = new Map<string, AttendanceDrafts>();
+const activeSaves = new Set<string>();
+const draftListeners = new Set<() => void>();
+const EMPTY_DRAFTS: AttendanceDrafts = {};
+function subscribeDrafts(listener: () => void) { draftListeners.add(listener); return () => { draftListeners.delete(listener); }; }
+function notifyDrafts() { for (const listener of draftListeners) listener(); }
 let draftOwner: string | undefined;
 function warnOnUnload(event: BeforeUnloadEvent) {
   if (draftsByScope.size) { event.preventDefault(); event.returnValue = ""; }
@@ -35,6 +40,7 @@ function rememberDraft(scope: string, value: AttendanceDrafts) {
   else draftsByScope.delete(scope);
   if (draftsByScope.size) window.addEventListener("beforeunload", warnOnUnload);
   else window.removeEventListener("beforeunload", warnOnUnload);
+  notifyDrafts();
 }
 
 export function AttendanceManagement({ selectedSchoolId, teacherContext, adminContext }: AttendanceManagementProps) {
@@ -75,12 +81,11 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
   const { classId, term, session } = context;
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [drafts, setDrafts] = useState<AttendanceDrafts>(() => draftsByScope.get(scope) ?? {});
+  const drafts = useSyncExternalStore(subscribeDrafts, () => draftsByScope.get(scope) ?? EMPTY_DRAFTS);
   const [onlyOutstanding, setOnlyOutstanding] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const saving = useSyncExternalStore(subscribeDrafts, () => activeSaves.has(scope));
   const [saveProgress, setSaveProgress] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const savingRef = useRef(false);
   const inputRefs = useRef(new Map<string, HTMLInputElement>());
   const attendanceKey = ["/api/admin/attendance/class", classId, term, session];
   const roster = useQuery<StudentWithDetails[]>({
@@ -101,25 +106,26 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
   const students = [...(roster.data ?? [])].sort((a,b) => formatStudentName(a.user).localeCompare(formatStudentName(b.user)));
   const ids = students.map(s => s.id);
   const saved = savedAttendance(attendance.data ?? EMPTY_ATTENDANCE, ids, totalDaysForClass);
+  const recorded = new Map((attendance.data ?? EMPTY_ATTENDANCE).map(record => [record.studentId, record]));
   const entries = attendanceDraftEntries(drafts, ids, totalDaysForClass);
   const invalid = entries.filter(row => row.presentDays === null);
   const rows = students.filter(s => !onlyOutstanding || !saved.has(s.id) || drafts[s.id] !== undefined);
   const ready = !roster.isError && !attendance.isError && !totalError && !roster.isPending && !attendance.isPending && !totalLoading && validTotalSchoolDays(totalDaysForClass);
-  const updateDrafts = (next: AttendanceDrafts) => { if (draftOwner === owner) rememberDraft(scope, next); setDrafts(next); };
+  const updateDrafts = (next: AttendanceDrafts) => { if (draftOwner === owner) rememberDraft(scope, next); };
   const edit = (id: string, value: string) => {
     const next = { ...drafts };
-    if (saved.has(id) && value === String(saved.get(id)!.presentDays) || !saved.has(id) && value === "") delete next[id];
+    if ((saved.has(id) && value === String(saved.get(id)!.presentDays)) || (!recorded.has(id) && value === "")) delete next[id];
     else next[id] = value;
     updateDrafts(next);
     setErrors(previous => { const nextErrors = {...previous}; delete nextErrors[id]; return nextErrors; });
   };
   const refresh = () => { void roster.refetch(); void attendance.refetch(); void refreshTotal(); };
   const saveAll = async () => {
-    if (savingRef.current || !ready || !entries.length || invalid.length) return;
+    if (activeSaves.has(scope) || !ready || !entries.length || invalid.length) return;
     if (!navigator.onLine) { toast({ title: "Connect to the internet", description: "Your entries are still here. Reconnect to save attendance.", variant: "destructive" }); return; }
     const token = localStorage.getItem("auth_token");
     if (!token) { toast({ title: "Sign in again", variant: "destructive" }); return; }
-    savingRef.current = true; setSaving(true); setSaveProgress(0); setErrors({});
+    activeSaves.add(scope); notifyDrafts(); setSaveProgress(0); setErrors({});
     const remaining = { ...drafts };
     const failures: Record<string, string> = {};
     let confirmed = 0;
@@ -154,7 +160,7 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
         void queryClient.invalidateQueries({ queryKey: ["/api/admin/attendance"] });
         void queryClient.invalidateQueries({ queryKey: ["/api/admin/assessment-progress"] });
       }
-    } finally { savingRef.current = false; setSaving(false); }
+    } finally { activeSaves.delete(scope); notifyDrafts(); }
   };
 
   return <div className="space-y-3" data-testid="attendance-register">
@@ -173,24 +179,26 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
         <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground"><span>{students.length-saved.size} not recorded</span><span>{entries.length} unsaved changes</span></div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button size="sm" variant="outline" disabled={saving || !ready || !ids.some(id => !saved.has(id) && (drafts[id] === undefined || drafts[id] === ""))} onClick={() => updateDrafts(fillEmptyAttendance(drafts, ids, saved, totalDaysForClass))}>Fill empty with {totalDaysForClass} days</Button>
+        <Button size="sm" variant="outline" disabled={saving || !ready || !ids.some(id => !recorded.has(id) && (drafts[id] === undefined || drafts[id] === ""))} onClick={() => updateDrafts(fillEmptyAttendance(drafts, ids, recorded, totalDaysForClass))}>Fill empty with {totalDaysForClass} days</Button>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlyOutstanding} onChange={event => setOnlyOutstanding(event.target.checked)}/>Unrecorded / unsaved only</label>
       </div>
       <div className="rounded-lg border overflow-hidden">
         <div className="grid grid-cols-[minmax(0,1fr)_4rem_3.2rem_2.7rem] sm:grid-cols-[minmax(0,1fr)_5rem_4rem_4rem] gap-2 bg-muted px-2 py-2 text-xs font-semibold"><span>Student</span><span>Present</span><span>Absent</span><span>%</span></div>
         {rows.map((student,index) => {
           const record = saved.get(student.id);
+          const previousRecord = recorded.get(student.id);
           const dirty = drafts[student.id] !== undefined;
-          const value = drafts[student.id] ?? (record ? String(record.presentDays) : "");
+          const value = drafts[student.id] ?? (previousRecord ? String(previousRecord.presentDays) : "");
           const present = parsePresentDays(value,totalDaysForClass);
           const invalidValue = dirty && present === null;
           return <div key={student.id} className="border-t px-2 py-2">
             <div className="grid grid-cols-[minmax(0,1fr)_4rem_3.2rem_2.7rem] sm:grid-cols-[minmax(0,1fr)_5rem_4rem_4rem] gap-2 items-center">
-              <div className="min-w-0"><p className="text-sm font-medium break-words">{index+1}. {formatStudentName(student.user)}</p><p className="text-[11px] text-muted-foreground break-words">{student.studentId} {dirty ? "· Unsaved" : record ? "· Saved" : "· Not recorded"}</p></div>
+              <div className="min-w-0"><p className="text-sm font-medium break-words">{index+1}. {formatStudentName(student.user)}</p><p className="text-[11px] text-muted-foreground break-words">{student.studentId} {dirty ? "· Unsaved" : record ? "· Saved" : previousRecord ? "· Review record" : "· Not recorded"}</p></div>
               <Input ref={el => { if(el) inputRefs.current.set(student.id,el); else inputRefs.current.delete(student.id); }} aria-label={`Present days for ${formatStudentName(student.user)}`} aria-invalid={invalidValue} data-testid={`attendance-present-${student.id}`} type="text" inputMode="numeric" className={`h-10 min-w-0 px-1 text-center tabular-nums ${invalidValue?"border-destructive":""}`} value={value} placeholder="—" disabled={saving} onChange={e => edit(student.id,e.target.value)} onKeyDown={e => { if(e.key==="Enter"){ e.preventDefault(); const next=rows[index+1]; if(next) inputRefs.current.get(next.id)?.focus(); else e.currentTarget.blur(); } }}/>
               <span className="text-center text-sm tabular-nums">{present === null ? "—" : totalDaysForClass-present}</span>
               <span className="text-center text-xs tabular-nums">{present === null ? "—" : Math.round(present/totalDaysForClass*100)+"%"}</span>
             </div>
+            {previousRecord && !record && !dirty && <p className="text-xs text-amber-700 mt-1">Existing record needs review. Edit present days to save against the current total.</p>}
             {errors[student.id] && <p role="alert" className="text-xs text-destructive mt-1">{errors[student.id]}</p>}
             {invalidValue && <p className="text-xs text-destructive mt-1">Enter whole days from 0 to {totalDaysForClass}.</p>}
           </div>;
