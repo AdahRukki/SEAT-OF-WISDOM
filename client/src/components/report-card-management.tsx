@@ -78,6 +78,7 @@ import { calculateGrade } from "@shared/schema";
 import { hasPermission } from "@shared/permissions";
 import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
+import { AcademicBroadsheet } from "./academic-broadsheet";
 import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 
 interface ReportCardManagementProps {
@@ -419,8 +420,6 @@ export function ReportCardManagement({
 
   // Filter state for generated reports list
   const [filterSearch, setFilterSearch] = useState("");
-  const [filterClass, setFilterClass] = useState("");
-  const [filterTermSession, setFilterTermSession] = useState("");
   const [isDownloadingA4, setIsDownloadingA4] = useState(false);
   const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
 
@@ -1518,11 +1517,6 @@ export function ReportCardManagement({
     }
   };
 
-  // Build unique term/session combos from generated reports for the filter
-  const reportTermSessions = Array.from(
-    new Set(generatedReports.map((r) => `${r.term}|${r.session}`))
-  ).sort();
-
   // Build unique classes from generated reports for the filter
   const reportClasses = Array.from(
     new Set(generatedReports.map((r) => r.classId))
@@ -1536,10 +1530,8 @@ export function ReportCardManagement({
     const matchSearch =
       !filterSearch ||
       report.studentName.toLowerCase().includes(filterSearch.toLowerCase());
-    const matchClass = !filterClass || filterClass === "__all__" || report.classId === filterClass;
-    const matchTermSession =
-      !filterTermSession || filterTermSession === "__all__" ||
-      `${report.term}|${report.session}` === filterTermSession;
+    const matchClass = !selectedClass || report.classId === selectedClass;
+    const matchTermSession = !!selectedTerm && !!selectedSession && report.term === selectedTerm && report.session === selectedSession;
     return matchSearch && matchClass && matchTermSession;
   });
 
@@ -1761,35 +1753,8 @@ export function ReportCardManagement({
         </DialogContent>
       </Dialog>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="w-full sm:w-auto">
-          <TabsTrigger value="validate" className="flex-1 sm:flex-none text-xs sm:text-sm">
-            Validate &amp; Generate
-          </TabsTrigger>
-          <TabsTrigger value="reports" className="flex-1 sm:flex-none text-xs sm:text-sm">
-            Generated Reports
-            {generatedReports.length > 0 && (
-              <Badge className="ml-1.5 text-[10px] px-1.5 py-0 bg-primary/15 text-primary border-0">
-                {generatedReports.length}
-              </Badge>
-            )}
-          </TabsTrigger>
-        </TabsList>
-
-        {/* ── Tab 1: Validate & Generate ── */}
-        <TabsContent value="validate" className="space-y-4 mt-4">
-          {/* Report Generation Controls */}
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
-                <FileText className="w-5 h-5 text-primary" />
-                Report Card Management
-              </CardTitle>
-              <CardDescription className="text-xs">
-                Select context → Validate → Generate report cards
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+      <Card>
+        <CardContent className="pt-4 space-y-3">
           {/* Step 1: Context selectors */}
           {/* School selector — shown for main admin only */}
           {user?.role === 'admin' && schools.length > 0 && (
@@ -1823,17 +1788,18 @@ export function ReportCardManagement({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
-              <Select value={selectedClass} onValueChange={setSelectedClass}>
+              <Select value={selectedClass || "__all__"} onValueChange={(value) => setSelectedClass(value === "__all__" ? "" : value)}>
                 <SelectTrigger className="h-9 text-sm">
                   <SelectValue placeholder="Choose a class" />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="__all__">All classes</SelectItem>
                   {(activeSchoolId
                     ? classes.filter((c) => c.schoolId === activeSchoolId || c.school?.id === activeSchoolId)
                     : classes
                   ).map((classItem) => (
                     <SelectItem key={classItem.id} value={classItem.id}>
-                      {classItem.name}
+                      {classItem.name}{!activeSchoolId && (classItem.school?.name || schools.find(s => s.id === classItem.schoolId)?.name) ? ` · ${classItem.school?.name || schools.find(s => s.id === classItem.schoolId)?.name}` : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1872,6 +1838,42 @@ export function ReportCardManagement({
             </div>
           </div>
 
+        </CardContent>
+      </Card>
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList className="w-full sm:w-auto h-auto flex-wrap justify-start">
+          <TabsTrigger value="validate" className="flex-1 sm:flex-none text-xs sm:text-sm">
+            Validate &amp; Generate
+          </TabsTrigger>
+          <TabsTrigger value="reports" className="flex-1 sm:flex-none text-xs sm:text-sm">
+            Generated Reports
+            {generatedReports.length > 0 && (
+              <Badge className="ml-1.5 text-[10px] px-1.5 py-0 bg-primary/15 text-primary border-0">
+                {generatedReports.length}
+              </Badge>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="broadsheet" className="flex-1 sm:flex-none text-xs sm:text-sm">Broadsheet</TabsTrigger>
+        </TabsList>
+        <TabsContent value="broadsheet" className="mt-4">
+          <AcademicBroadsheet key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
+            classId={selectedClass} term={selectedTerm} session={selectedSession} />
+        </TabsContent>
+
+        {/* ── Tab 1: Validate & Generate ── */}
+        <TabsContent value="validate" className="space-y-4 mt-4">
+          {/* Report Generation Controls */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 text-base sm:text-lg">
+                <FileText className="w-5 h-5 text-primary" />
+                Report Card Management
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Select context → Validate → Generate report cards
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
           {/* Principal chooses approved remarks; teacher comments can also be
               reviewed from the report-management screen before issuing. */}
           {selectedClass && selectedTerm && selectedSession &&
@@ -2097,8 +2099,7 @@ export function ReportCardManagement({
                   className="h-8 text-xs border-green-700 text-green-800"
                   onClick={() => {
                     setFilterSearch("");
-                    setFilterClass("");
-                    setFilterTermSession(`${selectedTerm}|${selectedSession}`);
+                    setSelectedClass("");
                     setActiveTab("reports");
                   }}>
                   <Download className="h-3.5 w-3.5 mr-1.5" />
@@ -2504,38 +2505,13 @@ export function ReportCardManagement({
               )}
               {/* Filter bar */}
               {generatedReports.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="max-w-sm">
                   <Input
                     placeholder="Search by student name…"
                     value={filterSearch}
                     onChange={(e) => setFilterSearch(e.target.value)}
                     className="h-8 text-sm"
                   />
-                  <Select value={filterClass || "__all__"} onValueChange={(v) => setFilterClass(v === "__all__" ? "" : v)}>
-                    <SelectTrigger className="h-8 text-sm">
-                      <SelectValue placeholder="All classes" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__all__">All classes</SelectItem>
-                      {reportClasses.map((c) => (
-                        <SelectItem key={c.classId} value={c.classId}>{c.className}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select value={filterTermSession || "__all__"} onValueChange={(v) => setFilterTermSession(v === "__all__" ? "" : v)}>
-                    <SelectTrigger className="h-8 text-sm">
-                      <SelectValue placeholder="All terms" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__all__">All terms</SelectItem>
-                      {reportTermSessions.map((ts) => {
-                        const [t, s] = ts.split("|");
-                        return (
-                          <SelectItem key={ts} value={ts}>{t}, {s}</SelectItem>
-                        );
-                      })}
-                    </SelectContent>
-                  </Select>
                 </div>
               )}
 

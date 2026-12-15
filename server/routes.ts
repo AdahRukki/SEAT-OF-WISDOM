@@ -5023,6 +5023,67 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Read-only class results review; does not issue, publish, or change scores.
+  app.get("/api/admin/academic-broadsheet", authenticate, requirePermission("tab_reports"), async (req, res) => {
+    try {
+      const { classId, term, session } = req.query;
+      if (typeof classId !== "string" || !classId || typeof term !== "string" ||
+          !["First Term", "Second Term", "Third Term"].includes(term) ||
+          typeof session !== "string" || !/^\d{4}\/\d{4}$/.test(session)) {
+        return res.status(400).json({ error: "Choose a class, term and academic session" });
+      }
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && (!actor.schoolId || actor.schoolId !== cls.schoolId))) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+      const promoted = cls.schoolId ? await storage.hasBulkPromotionForSession(cls.schoolId, session) : { promoted: false };
+      const historical = promoted.promoted || academic.currentSession !== session || academic.currentTerm !== term;
+      const [roster, configuredSubjects, preserved, registrationRows, generated] = await Promise.all([
+        historical ? storage.getStudentsByClassTermSession(classId, term, session) : storage.getStudentsByClass(classId),
+        storage.getClassSubjects(classId, session),
+        loadPreservedSubjectReport(classId, session, term),
+        db.select().from(studentSubjectRegistrations).where(and(
+          eq(studentSubjectRegistrations.classId, classId), eq(studentSubjectRegistrations.session, session)
+        )),
+        storage.getGeneratedReportCardsByClass(classId),
+      ]);
+      const subjectList = (preserved?.subjects ?? configuredSubjects).map(subject => ({
+        id: subject.id, name: subject.name,
+        optional: configuredSubjects.find(s => s.id === subject.id)?.isOptional === true,
+      }));
+      const scores = preserved?.scores ?? await storage.getAssessmentsByClassTermSession(classId, term, session);
+      const senior = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(cls.name);
+      const registrationByStudent = new Map(registrationRows.map(r => [r.studentId, new Set(r.subjectIds)]));
+      const generatedIds = new Set(generated.filter(r => r.term === term && r.session === session).map(r => r.studentId));
+      const scoreIndex = new Map(scores.map(r => [JSON.stringify([r.studentId, r.subjectId]), r]));
+      const rows = roster.map(student => {
+        const registered = registrationByStudent.get(student.id);
+        const cells = subjectList.map(subject => {
+          const row = scoreIndex.get(JSON.stringify([student.id, subject.id]));
+          const required = !senior || !subject.optional || !!registered?.has(subject.id);
+          if (!required) return { subjectId: subject.id, state: row && SCORE_FIELDS.some(field => Number(row[field] ?? 0) > 0) ? "review" : "not-registered", total: null };
+          const complete = !!row && SCORE_FIELDS.every(field => preserved
+            ? typeof row[field] === "number" && Number.isInteger(row[field]) && Number(row[field]) >= 0 && Number(row[field]) <= (field === "exam" ? 60 : 20)
+            : isRecordedScore(row, field));
+          return { subjectId: subject.id, state: complete ? "complete" : "missing", total: complete ? Number(row!.firstCA) + Number(row!.secondCA) + Number(row!.exam) : null };
+        });
+        const required = cells.filter(c => c.state !== "not-registered");
+        const complete = required.length > 0 && required.every(c => c.state === "complete");
+        const total = complete ? required.reduce((sum, c) => sum + (c.total ?? 0), 0) : null;
+        return { studentId: student.id, displayId: student.studentId, name: formatStudentName(student.user), cells,
+          total, average: total === null ? null : Math.round(total / required.length * 100) / 100,
+          generated: generatedIds.has(student.id) };
+      }).sort((a, b) => a.name.localeCompare(b.name));
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ className: cls.name, term, session, historical, subjects: subjectList, rows });
+    } catch (error) {
+      console.error("Academic broadsheet error:", error);
+      res.status(500).json({ error: "Could not load academic broadsheet" });
+    }
+  });
+
   // Bulk PDF exports must read *only* the current immutable official versions.
   // The browser downloads A4 PDF pages; this route returns at most 80 approved
   // report snapshots per request, with branch-level authorization on each row.
