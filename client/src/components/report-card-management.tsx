@@ -437,6 +437,8 @@ export function ReportCardManagement({
   const [legacyArchiveReport, setLegacyArchiveReport] = useState<GeneratedReportCard | null>(null);
   const [legacyArchiveReason, setLegacyArchiveReason] = useState("");
   const [historyReport, setHistoryReport] = useState<GeneratedReportCard | null>(null);
+  const [previewReport, setPreviewReport] = useState<OfficialReportExport | null>(null);
+  const [previewDownloading, setPreviewDownloading] = useState(false);
   const { data: versionHistory, isLoading: loadingVersionHistory } = useQuery<{
     history: Array<{ id: string; version: number; reason: string; issuedAt: string; issuedBy: string; isCurrent: boolean }>;
     legacy: boolean;
@@ -986,11 +988,11 @@ export function ReportCardManagement({
         ? await apiRequest(`/api/admin/report-versions/${report.id}`)
         : null;
       if (issued?.current?.snapshot?.params) {
-        const reportWindow = window.open("", "_blank", "width=900,height=1100");
-        if (!reportWindow) throw new Error("Please allow pop-ups to view the report");
-        reportWindow.document.open();
-        reportWindow.document.write(generateReportCardHtml(issued.current.snapshot.params));
-        reportWindow.document.close();
+        setPreviewReport({
+          reportId: report.id, studentName: report.studentName, className: report.className,
+          term: report.term, session: report.session, version: issued.current.version,
+          params: issued.current.snapshot.params,
+        });
         return;
       }
 
@@ -1619,6 +1621,29 @@ export function ReportCardManagement({
   return (
     <div className="space-y-4">
       {selectedClass && studentsError && <RequestError message="Report card student list could not be loaded." retry={() => void retryStudents()} />}
+      <Dialog open={!!previewReport} onOpenChange={open => { if (!open && !previewDownloading) setPreviewReport(null); }}>
+        <DialogContent className="w-[96vw] max-w-4xl max-h-[95dvh] flex flex-col gap-2">
+          <DialogHeader>
+            <DialogTitle>Official report card preview</DialogTitle>
+            <DialogDescription>{previewReport?.studentName} · {previewReport?.className} · {previewReport?.term} {previewReport?.session} · Version {previewReport?.version}</DialogDescription>
+          </DialogHeader>
+          {previewReport && <iframe title="Official student report card" sandbox=""
+            className="w-full h-[65dvh] rounded border bg-white"
+            srcDoc={generateReportCardHtml(previewReport.params).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', '')} />}
+          <DialogFooter>
+            <Button variant="outline" disabled={previewDownloading} onClick={() => setPreviewReport(null)}>Close</Button>
+            <Button disabled={!previewReport || previewDownloading} onClick={async () => {
+              if (!previewReport) return;
+              setPreviewDownloading(true);
+              try {
+                await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session);
+              } catch (error: any) {
+                toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
+              } finally { setPreviewDownloading(false); }
+            }}>{previewDownloading ? "Preparing PDF…" : "Download A4 PDF"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {/* Date Selection Dialog — lives outside tabs so it can open from either tab */}
       <Dialog open={!!historyReport} onOpenChange={(open) => { if (!open) setHistoryReport(null); }}>
         <DialogContent className="sm:max-w-lg">
@@ -1762,6 +1787,7 @@ export function ReportCardManagement({
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">School</Label>
               <Select
                 value={activeSchoolId || "__all__"}
+                disabled={isValidating || isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
                 onValueChange={(v) => {
                   setActiveSchoolId(v === "__all__" ? "" : v);
                   setSelectedClass("");
@@ -1788,7 +1814,7 @@ export function ReportCardManagement({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
-              <Select value={selectedClass || "__all__"} onValueChange={(value) => setSelectedClass(value === "__all__" ? "" : value)}>
+              <Select value={selectedClass || "__all__"} disabled={isValidating || isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4} onValueChange={(value) => { setValidationResults({}); setSchoolValidationResults({}); setIsAllStudentsValidated(false); setSelectedClass(value === "__all__" ? "" : value); }}>
                 <SelectTrigger className="h-9 text-sm">
                   <SelectValue placeholder="Choose a class" />
                 </SelectTrigger>
@@ -1809,7 +1835,9 @@ export function ReportCardManagement({
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term & Session</Label>
               <Select
                 value={`${selectedTerm}|${selectedSession}`}
+                disabled={isValidating || isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
                 onValueChange={(value) => {
+                  setValidationResults({}); setSchoolValidationResults({}); setIsAllStudentsValidated(false);
                   const [term, session] = value.split("|");
                   setSelectedTerm(term);
                   setSelectedSession(session);
