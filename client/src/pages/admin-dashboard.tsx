@@ -2401,6 +2401,16 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     }
   });
 
+  const renameClassMutation = useMutation({
+    mutationFn: ({ classId, name }: { classId: string; name: string }) => apiRequest(`/api/admin/classes/${encodeURIComponent(classId)}/name`, { method: 'PATCH', body: { name } }),
+    onSuccess: (updated: Class) => {
+      setSelectedClassForDetails(previous => previous?.id === updated.id ? { ...previous, name: updated.name } : previous);
+      queryClient.invalidateQueries({ predicate: query => typeof query.queryKey[0] === 'string' && /class|student|report-comments|assessment-progress/i.test(query.queryKey[0]) });
+      toast({ title: 'Class name updated', description: updated.name });
+    },
+    onError: (error: Error) => toast({ title: 'Unable to rename class', description: error.message, variant: 'destructive' }),
+  });
+
   // Update class ignore-attendance flag
   const updateClassSettingsMutation = useMutation({
     mutationFn: async ({ classId, ignoreAttendance }: { classId: string; ignoreAttendance: boolean }) => {
@@ -6700,6 +6710,23 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
               </div>
               </div>
 
+              {/* Class display name: main-admin only, no changes to class ID. */}
+              {user?.role === 'admin' && selectedClassForDetails && classDetailsTab === "settings" && (
+                <form key={selectedClassForDetails.id + ":" + selectedClassForDetails.name} className="space-y-2 rounded-lg border p-3"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    if (renameClassMutation.isPending) return;
+                    const name = String(new FormData(event.currentTarget).get("className") || "").trim();
+                    if (name && name !== selectedClassForDetails.name) renameClassMutation.mutate({ classId: selectedClassForDetails.id, name });
+                  }}>
+                  <Label htmlFor="rename-class-name">Class name</Label>
+                  <div className="flex flex-wrap gap-2">
+                    <Input id="rename-class-name" name="className" defaultValue={selectedClassForDetails.name} required maxLength={100} className="flex-1 min-w-0" disabled={renameClassMutation.isPending} data-testid="rename-class-name" />
+                    <Button type="submit" disabled={renameClassMutation.isPending} data-testid="save-class-name">{renameClassMutation.isPending ? "Saving…" : "Save Name"}</Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Changes the display name only. Student records and class ID remain unchanged.</p>
+                </form>
+              )}
               {/* Report Card Settings */}
               <div className={classDetailsTab === "settings" ? "border-t pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" : "hidden"}>
                 <div>

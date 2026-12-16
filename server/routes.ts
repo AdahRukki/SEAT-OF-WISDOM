@@ -1143,6 +1143,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Rename the display name only; class IDs, registrations and issued snapshots stay intact.
+  app.patch('/api/admin/classes/:classId/name', authenticate, requireMainAdmin, async (req, res) => {
+    try {
+      const { classId } = req.params;
+      const input = z.object({ name: z.string().trim().min(1).max(100) }).strict().safeParse(req.body);
+      if (!input.success) return res.status(400).json({ error: "Enter a class name between 1 and 100 characters" });
+      const before = await storage.getClassById(classId);
+      if (!before) return res.status(404).json({ error: "Class not found" });
+      const name = input.data.name;
+      const existingLevel = resolveReportCommentClassCode(before.id, before.name);
+      const newLevel = resolveReportCommentClassCode(before.id, name);
+      const explicitLevel = resolveReportCommentClassCode("", name);
+      if (existingLevel && (newLevel !== existingLevel || (explicitLevel && explicitLevel !== existingLevel))) {
+        return res.status(400).json({ error: "Rename the class without changing its academic level" });
+      }
+      const siblings = await storage.getAllClasses(before.schoolId ?? undefined);
+      if (siblings.some(cls => cls.id !== classId && cls.schoolId === before.schoolId && cls.name.trim().toLowerCase() === name.toLowerCase())) {
+        return res.status(409).json({ error: "A class with this name already exists in this school" });
+      }
+      if (before.name === name) return res.json(before);
+      const [updated] = await db.update(classes).set({ name, updatedAt: new Date() }).where(eq(classes.id, classId)).returning();
+      if (!updated) return res.status(404).json({ error: "Class not found" });
+      await logActivity(req, { action: 'rename_class', entityType: 'class', schoolId: before.schoolId ?? null, previousData: { classId, name: before.name }, newData: { classId, name: updated.name } });
+      res.json(updated);
+    } catch (error) {
+      console.error("Rename class error:", error);
+      res.status(500).json({ error: "Failed to rename class" });
+    }
+  });
+
   app.delete('/api/admin/classes/:classId', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { classId } = req.params;
@@ -5110,7 +5140,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Class is outside your school" });
       }
       const classCode = resolveReportCommentClassCode(classId, cls.name);
-      if (!classCode) return res.status(400).json({ error: "Class needs a recognised Playgroup, Nursery, KG, Basic, JSS or SS level before comments can be assigned" });
+      if (!classCode) return res.status(400).json({ error: "Class needs a recognised Play, Pre-Nursery, Nursery, KG, Basic, JSS or SS level before comments can be assigned" });
       const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
       const historical = !!academic.currentSession &&
         (academic.currentSession !== session || academic.currentTerm !== term);

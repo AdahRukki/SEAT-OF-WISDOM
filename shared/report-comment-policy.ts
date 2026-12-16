@@ -10,7 +10,7 @@ export function resolveReportCommentClassCode(classId: string, className: string
       .replace(/[._-]/g, " ").replace(/\s+/g, " ").trim());
   for (const raw of source) {
     const v = raw.replace(/\s+/g, " ");
-    if (/\b(PRE\s*NURSERY|PLAY\s*GROUP|PLAYGROUP|PG)\b/.test(v)) return "PG";
+    if (/\b(PRE\s*NURSERY|PLAY\s*GROUP|PLAYGROUP|PLAY|PG)\b/.test(v)) return "PG";
     let m = v.match(/\b(?:NURSERY|N)\s*([123])\b/);
     if (m) return "N" + m[1];
     m = v.match(/\b(?:KINDERGARTEN|KG)\s*([123])\b/);
