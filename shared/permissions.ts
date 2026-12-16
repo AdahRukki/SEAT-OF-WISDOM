@@ -103,5 +103,5 @@ export function validatePermissions(permissions: unknown): string[] {
   if (!hasAnyTabPermission(permissions)) {
     throw new Error("At least one tab must remain enabled");
   }
-  return Array.from(new Set(permissions));
+  return Array.from(new Set(permissions.filter(p => p !== "students_delete")));
 }
