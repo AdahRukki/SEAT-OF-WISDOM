@@ -2,7 +2,7 @@ import { completionPercent } from "./score-completion";
 export type ProgressCount = { saved: number; expected: number; percent: number };
 export type ClassAssessmentProgress = {
   classId: string; className: string; studentCount: number; historical: boolean;
-  scores: ProgressCount; attendance: ProgressCount | null; comments: ProgressCount;
+  scores: ProgressCount; attendance: ProgressCount | null; comments: ProgressCount; ratings: ProgressCount;
   commentLibraryAvailable: boolean;
 };
 export type AssessmentProgressReport = {
@@ -25,4 +25,10 @@ export function validRecordedAttendance(record: {totalDays: number; presentDays:
 export function aggregateProgress(counts: readonly (ProgressCount | null)[]): ProgressCount {
   return progressCount(counts.reduce((sum, count) => sum + (count?.saved ?? 0), 0),
     counts.reduce((sum, count) => sum + (count?.expected ?? 0), 0));
+}
+
+// A saved rating is complete only when all five behavioural traits have valid scores.
+export function validRecordedRating(record: {attendancePunctuality: number | null; neatnessOrganization: number | null; respectPoliteness: number | null; participationTeamwork: number | null; responsibility: number | null}): boolean {
+  return [record.attendancePunctuality, record.neatnessOrganization, record.respectPoliteness, record.participationTeamwork, record.responsibility]
+    .every(value => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 5);
 }
