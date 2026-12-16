@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { eq, inArray } from 'drizzle-orm';
 import { classes, students, users, paymentAuditLogs } from '../shared/schema';
-import { hasPermission } from '../shared/permissions';
 import { lockHistorySchools, StudentHistoryError } from './student-history';
 export const batchDeactivationSchema = z.object({
   classId: z.string().min(1).max(50),
@@ -9,7 +8,7 @@ export const batchDeactivationSchema = z.object({
 }).strict();
 export async function deactivateStudents(database: any, actor: any, input: unknown) {
   const { classId, studentIds } = batchDeactivationSchema.parse(input);
-  if (!hasPermission(actor.role, actor.permissions, 'tab_students')) throw new StudentHistoryError('Student management access required', 403);
+  if (actor.role !== 'admin') throw new StudentHistoryError('Only the Main Admin can deactivate students.', 403);
   const ids = Array.from(new Set(studentIds)).sort();
   return database.transaction(async (tx: any) => {
     const [cls] = await tx.select().from(classes).where(eq(classes.id, classId));
