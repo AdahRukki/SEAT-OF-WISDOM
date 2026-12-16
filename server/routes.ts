@@ -3249,7 +3249,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       )).limit(1);
       if (!report) return res.json({ current: null, legacy: false });
       const version = await findCurrentIssuedVersion(report.id);
-      res.json({ current: version, legacy: !version });
+      const legacyPayload = !version ? await buildIssuedReport({ studentId: student.id, classId, term, session }, { preview: true, legacy: true }) : null;
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ current: version, legacy: !version, legacyPayload });
     } catch (error) {
       console.error("Student issued report error:", error);
       res.status(500).json({ error: "Unable to retrieve issued report" });
@@ -3469,6 +3471,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: 'Failed to validate teacher assignment' });
     }
   };
+
+  // Teachers may read only published, generated reports for their assigned class.
+  app.get('/api/teacher/issued-report', authenticate, requireAssignedTeacherClass, async (req, res) => {
+    try {
+      const cls = (req as any).assignedTeacherClass;
+      const { studentId, term, session } = req.query;
+      if (typeof studentId !== 'string' || typeof term !== 'string' || typeof session !== 'string' ||
+        !['First Term','Second Term','Third Term'].includes(term) || !/^\d{4}\/\d{4}$/.test(session)) {
+        return res.status(400).json({ error: 'Select a student, term and session' });
+      }
+      const roster = await storage.getStudentsByClass(cls.id);
+      if (!roster.some(s => s.id === studentId)) return res.status(403).json({ error: 'Student is outside your assigned class' });
+      if (!(await storage.checkIfScoresPublished(cls.id, term, session))) return res.status(404).json({ error: 'Report has not been published' });
+      const [report] = await db.select().from(generatedReportCards).where(and(
+        eq(generatedReportCards.studentId, studentId), eq(generatedReportCards.classId, cls.id),
+        eq(generatedReportCards.term, term), eq(generatedReportCards.session, session), eq(generatedReportCards.isCurrent, true)
+      )).limit(1);
+      if (!report) return res.status(404).json({ error: 'Report has not been generated' });
+      const current = await findCurrentIssuedVersion(report.id);
+      const payload = current?.snapshot || await buildIssuedReport({ studentId, classId: cls.id, term, session }, { preview: true, legacy: true });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ payload, legacy: !current });
+    } catch (error) {
+      console.error('Teacher report view:', error);
+      res.status(500).json({ error: 'Unable to load report' });
+    }
+  });
 
   app.get('/api/teacher/class', authenticate, requireAssignedTeacherClass, (req, res) => {
     res.json((req as any).assignedTeacherClass);
@@ -5589,7 +5618,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         findCurrentIssuedVersion(report.id),
         getIssuedVersionHistory(report.id),
       ]);
-      res.json({ current, history, legacy: !current });
+      const legacyPayload = !current ? await buildIssuedReport({ studentId: report.studentId, classId: report.classId, term: report.term, session: report.session }, { preview: true, legacy: true }) : null;
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ current, history, legacy: !current, legacyPayload });
     } catch (error) {
       res.status(500).json({ error: "Could not retrieve report versions" });
     }

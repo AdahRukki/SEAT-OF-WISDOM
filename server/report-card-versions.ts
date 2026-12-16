@@ -23,7 +23,7 @@ export class ReportIssueError extends Error {
 
 export async function buildIssuedReport(params: {
   studentId: string; classId: string; term: string; session: string;
-}, options: { preview?: boolean } = {}): Promise<IssuedReportPayload> {
+}, options: { preview?: boolean; legacy?: boolean } = {}): Promise<IssuedReportPayload> {
   const { studentId, classId, term, session } = params;
   const publication = await storage.getPublishedScoreInfo(classId, term, session);
   if (!publication && !options.preview) throw new ReportIssueError("Publish the class scores before issuing a report");
@@ -73,9 +73,12 @@ export async function buildIssuedReport(params: {
   const isSeniorElective = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(identity.cls.name);
   const registration = registrationRows.find(row => row.studentId === studentId);
   const selectedOptionals = new Set(registration?.subjectIds || []);
-  const required = classSubjects.filter(subject =>
-    !isSeniorElective || !subject.isOptional || selectedOptionals.has(subject.id)
-  );
+  const required = classSubjects.filter(subject => {
+    const recorded = scoreRows.some(row => row.subjectId === subject.id && row.firstCA != null && row.secondCA != null && row.exam != null);
+    const applicable = !isSeniorElective || !subject.isOptional || selectedOptionals.has(subject.id) ||
+      (options.legacy && recorded);
+    return applicable && (!options.legacy || recorded);
+  });
   if (required.length === 0) throw new ReportIssueError("No registered subjects for report");
   const assessmentIds: string[] = [];
   const subjects: ReportSubjectRow[] = required.map(subject => {
@@ -94,8 +97,8 @@ export async function buildIssuedReport(params: {
       registrationRows.filter(r => r.subjectIds.includes(subject.id)).map(r => r.studentId)
     );
     const peers = classScores.filter(score =>
-      score.subjectId === subject.id &&
-      (!isSeniorElective || !subject.isOptional || eligibleForSubject.has(score.studentId))
+      score.subjectId === subject.id && score.firstCA != null && score.secondCA != null && score.exam != null &&
+      (!isSeniorElective || !subject.isOptional || options.legacy || eligibleForSubject.has(score.studentId))
     );
     const peerTotals = peers.map(score =>
       Number(score.firstCA ?? 0) + Number(score.secondCA ?? 0) + Number(score.exam ?? 0)
@@ -130,13 +133,13 @@ export async function buildIssuedReport(params: {
   }
 
   const rating = behaviorRows[0];
-  const behavior = rating ? {
-    attendancePunctuality: rating.attendancePunctuality,
-    neatnessOrganization: rating.neatnessOrganization,
-    respectPoliteness: rating.respectPoliteness,
-    participationTeamwork: rating.participationTeamwork,
-    responsibility: rating.responsibility,
-  } : null;
+  const behavior = {
+    attendancePunctuality: rating?.attendancePunctuality ?? 3,
+    neatnessOrganization: rating?.neatnessOrganization ?? 3,
+    respectPoliteness: rating?.respectPoliteness ?? 3,
+    participationTeamwork: rating?.participationTeamwork ?? 3,
+    responsibility: rating?.responsibility ?? 3,
+  };
   const attendanceRecord = attendanceRows[0];
   const attendanceDays = !identity.cls.ignoreAttendance && attendanceRecord?.totalDays
     ? { total: attendanceRecord.totalDays, present: attendanceRecord.presentDays } : null;
@@ -168,6 +171,8 @@ export async function buildIssuedReport(params: {
       term, session,
       nextTermDate: publication?.nextTermResumes ? new Date(publication.nextTermResumes).toISOString() : null,
       logoUrl: identity.school?.logoUrl || null,
+      schoolAddress: identity.school?.address || null,
+      studentPhotoUrl: identity.student.profileImage || null,
       principalSignatureUrl: identity.school?.principalSignature || null,
       subjects, attendanceDays, behavioralRating: behavior,
       teacherComment,

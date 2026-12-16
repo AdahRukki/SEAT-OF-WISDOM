@@ -25,8 +25,9 @@ import { numberToNairaWords } from "@/lib/number-to-words";
 import { apiRequest } from "@/lib/queryClient";
 import type { StudentWithDetails, Assessment, Subject, Class } from "@shared/schema";
 import { changePasswordSchema, calculateGrade } from "@shared/schema";
-import { generateReportCardHtml, getPrincipalComment as getComment, getBehavioralInterpretationText } from "@/lib/report-card-template";
-import type { ReportSubjectRow } from "@/lib/report-card-template";
+import { generateReportCardHtml } from "@/lib/report-card-template";
+import { useReportTemplate } from "@/lib/use-report-template";
+import { saveOfficialReportsAsA4Pdf } from "@/lib/bulk-report-pdf";
 import type { z } from "zod";
 
 type ChangePasswordForm = z.infer<typeof changePasswordSchema>;
@@ -44,6 +45,7 @@ export default function StudentDashboard() {
   const { logoUrl: currentLogoUrl } = useLogo();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const reportTemplate = useReportTemplate();
   const [selectedTerm, setSelectedTerm] = useState("");
   const [selectedSession, setSelectedSession] = useState("");
   const [selectedClass, setSelectedClass] = useState("");
@@ -172,6 +174,7 @@ export default function StudentDashboard() {
       };
     } | null;
     legacy: boolean;
+    legacyPayload?: { params: import('@/lib/report-card-template').ReportCardParams; totalScore: number; averageScore: number } | null;
   };
   const { data: issuedReport, isLoading: isIssuedReportLoading, isError: issuedReportError } =
     useQuery<IssuedReport>({
@@ -181,6 +184,7 @@ export default function StudentDashboard() {
         scoresPublicationStatus?.published === true && reportStatus?.generated === true,
     });
   const officialSnapshot = issuedReport?.current?.snapshot || null;
+  const reportPayload = officialSnapshot || issuedReport?.legacyPayload || null;
 
   // Student financial data — fetch ALL records (no term/session filter)
   // so the Fees tab can show data even when school-level current term/session
@@ -772,65 +776,8 @@ export default function StudentDashboard() {
 
   // Generate report HTML - reusable for both view and download
   const generateReportHtml = (): string | null => {
-    if (!profile || (reportStatus?.generated && (isIssuedReportLoading || issuedReportError))) return null;
-    if (officialSnapshot) return generateReportCardHtml(officialSnapshot.params);
-    
-    const selectedClassObj = enrolledClasses.find(c => c.id === selectedClass);
-
-    const subjectRows: ReportSubjectRow[] = assessments.map(assessment => {
-      const firstCA = Number(assessment.firstCA || 0);
-      const secondCA = Number(assessment.secondCA || 0);
-      const exam = Number(assessment.exam || 0);
-      const total = firstCA + secondCA + exam;
-      const { grade, remark } = calculateGrade(total);
-      const stat = classStats[assessment.subjectId];
-      return {
-        name: assessment.subject.name,
-        firstCA,
-        secondCA,
-        exam,
-        total,
-        grade,
-        remark,
-        classAverage: stat?.classAverage ?? null,
-        position: stat?.position ?? null,
-      };
-    });
-
-    const totalMarks = subjectRows.reduce((s, r) => s + r.total, 0);
-    const averagePercentage = subjectRows.length ? (totalMarks / (subjectRows.length * 100)) * 100 : 0;
-    const principalComment = getComment(averagePercentage);
-    const behavioralInterpretation = getBehavioralInterpretationText(behavioralRating);
-
-    const studentFullName = formatStudentName(user);
-    const ageDisplay = profile.dateOfBirth ? String(calculateAge(profile.dateOfBirth)) + ' yrs' : 'N/A';
-
-    return generateReportCardHtml({
-      studentName: studentFullName,
-      studentId: profile.studentId,
-      className: selectedClassObj?.name || profile.class?.name || '',
-      gender: profile.gender || 'N/A',
-      ageDisplay,
-      term: selectedTerm,
-      session: selectedSession,
-      nextTermDate: publishedScoreInfo?.nextTermResumes || null,
-      logoUrl: school?.logoUrl || currentLogoUrl || null,
-      subjects: subjectRows,
-      attendanceDays: (attendanceData && attendanceData.totalDays > 0)
-        && !selectedClassObj?.ignoreAttendance
-        ? { total: attendanceData.totalDays, present: attendanceData.presentDays }
-        : null,
-      behavioralRating: behavioralRating || null,
-      principalComment,
-      behavioralInterpretation: behavioralInterpretation || null,
-      promotionText: selectedTerm === 'Third Term' && (selectedClass || profile.classId)
-        // Use the class the report is FOR (selectedClass) — not the student's current
-        // class. A student promoted since that session (e.g. JSS1 → JSS2) would
-        // otherwise see "Promoted to JSS3" on their old JSS1 report.
-        ? getPromotionMessage(selectedClass || profile.classId)
-        : null,
-      principalSignatureUrl: school?.principalSignature || null,
-    });
+    if (!reportTemplate.data || reportTemplate.isError || !reportPayload || issuedReportError) return null;
+    return generateReportCardHtml(reportPayload.params, reportTemplate.data.template);
   };
 
   // Generate receipt HTML for a single confirmed payment record
@@ -1081,48 +1028,12 @@ export default function StudentDashboard() {
   };
 
   const handlePrintDetailedReport = async () => {
-    const reportHTML = generateReportHtml();
-    if (!reportHTML) return;
-
-    // Create a temporary container to render the HTML
-    const container = document.createElement('div');
-    container.innerHTML = reportHTML;
-    document.body.appendChild(container);
-
-    // Find the report card element
-    const element = container.querySelector('.report-card');
-    if (!element) {
-      document.body.removeChild(container);
-      return;
-    }
-
-    // Generate PDF filename
-    const studentName = formatStudentName(user).replace(/\s+/g, '_');
-    const filename = `Report_Card_${studentName}_${selectedTerm}_${selectedSession}.pdf`;
-
-    // Generate and download PDF
-    const opt = {
-      margin: 5,
-      filename: filename,
-      image: { type: 'jpeg' as const, quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true },
-      jsPDF: { unit: 'mm' as const, format: 'a4' as const, orientation: 'portrait' as const }
-    };
-
-    html2pdf().set(opt).from(element as HTMLElement).save().then(() => {
-      document.body.removeChild(container);
-      toast({
-        title: "Success",
-        description: "Report card downloaded successfully!",
-      });
-    }).catch(() => {
-      document.body.removeChild(container);
-      toast({
-        title: "Error",
-        description: "Failed to download report card. Please try again.",
-        variant: "destructive",
-      });
-    });
+    if (!reportTemplate.data || reportTemplate.isError || !reportPayload) { toast({ title: "Report unavailable", variant: "destructive" }); return; }
+    const params = reportPayload.params;
+    try {
+      await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, reportTemplate.data.template);
+      toast({ title: "Report card downloaded" });
+    } catch (error: any) { toast({ title: "Report download failed", description: error?.message || "Try again", variant: "destructive" }); }
   };
 
   return (
@@ -1466,6 +1377,7 @@ export default function StudentDashboard() {
                         size="sm"
                         variant="outline"
                         className="flex-1 text-xs sm:text-sm"
+                        disabled={!reportPayload || !reportTemplate.data || reportTemplate.isError}
                         data-testid="button-view-full-report"
                       >
                         <Eye className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
@@ -1476,6 +1388,7 @@ export default function StudentDashboard() {
                         onClick={handlePrintDetailedReport}
                         size="sm"
                         className="flex-1 text-xs sm:text-sm"
+                        disabled={!reportPayload || !reportTemplate.data || reportTemplate.isError}
                         data-testid="button-download-report-card"
                       >
                         <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
@@ -2028,7 +1941,7 @@ export default function StudentDashboard() {
           {reportHtml && (
             <div className="flex-1 overflow-auto bg-gray-100 p-4">
               <iframe
-                srcDoc={reportHtml}
+                srcDoc={generateReportHtml() || ""}
                 className="w-full bg-white shadow-lg mx-auto"
                 style={{ 
                   width: '100%',

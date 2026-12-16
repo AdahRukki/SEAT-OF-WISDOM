@@ -77,7 +77,7 @@ import {
 import { calculateGrade } from "@shared/schema";
 import { hasPermission } from "@shared/permissions";
 import { ReportCommentSelector } from "./report-comment-selector";
-import { generateReportCardHtml, getPrincipalComment, type ReportCardParams } from "@/lib/report-card-template";
+import { generateReportCardHtml } from "@/lib/report-card-template";
 import { useReportTemplate } from "@/lib/use-report-template";
 import { AcademicBroadsheet } from "./academic-broadsheet";
 import { DraftReportPreview } from "./draft-report-preview";
@@ -988,8 +988,8 @@ export function ReportCardManagement({
     resumptionDate?: string,
   ) => {
     try {
-      // Newly issued reports must always print the exact approved snapshot.
-      // Legacy reports retain the older dynamic renderer for backwards compatibility.
+      // Issued snapshots and legacy records use the same server payload builder
+      // and selected renderer as the student dashboard.
       // A failed version lookup must NOT silently fall back to live scores.
       // Batch-print preview objects use student.id as a temporary report ID.
       const previewOnly = report.id === report.studentId;
@@ -1005,96 +1005,11 @@ export function ReportCardManagement({
         return;
       }
 
-      // Fetch the student data first
-      const allStudents = await apiRequest("/api/admin/students");
-      const student = allStudents.find((s: any) => s.id === report.studentId);
-
-      if (!student) {
-        throw new Error("Student not found");
-      }
-
-      const params = new URLSearchParams({classId: report.classId, term: report.term, session: report.session});
-      const [{subjects, scores: allAssessments}, attendance, behavioralRatings] = await Promise.all([
-        apiRequest(`/api/admin/report-subject-data?${params}`),
-        apiRequest(
-          `/api/admin/attendance/class/${report.classId}?term=${encodeURIComponent(report.term)}&session=${encodeURIComponent(report.session)}`,
-        ),
-        apiRequest(
-          `/api/admin/non-academic-ratings/${report.classId}/${encodeURIComponent(report.term)}/${encodeURIComponent(report.session)}`,
-        ).catch(() => []),
-      ]);
-
-      const assessments = allAssessments.filter(
-        (a: any) => a.studentId === report.studentId,
-      );
-
-      // Mandatory subjects always apply. Optional subjects only require registration.
-      // Without a historical registration, keep previously scored electives visible.
-      const isSeniorChoiceClass = /-SS[23]$/i.test(report.classId);
-      const registrationData = isSeniorChoiceClass
-        ? await apiRequest(`/api/admin/report-subjects/${report.classId}/${encodeURIComponent(report.session)}`)
-        : null;
-      const registration = registrationData?.registrations?.find((r: any) => r.studentId === report.studentId);
-      const selectedOptionals = new Set<string>(registration?.subjectIds || []);
-      const relevantSubjects = subjects.filter((subject: any) => {
-        if (!isSeniorChoiceClass || !subject.isOptional) return true;
-        if (registration) return selectedOptionals.has(subject.id) ||
-          // Existing earned elective marks remain visible pending reconciliation.
-          assessments.some((a: any) => a.subjectId === subject.id &&
-            [a.firstCA, a.secondCA, a.exam].some((v: number | null) => Number(v ?? 0) > 0));
-        // Legacy results created before elective registration was introduced.
-        return assessments.some((a: any) => a.subjectId === subject.id);
-      });
-      const subjectsWithScores = relevantSubjects.filter((subject: any) => {
-        const assessment = assessments.find((a: any) => a.subjectId === subject.id);
-        return !!assessment && assessment.firstCA != null &&
-          assessment.secondCA != null && assessment.exam != null;
-      });
-      if (isSeniorChoiceClass && subjectsWithScores.length !== relevantSubjects.length) {
-        toast({
-          title: "Missing required subject results",
-          description: "A mandatory or registered optional subject has no complete result. Finish the scores before printing.",
-          variant: "destructive",
-        });
-        return;
-      }
-      if (subjectsWithScores.length === 0) {
-        toast({ title: "No recorded subjects", description: "Enter valid scores before viewing this report.", variant: "destructive" });
-        return;
-      }
-
-      // Legacy records use the same renderer as issued snapshots.
-      if (!reportTemplate.data || reportTemplate.isError) throw new Error("Report template unavailable");
-      const studentAttendance = attendance.find((att: any) => att.studentId === student.id);
-      const classIgnoresAttendance = !!classes.find((c: any) => c.id === report.classId)?.ignoreAttendance;
-      const schoolRows = await apiRequest("/api/admin/schools");
-      const school = schoolRows.find((s: any) => s.id === classes.find((c: any) => c.id === report.classId)?.schoolId);
-      const rows = subjectsWithScores.map((subject: any) => {
-        const score = assessments.find((a: any) => a.subjectId === subject.id);
-        const firstCA = Number(score.firstCA), secondCA = Number(score.secondCA), exam = Number(score.exam);
-        const total = firstCA + secondCA + exam;
-        const { grade, remark } = calculateGrade(total);
-        const peers = allAssessments.filter((a: any) => a.subjectId === subject.id && a.firstCA != null && a.secondCA != null && a.exam != null)
-          .map((a: any) => Number(a.firstCA) + Number(a.secondCA) + Number(a.exam));
-        return { name: subject.name, firstCA, secondCA, exam, total, grade, remark,
-          classAverage: peers.length ? Math.round(peers.reduce((sum: number, n: number) => sum + n, 0) / peers.length * 10) / 10 : null,
-          position: peers.length ? peers.filter((n: number) => n > total).length + 1 : null };
-      });
-      const average = rows.reduce((sum: number, row: any) => sum + row.total, 0) / rows.length;
-      const reportParams: ReportCardParams = {
-        studentName: formatStudentName(student.user), studentId: student.studentId,
-        className: report.className, gender: student.gender || "N/A", ageDisplay: student.age == null ? "N/A" : student.age + " yrs",
-        term: report.term, session: report.session, nextTermDate: resumptionDate || null,
-        logoUrl: school?.logoUrl, schoolAddress: school?.address, studentPhotoUrl: student.profileImage,
-        subjects: rows, attendanceDays: !classIgnoresAttendance && studentAttendance?.totalDays > 0 ? { total: studentAttendance.totalDays, present: studentAttendance.presentDays } : null,
-        behavioralRating: behavioralRatings.find((r: any) => r.studentId === student.id) || null,
-        principalComment: getPrincipalComment(average), principalSignatureUrl: school?.principalSignature,
-        promotionText: report.term === "Third Term" ? getPromotionMessage(report.classId) : null,
-      };
-      const reportWindow = window.open("", "_blank");
-      if (!reportWindow) throw new Error("Allow pop-ups to view this report");
-      reportWindow.document.write(generateReportCardHtml(reportParams, reportTemplate.data.template));
-      reportWindow.document.close();
+      const params = issued?.legacyPayload?.params || (previewOnly
+        ? (await apiRequest('/api/admin/report-card-preview?' + new URLSearchParams({ classId: report.classId, studentId: report.studentId, term: report.term, session: report.session })))?.params
+        : null);
+      if (!params) throw new Error("No verified report payload is available");
+      setPreviewReport({ reportId: report.id, studentName: report.studentName, className: report.className, term: report.term, session: report.session, version: 0, params });
     } catch (error) {
       console.error("Error loading report card data:", error);
       toast({
@@ -1320,7 +1235,7 @@ export function ReportCardManagement({
         <DialogContent className="w-[96vw] max-w-4xl max-h-[95dvh] flex flex-col gap-2">
           <DialogHeader>
             <DialogTitle>Official report card preview</DialogTitle>
-            <DialogDescription>{previewReport?.studentName} · {previewReport?.className} · {previewReport?.term} {previewReport?.session} · Version {previewReport?.version}</DialogDescription>
+            <DialogDescription>{previewReport?.studentName} · {previewReport?.className} · {previewReport?.term} {previewReport?.session} · {previewReport?.version ? 'Version ' + previewReport.version : 'Legacy / draft – not an archived original'}</DialogDescription>
           </DialogHeader>
           {previewReport && reportTemplate.data && !reportTemplate.isError && <iframe title="Official student report card" sandbox=""
             className="w-full h-[65dvh] rounded border bg-white"
