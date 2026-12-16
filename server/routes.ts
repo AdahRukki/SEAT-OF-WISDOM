@@ -1022,7 +1022,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/admin/students/deactivate-batch', authenticate, requirePermission('tab_students'), async (req, res) => {
+  app.post('/api/admin/students/deactivate-batch', authenticate, requireMainAdmin, async (req, res) => {
     try {
       res.json(await deactivateStudents(db, (req as any).user, req.body));
     } catch (error) {
@@ -1030,8 +1030,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Withdraw students (stopped/withdrew) — main admin, or sub-admin with permission
-  app.post('/api/admin/withdraw-students', authenticate, requirePermission('students_view_withdrawn'), async (req, res) => {
+  // Withdrawal disables the student account; only main admins may perform it.
+  app.post('/api/admin/withdraw-students', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const actor = (req as any).user;
       const { studentIds } = req.body;
@@ -1476,6 +1476,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: 'User not found' });
       }
 
+      if (actor.role === 'sub-admin' && existingUser.role === 'student' && Object.prototype.hasOwnProperty.call(req.body, 'isActive')) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account status.' });
+      }
+
       if (actor.role === 'sub-admin' && existingUser.role === 'admin') {
         return res.status(403).json({ error: 'Access denied' });
       }
@@ -1545,6 +1549,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existingUser = await storage.getUserById(id);
       if (!existingUser) {
         return res.status(404).json({ error: 'User not found' });
+      }
+
+      if (actor.role === 'sub-admin' && existingUser.role === 'student' && Object.prototype.hasOwnProperty.call(req.body, 'isActive')) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account status.' });
       }
 
       if (actor.role === 'sub-admin' && existingUser.role === 'admin') {
@@ -1640,6 +1648,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: 'Cannot manage users outside your school' });
       }
 
+      if (user.role === 'student' && actor.role !== 'admin') {
+        return res.status(403).json({ error: 'Only the Main Admin can delete students.' });
+      }
       const requiredPermission = user.role === 'student' ? 'students_delete' : 'tab_users';
       if (!hasPermission(actor.role, actor.permissions, requiredPermission)) {
         return res.status(403).json({ error: 'You do not have permission to delete this user' });
@@ -2190,6 +2201,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const updateData = req.body;
+      if ((req as any).user.role !== 'admin' &&
+          (Object.prototype.hasOwnProperty.call(updateData, 'isActive') || Object.prototype.hasOwnProperty.call(updateData, 'status'))) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account or enrolment status.' });
+      }
       const mutationHistory = studentHistoryContext(req);
       if (Object.prototype.hasOwnProperty.call(updateData, 'studentType')) {
         if ((req as any).user.role !== 'admin') return res.status(403).json({ error: 'Only the Main Admin can change student type.' });
