@@ -75,10 +75,27 @@ test("teacher bottom navigation separates existing score, attendance and comment
   const page = readFileSync("client/src/pages/teacher-dashboard.tsx", "utf8");
   assert.match(page, /data-testid="teacher-bottom-navigation"/);
   assert.match(page, /fixed inset-x-0 bottom-0/);
-  for (const tab of ["scores", "attendance", "comments"]) {
+  for (const tab of ["scores", "attendance", "comments", "ratings"]) {
     assert.ok(page.includes('hidden={activeTab !== "' + tab + '"}'));
   }
   assert.match(page, /canEnterAttendance = hasPermission\(user\?\.role, user\?\.permissions, "teacher_attendance_access"\)/);
   assert.match(page, /canSelectComments = hasPermission\(user\?\.role, user\?\.permissions, "report_comments_teacher_access"\)/);
   assert.equal((page.match(/aria-label="Assigned class"/g) || []).length, 1);
+});
+
+ test("teacher ratings and comments use one grant with class and period enforcement", () => {
+  const page = readFileSync("client/src/pages/teacher-dashboard.tsx", "utf8");
+  const routes = readFileSync("server/routes.ts", "utf8");
+  const permission = readFileSync("shared/permissions.ts", "utf8");
+  const grades = readFileSync("client/src/components/teacher-grades-interface.tsx", "utf8");
+  assert.match(page, /canSelectComments && <section hidden=\{activeTab !== "ratings"\}/);
+  assert.match(page, /canSelectComments && <section hidden=\{activeTab !== "comments"\}/);
+  assert.match(page, /<TeacherGradesInterface[^>]*teacherMode/);
+  assert.match(permission, /key: "report_comments_teacher_access", label: "Allow Teacher Ratings & Comments"/);
+  assert.match(routes, /non-academic-ratings\/:classId\/:term\/:session', authenticate, requireRatingsAccess/);
+  assert.match(routes, /non-academic-ratings', authenticate, requireRatingsAccess/);
+  assert.match(routes, /canTeacherAccessClassPeriod\(actor, classId, term, session, 'report_comments_teacher_access'\)/);
+  assert.match(routes, /canTeacherAccessClassPeriod\(user, ratingData.classId, ratingData.term, ratingData.session, 'report_comments_teacher_access'\)/);
+  assert.match(grades, /teacherMode \? `\/api\/teacher\/students/);
+  assert.match(grades, /fetchWithTimeout\('\/api\/admin\/non-academic-ratings'/);
 });

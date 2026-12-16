@@ -23,7 +23,7 @@ export function EnableAllTeacherReportAccessButton({ disabled = false }: { disab
       return result;
     },
     onSuccess: result => {
-      toast({ title: "Teacher access updated", description: `Comments and attendance enabled for ${result.count} teacher account(s) across all schools.` });
+      toast({ title: "Teacher access updated", description: `Ratings, comments and attendance enabled for ${result.count} teacher account(s) across all schools.` });
     },
     onError: (error: Error) => toast({ title: "Access update not confirmed", description: error.message + " Refresh before retrying.", variant: "destructive" }),
     onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['/api/admin/users?adminOnly=true'] }); },
@@ -37,9 +37,9 @@ export function EnableAllTeacherReportAccessButton({ disabled = false }: { disab
                   disabled={enableAllTeacherReportAccess.isPending || disabled}
                   onClick={() => enableAllTeacherReportAccess.mutate()}
                   className="h-auto min-h-11 whitespace-normal text-center"
-                  title="Enable report card comments and attendance for every teacher across all schools, regardless of filters"
+                  title="Enable ratings, report card comments and attendance for every teacher across all schools, regardless of filters"
                 >
-                  {enableAllTeacherReportAccess.isPending ? "Enabling access…" : "Enable Comments & Attendance for All Teachers"}
+                  {enableAllTeacherReportAccess.isPending ? "Enabling access…" : "Enable Ratings, Comments & Attendance for All Teachers"}
                 </Button>
   );
 }

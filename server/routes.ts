@@ -3753,14 +3753,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Teachers use the existing comments grant for ratings as well; admin grading grants are unchanged.
+  const requireRatingsAccess = (req: Request, res: Response, next: NextFunction) => {
+    const actor = (req as any).user;
+    if (actor?.role === 'teacher') {
+      if (!hasPermission(actor.role, actor.permissions, 'report_comments_teacher_access')) return res.status(403).json({ error: 'Ratings and comments access is disabled' });
+      return next();
+    }
+    return requirePermission('tab_grading')(req, res, next);
+  };
   // Non-academic ratings endpoints
-  app.get('/api/admin/non-academic-ratings/:classId/:term/:session', authenticate, requirePermission('tab_grading'), async (req, res) => {
+  app.get('/api/admin/non-academic-ratings/:classId/:term/:session', authenticate, requireRatingsAccess, async (req, res) => {
     try {
       const { classId, term, session } = req.params;
       const actor = (req as any).user;
       const cls = await storage.getClassById(classId);
       if (!cls || (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) return res.status(403).json({ error: 'Class is outside your school' });
+      if (actor.role === 'teacher' && !(await canTeacherAccessClassPeriod(actor, classId, term, session, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
       const ratings = await storage.getNonAcademicRatingsByClass(classId, term, session);
+      res.setHeader('Cache-Control', 'no-store');
       res.json(ratings);
     } catch (error) {
       console.error("Get non-academic ratings error:", error);
@@ -3768,10 +3779,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/admin/non-academic-ratings', authenticate, requirePermission('tab_grading'), async (req, res) => {
+  app.post('/api/admin/non-academic-ratings', authenticate, requireRatingsAccess, async (req, res) => {
     try {
       const user = (req as any).user;
-      const ratingData = req.body;
+      let ratingData = req.body;
+      if (user.role === 'teacher') {
+        const input = z.object({ studentId: z.string().uuid(), classId: z.string().min(1).max(50), term: z.enum(['First Term', 'Second Term', 'Third Term']), session: z.string().regex(/^\d{4}\/\d{4}$/), attendancePunctuality: z.number().int().min(1).max(5), neatnessOrganization: z.number().int().min(1).max(5), respectPoliteness: z.number().int().min(1).max(5), participationTeamwork: z.number().int().min(1).max(5), responsibility: z.number().int().min(1).max(5) }).safeParse(req.body);
+        if (!input.success) return res.status(400).json({ error: 'Provide all five ratings between 1 and 5 and a valid academic period' });
+        ratingData = input.data;
+        if (!(await canTeacherAccessClassPeriod(user, ratingData.classId, ratingData.term, ratingData.session, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
+        const roster = await storage.getStudentsByClass(ratingData.classId);
+        if (!roster.some(student => student.id === ratingData.studentId)) return res.status(403).json({ error: 'Student is not in your assigned class' });
+      }
       if (user.role === 'sub-admin') {
         const cls = await storage.getClassById(ratingData.classId);
         if (!cls || cls.schoolId !== user.schoolId) return res.status(403).json({ error: 'Class is outside your school' });

@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { fetchWithTimeout } from "@/lib/request";
 import { User, Star, Save } from "lucide-react";
 import type { 
   StudentWithDetails, 
@@ -47,13 +48,15 @@ interface TeacherGradesInterfaceProps {
   currentSession: string;
   userSchoolId?: string;
   sharedClassId?: string;
+  teacherMode?: boolean;
 }
 
 export function TeacherGradesInterface({ 
   currentTerm, 
   currentSession, 
   userSchoolId,
-  sharedClassId
+  sharedClassId,
+  teacherMode = false
 }: TeacherGradesInterfaceProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -90,22 +93,25 @@ export function TeacherGradesInterface({
   const { data: classes = [] } = useQuery<Class[]>({
     queryKey: ['/api/admin/classes', userSchoolId],
     queryFn: () => apiRequest(schoolQueryUrl('/api/admin/classes', userSchoolId)),
-    enabled: !!userSchoolId
+    enabled: !!userSchoolId && !sharedClassId && !teacherMode
   });
 
   // Fetch available academic sessions
   const { data: academicSessions = [] } = useQuery<{ id: string; sessionYear: string; isActive: boolean }[]>({
     queryKey: ['/api/admin/academic-sessions'],
+    enabled: !sharedClassId && !teacherMode,
   });
 
 
+  const rosterUrl = teacherMode ? `/api/teacher/students?${new URLSearchParams({ classId: selectedClassId })}` : `/api/admin/students/by-class/${selectedClassId}`;
   const { data: classStudents = [], isLoading: studentsLoading, isError: studentsError, refetch: retryStudents } = useQuery<StudentWithDetails[]>({
-    queryKey: [`/api/admin/students/by-class/${selectedClassId}`],
+    queryKey: [rosterUrl],
+    queryFn: () => apiRequest(rosterUrl),
     enabled: !!selectedClassId
   });
 
 
-  const { data: nonAcademicRatings = [], isLoading: ratingsLoading } = useQuery<NonAcademicRating[]>({
+  const { data: nonAcademicRatings = [], isLoading: ratingsLoading, isError: ratingsError, refetch: retryRatings } = useQuery<NonAcademicRating[]>({
     queryKey: ['/api/admin/non-academic-ratings', selectedClassId, selectedTerm, selectedSession],
     queryFn: () => apiRequest(`/api/admin/non-academic-ratings/${selectedClassId}/${encodeURIComponent(selectedTerm)}/${encodeURIComponent(selectedSession)}`),
     enabled: !!selectedClassId && !!selectedTerm && !!selectedSession
@@ -115,6 +121,15 @@ export function TeacherGradesInterface({
 
   const saveNonAcademicRatingMutation = useMutation({
     mutationFn: async (data: UpdateNonAcademicRating) => {
+      if (teacherMode) {
+        if (!navigator.onLine) throw new Error('Connect to the internet before saving ratings.');
+        const token = localStorage.getItem('auth_token');
+        if (!token) throw new Error('Please sign in again.');
+        const response = await fetchWithTimeout('/api/admin/non-academic-ratings', { method: 'POST', credentials: 'include', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(data) }, 30000);
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.id) throw new Error(result?.error || 'Rating save could not be confirmed. Refresh before retrying.');
+        return result;
+      }
       return apiRequest('/api/admin/non-academic-ratings', {
         method: 'POST',
         body: data,
@@ -262,7 +277,7 @@ export function TeacherGradesInterface({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {studentsError ? <RequestError message="Class students could not be loaded." retry={() => void retryStudents()} /> : (studentsLoading || ratingsLoading) ? (
+            {studentsError ? <RequestError message="Class students could not be loaded." retry={() => void retryStudents()} /> : ratingsError ? <RequestError message="Ratings could not be loaded." retry={() => void retryRatings()} /> : (studentsLoading || ratingsLoading) ? (
               <div className="space-y-4">
                 <div className="overflow-x-auto">
                   <Table>
@@ -322,27 +337,27 @@ export function TeacherGradesInterface({
                             </TableCell>
                             <TableCell className="text-center">
                               <Badge variant="outline">
-                                {rating?.attendancePunctuality || 3} - {getRatingText(rating?.attendancePunctuality || 3)}
+                                {rating?.attendancePunctuality == null ? "Not rated" : `${rating.attendancePunctuality} - ${getRatingText(rating.attendancePunctuality)}`}
                               </Badge>
                             </TableCell>
                             <TableCell className="text-center">
                               <Badge variant="outline">
-                                {rating?.neatnessOrganization || 3} - {getRatingText(rating?.neatnessOrganization || 3)}
+                                {rating?.neatnessOrganization == null ? "Not rated" : `${rating.neatnessOrganization} - ${getRatingText(rating.neatnessOrganization)}`}
                               </Badge>
                             </TableCell>
                             <TableCell className="text-center">
                               <Badge variant="outline">
-                                {rating?.respectPoliteness || 3} - {getRatingText(rating?.respectPoliteness || 3)}
+                                {rating?.respectPoliteness == null ? "Not rated" : `${rating.respectPoliteness} - ${getRatingText(rating.respectPoliteness)}`}
                               </Badge>
                             </TableCell>
                             <TableCell className="text-center">
                               <Badge variant="outline">
-                                {rating?.participationTeamwork || 3} - {getRatingText(rating?.participationTeamwork || 3)}
+                                {rating?.participationTeamwork == null ? "Not rated" : `${rating.participationTeamwork} - ${getRatingText(rating.participationTeamwork)}`}
                               </Badge>
                             </TableCell>
                             <TableCell className="text-center">
                               <Badge variant="outline">
-                                {rating?.responsibility || 3} - {getRatingText(rating?.responsibility || 3)}
+                                {rating?.responsibility == null ? "Not rated" : `${rating.responsibility} - ${getRatingText(rating.responsibility)}`}
                               </Badge>
                             </TableCell>
                             <TableCell className="text-center">

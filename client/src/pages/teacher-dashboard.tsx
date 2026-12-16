@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ReportCommentSelector } from "@/components/report-comment-selector";
+import { TeacherGradesInterface } from "@/components/teacher-grades-interface";
 import { AttendanceManagement } from "@/components/attendance-management";
 import { hasPermission } from "@shared/permissions";
 import { useAuth } from "@/hooks/use-auth";
@@ -8,9 +9,9 @@ import { Input } from "@/components/ui/input";
 import { ScoreEntryGrid } from "@/components/score-entry-grid";
 import { SCORE_FIELDS, recordedScoreText } from "@shared/score-completion";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { BookOpen, Save, LogOut, CalendarCheck, MessageSquare } from "lucide-react";
+import { BookOpen, Save, LogOut, CalendarCheck, MessageSquare, Star } from "lucide-react";
 
-type TeacherTab = "scores" | "attendance" | "comments";
+type TeacherTab = "scores" | "attendance" | "comments" | "ratings";
 
 type ClassInfo = { id: string; name: string };
 type StudentInfo = { id: string; firstName?: string; lastName?: string; studentId?: string; user?: { firstName?: string; lastName?: string } };
@@ -37,7 +38,7 @@ export default function TeacherDashboard() {
   const tabs = [
     { id: "scores" as const, label: "Scores", icon: BookOpen },
     ...(canEnterAttendance ? [{ id: "attendance" as const, label: "Attendance", icon: CalendarCheck }] : []),
-    ...(canSelectComments ? [{ id: "comments" as const, label: "Comments", icon: MessageSquare }] : []),
+    ...(canSelectComments ? [{ id: "ratings" as const, label: "Ratings", icon: Star }, { id: "comments" as const, label: "Comments", icon: MessageSquare }] : []),
   ];
   const activeTab = tabs.find(tab => tab.id === selectedTab)?.id ?? "scores";
   const [loggingOut, setLoggingOut] = useState(false);
@@ -313,6 +314,9 @@ export default function TeacherDashboard() {
       </CardContent>
     </Card>
     </section>
+    {canSelectComments && <section hidden={activeTab !== "ratings"} aria-label="Student ratings">
+      {assignedClass && currentTerm && session ? <TeacherGradesInterface key={`ratings-${assignedClass.id}-${currentTerm}-${session}`} currentTerm={currentTerm} currentSession={session} sharedClassId={assignedClass.id} userSchoolId={user?.schoolId} teacherMode /> : <p className="p-4 text-sm text-muted-foreground">Select an assigned class and current academic period.</p>}
+    </section>}
     {canSelectComments && <section hidden={activeTab !== "comments"} aria-label="Teacher comments">
     {assignedClass && currentTerm && session ? (
       <ReportCommentSelector key={`comments-${assignedClass.id}-${currentTerm}-${session}`}

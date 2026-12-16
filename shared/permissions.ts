@@ -38,7 +38,7 @@ export const FEATURE_PERMISSIONS: PermissionDef[] = [
   { key: "finance_class_tuition_breakdown", label: "Class Tuition Breakdown", group: "Finance" },
   { key: "finance_fee_types_management", label: "Fee Types Management", group: "Finance" },
   { key: "finance_bank_reconciliation", label: "Bank Statement Reconciliation", group: "Finance" },
-  { key: "report_comments_teacher_access", label: "Allow Teacher Report Card Comments", group: "Reports" },
+  { key: "report_comments_teacher_access", label: "Allow Teacher Ratings & Comments", group: "Reports" },
 ];
 
 export const TEACHER_PERMISSIONS: PermissionDef[] = [
