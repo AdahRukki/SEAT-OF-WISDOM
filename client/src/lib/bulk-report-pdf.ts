@@ -1,5 +1,5 @@
 import html2pdf from "html2pdf.js";
-import { generateReportCardHtml, type ReportCardParams } from "./report-card-template";
+import { generateReportCardHtml, type ReportCardParams, type ReportTemplateId } from "./report-card-template";
 
 export interface OfficialReportExport {
   reportId: string;
@@ -47,6 +47,7 @@ export async function saveOfficialReportsAsA4Pdf(
   reports: OfficialReportExport[],
   filename: string,
   onProgress?: (completed: number, total: number) => void,
+  template: ReportTemplateId = "blaq",
 ): Promise<void> {
   if (!reports.length) throw new Error("There are no official reports to download");
 
@@ -85,7 +86,7 @@ export async function saveOfficialReportsAsA4Pdf(
         throw new Error(`Report for ${report.studentName} has no valid archived contents`);
       }
       const parsed = new DOMParser().parseFromString(
-        generateReportCardHtml(report.params), "text/html",
+        generateReportCardHtml(report.params, template), "text/html",
       );
       const source = parsed.querySelector(".report-card");
       if (!source) throw new Error(`Unable to render the report for ${report.studentName}`);

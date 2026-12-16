@@ -77,7 +77,8 @@ import {
 import { calculateGrade } from "@shared/schema";
 import { hasPermission } from "@shared/permissions";
 import { ReportCommentSelector } from "./report-comment-selector";
-import { generateReportCardHtml } from "@/lib/report-card-template";
+import { generateReportCardHtml, getPrincipalComment, type ReportCardParams } from "@/lib/report-card-template";
+import { useReportTemplate } from "@/lib/use-report-template";
 import { AcademicBroadsheet } from "./academic-broadsheet";
 import { DraftReportPreview } from "./draft-report-preview";
 import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
@@ -149,6 +150,8 @@ export function ReportCardManagement({
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const reportTemplate = useReportTemplate();
+  const selectTemplate = useMutation({ mutationFn: (template: string) => apiRequest('/api/report-template/selection', { method: 'PUT', body: { template } }), onSuccess: (data) => { queryClient.setQueryData(['/api/report-template/selection'], data); void queryClient.invalidateQueries({ queryKey: ['/api/report-template/selection'] }); toast({ title: 'Report template updated for all schools' }); }, onError: () => toast({ title: 'Unable to save report template', variant: 'destructive' }) });
 
   // Fetch generated report cards (filtered by school)
   const { data: generatedReports = [], isLoading: isLoadingReports } = useQuery<
@@ -1060,355 +1063,38 @@ export function ReportCardManagement({
         return;
       }
 
-      // Calculate totals using only subjects with scores
-      const totalMarks = subjectsWithScores.reduce((sum: number, subject: any) => {
-        const assessment = assessments.find(
-          (a: any) => a.studentId === student.id && a.subjectId === subject.id,
-        );
-        return (
-          sum +
-          ((assessment?.firstCA || 0) +
-            (assessment?.secondCA || 0) +
-            (assessment?.exam || 0))
-        );
-      }, 0);
-
-      const studentAttendance = attendance.find(
-        (att: any) => att.studentId === student.id,
-      );
-      const classIgnoresAttendance = !!(classes as any[]).find((c: any) => c.id === report.classId)?.ignoreAttendance;
-      const attendanceRecorded = !classIgnoresAttendance && studentAttendance && studentAttendance.totalDays > 0;
-      const attendanceDays = attendanceRecorded
-        ? `${studentAttendance.presentDays} / ${studentAttendance.totalDays} days`
-        : null;
-
-      // Do not invent a "Good" rating where a teacher has not rated a student.
-      const studentBehavioralRating = behavioralRatings.find(
-        (rating: any) => rating.studentId === student.id
-      ) || null;
-
-      // Helper function to convert numeric rating to text
-      const getRatingText = (rating: number | null | undefined): string => {
-        if (!rating) return 'Not Rated';
-        if (rating === 5) return 'Excellent';
-        if (rating === 4) return 'Very Good';
-        if (rating === 3) return 'Good';
-        if (rating === 2) return 'Fair';
-        if (rating === 1) return 'Poor';
-        return 'Not Rated';
+      // Legacy records use the same renderer as issued snapshots.
+      if (!reportTemplate.data || reportTemplate.isError) throw new Error("Report template unavailable");
+      const studentAttendance = attendance.find((att: any) => att.studentId === student.id);
+      const classIgnoresAttendance = !!classes.find((c: any) => c.id === report.classId)?.ignoreAttendance;
+      const schoolRows = await apiRequest("/api/admin/schools");
+      const school = schoolRows.find((s: any) => s.id === classes.find((c: any) => c.id === report.classId)?.schoolId);
+      const rows = subjectsWithScores.map((subject: any) => {
+        const score = assessments.find((a: any) => a.subjectId === subject.id);
+        const firstCA = Number(score.firstCA), secondCA = Number(score.secondCA), exam = Number(score.exam);
+        const total = firstCA + secondCA + exam;
+        const { grade, remark } = calculateGrade(total);
+        const peers = allAssessments.filter((a: any) => a.subjectId === subject.id && a.firstCA != null && a.secondCA != null && a.exam != null)
+          .map((a: any) => Number(a.firstCA) + Number(a.secondCA) + Number(a.exam));
+        return { name: subject.name, firstCA, secondCA, exam, total, grade, remark,
+          classAverage: peers.length ? Math.round(peers.reduce((sum: number, n: number) => sum + n, 0) / peers.length * 10) / 10 : null,
+          position: peers.length ? peers.filter((n: number) => n > total).length + 1 : null };
+      });
+      const average = rows.reduce((sum: number, row: any) => sum + row.total, 0) / rows.length;
+      const reportParams: ReportCardParams = {
+        studentName: formatStudentName(student.user), studentId: student.studentId,
+        className: report.className, gender: student.gender || "N/A", ageDisplay: student.age == null ? "N/A" : student.age + " yrs",
+        term: report.term, session: report.session, nextTermDate: resumptionDate || null,
+        logoUrl: school?.logoUrl, schoolAddress: school?.address, studentPhotoUrl: student.profileImage,
+        subjects: rows, attendanceDays: !classIgnoresAttendance && studentAttendance?.totalDays > 0 ? { total: studentAttendance.totalDays, present: studentAttendance.presentDays } : null,
+        behavioralRating: behavioralRatings.find((r: any) => r.studentId === student.id) || null,
+        principalComment: getPrincipalComment(average), principalSignatureUrl: school?.principalSignature,
+        promotionText: report.term === "Third Term" ? getPromotionMessage(report.classId) : null,
       };
-
-      // Helper function to get principal's comment based on average percentage
-      const getPrincipalComment = (averagePercentage: number): string => {
-        if (averagePercentage >= 90) {
-          return "Outstanding performance! You have demonstrated excellent understanding and consistency. Keep up this remarkable standard.";
-        } else if (averagePercentage >= 80) {
-          return "A very good result! You are focused and hardworking. Maintain this level of commitment for even greater success.";
-        } else if (averagePercentage >= 75) {
-          return "Good work! You show clear understanding of your subjects. With a bit more effort, you can reach the top.";
-        } else if (averagePercentage >= 70) {
-          return "A fairly good performance. You are doing well, but there is still room for improvement. Aim higher next term.";
-        } else if (averagePercentage >= 65) {
-          return "You have tried, but you can do much better. Put in more effort and stay focused on your studies.";
-        } else if (averagePercentage >= 60) {
-          return "A fair attempt, but there is a need for greater dedication. Work harder to improve your overall performance.";
-        } else if (averagePercentage >= 50) {
-          return "You passed, but this performance is not satisfactory. More seriousness and consistent study habits are required.";
-        } else if (averagePercentage >= 45) {
-          return "You barely passed. Try to be more attentive in class and spend more time revising your work.";
-        } else if (averagePercentage >= 40) {
-          return "A poor result. You need to put in significant effort and seek help from teachers to strengthen weak areas.";
-        } else {
-          return "Very poor performance. You must work very hard and take your studies seriously. Consistent supervision is advised.";
-        }
-      };
-
-      // Helper function to get behavioral interpretation
-      const getBehavioralInterpretation = (behavioralRating: any): { averageRating: number; interpretation: string } => {
-        const ratings = [
-          behavioralRating.attendancePunctuality || 3,
-          behavioralRating.neatnessOrganization || 3,
-          behavioralRating.respectPoliteness || 3,
-          behavioralRating.participationTeamwork || 3,
-          behavioralRating.responsibility || 3
-        ];
-        
-        const averageRating = ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length;
-        
-        let interpretation = '';
-        if (averageRating >= 4.5) {
-          interpretation = 'Excellent Behavior';
-        } else if (averageRating >= 3.5) {
-          interpretation = 'Very Good Behavior';
-        } else if (averageRating >= 2.5) {
-          interpretation = 'Good Behavior';
-        } else if (averageRating >= 1.5) {
-          interpretation = 'Fair Behavior - Needs Improvement';
-        } else {
-          interpretation = 'Poor Behavior - Urgent Attention Required';
-        }
-        
-        return { averageRating: Math.round(averageRating * 10) / 10, interpretation };
-      };
-
-      // Calculate average percentage
-      const averagePercentage = subjectsWithScores.length ? ((totalMarks / (subjectsWithScores.length * 100)) * 100) : 0;
-
-      // Get behavioral interpretation (only if behavioral data exists)
-      const behavioralInterpretation = studentBehavioralRating ? getBehavioralInterpretation(studentBehavioralRating) : null;
-
-      // Get principal's comment based on average
-      const principalComment = getPrincipalComment(averagePercentage);
-
-      // Fetch school data to get principal signature
-      const schools = await apiRequest("/api/admin/schools");
-      const studentSchool = schools.find((s: any) => s.id === student.user.schoolId);
-      // Absolute URL: report HTML is written into a blank window where relative URLs may not resolve
-      const rawSignature = studentSchool?.principalSignature || '';
-      const principalSignature = rawSignature.startsWith('/') ? `${window.location.origin}${rawSignature}` : rawSignature;
-
-      // Generate the detailed report card
       const reportWindow = window.open("", "_blank");
-      if (!reportWindow) return;
-
-      const reportHTML = `
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <title>Report Card - ${formatStudentName(student.user)}</title>
-            <link rel="preconnect" href="https://fonts.googleapis.com">
-            <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-            <style>
-              * { margin: 0; padding: 0; box-sizing: border-box; }
-              @page { size: A4 portrait; margin: 12mm; }
-              body { font-family: 'Inter', 'Segoe UI', sans-serif; background: #e8eeff; color: #1e3a8a; line-height: 1.4; }
-              .report-card { width: 100%; max-width: 760px; margin: 20px auto; background: #fdfbf7; box-shadow: 0 4px 20px rgba(30,58,138,0.15); border: 1px solid #c7d2fe; }
-
-              .header { background: linear-gradient(to right, #1e3a8a, #1d4ed8, #1e3a8a); padding: 28px 28px 22px 28px; display: flex; align-items: center; gap: 20px; border-bottom: 4px solid #d4af37; color: white; }
-              .header-logo { width: 80px; height: 80px; border-radius: 50%; border: 3px solid #d4af37; background: white; object-fit: cover; flex-shrink: 0; }
-              .header-text { flex: 1; text-align: center; }
-              .school-name { font-family: 'Playfair Display', serif; font-size: 22px; font-weight: 700; letter-spacing: 1px; margin-bottom: 3px; }
-              .school-levels { font-size: 9px; font-weight: 600; letter-spacing: 2px; text-transform: uppercase; color: #d4af37; margin-bottom: 3px; }
-              .school-location { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: #bfdbfe; margin-bottom: 4px; }
-              .school-motto { font-family: 'Playfair Display', serif; font-style: italic; color: #d4af37; font-size: 11px; margin-bottom: 10px; }
-              .report-title-wrap { display: inline-block; border-top: 1px solid #d4af37; border-bottom: 1px solid #d4af37; padding: 5px 24px; }
-              .report-title { font-family: 'Playfair Display', serif; font-size: 13px; letter-spacing: 2px; text-transform: uppercase; }
-
-              .student-info { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; padding: 16px 24px; background: #f0f4ff; border-bottom: 2px solid #d4af37; }
-              .info-label { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #1e3a8a; display: block; margin-bottom: 2px; }
-              .info-value { font-family: 'Inter', 'Segoe UI', sans-serif; font-size: 12px; font-weight: 600; color: #0f172a; font-variant-numeric: tabular-nums; }
-              .info-name { font-family: 'Playfair Display', serif; font-size: 12px; font-weight: 600; color: #0f172a; }
-
-              .body { padding: 20px 24px; }
-              .section-heading { font-family: 'Playfair Display', serif; font-size: 13px; font-weight: 700; color: #1e3a8a; text-transform: uppercase; letter-spacing: 2px; border-bottom: 2px solid #1e3a8a; padding-bottom: 5px; margin-bottom: 12px; }
-
-              .subjects-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 10px; }
-              .subjects-table th { background: linear-gradient(to right, #1e3a8a, #1d4ed8, #1e3a8a); color: white; padding: 8px 6px; text-align: center; font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; border: 1px solid #1e3a8a; }
-              .subjects-table th.subject-col { text-align: left; }
-              .subjects-table td { padding: 7px 6px; text-align: center; border: 1px solid #1e3a8a; font-size: 9px; font-variant-numeric: tabular-nums; }
-              .subjects-table td.subject-col { text-align: left; font-weight: 600; color: #0f172a; font-variant-numeric: normal; }
-              .subjects-table tr:nth-child(even) td { background: #f0f4ff; }
-              .subjects-table tr:nth-child(odd) td { background: #ffffff; }
-              .subjects-table td.total-col { font-weight: 700; background: #e8eeff !important; }
-              .subjects-table td.grade-col { font-weight: 700; color: #1e3a8a; }
-
-              .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
-              .panel { background: #f0f4ff; border: 1px solid #c7d2fe; padding: 12px; }
-              .panel-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; border-bottom: 1px solid rgba(212,175,55,0.2); font-size: 10px; }
-              .panel-row:last-child { border-bottom: none; }
-              .panel-val { font-weight: 700; color: #1e3a8a; font-variant-numeric: tabular-nums; }
-
-              .behavioral-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-              .behavioral-item { display: flex; justify-content: space-between; font-size: 9px; padding: 4px 0; border-bottom: 1px solid rgba(212,175,55,0.15); }
-              .behavioral-val { font-weight: 700; }
-
-              .comment-section { border-left: 4px solid #1e3a8a; padding: 10px 14px; margin-bottom: 16px; background: #f8faff; }
-              .comment-label { font-family: 'Playfair Display', serif; font-weight: 700; font-size: 11px; color: #1e3a8a; margin-bottom: 5px; }
-              .comment-text { font-size: 9px; font-style: italic; line-height: 1.6; color: #1e3a8a; }
-
-              .promotion-section { background: linear-gradient(to right, #1e3a8a, #1d4ed8, #1e3a8a); color: white; text-align: center; padding: 12px; border: 2px solid #d4af37; margin-bottom: 20px; }
-              .promotion-label { font-size: 8px; text-transform: uppercase; letter-spacing: 2px; opacity: 0.8; margin-bottom: 4px; }
-              .promotion-text { font-family: 'Playfair Display', serif; font-size: 16px; font-weight: 700; letter-spacing: 1px; }
-
-              .bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: end; margin-bottom: 20px; }
-              .grade-key { background: #f0f4ff; border: 1px solid #c7d2fe; padding: 10px 12px; }
-              .grade-key-title { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #1e3a8a; border-bottom: 1px solid rgba(212,175,55,0.4); padding-bottom: 4px; margin-bottom: 6px; }
-              .grade-key-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; font-size: 8px; font-weight: 600; color: #1e3a8a; }
-              .sig-section { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; text-align: center; }
-              .sig-line { border-bottom: 1px solid #1e3a8a; height: 36px; margin-bottom: 4px; }
-              .sig-label { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #1e3a8a; }
-
-              .print-button { display: inline-block; padding: 11px 28px; background: #1e3a8a; color: white; border: none; border-radius: 20px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; cursor: pointer; margin: 8px; }
-
-              @media print {
-                * { print-color-adjust: exact !important; -webkit-print-color-adjust: exact !important; color-adjust: exact !important; }
-                body { background: white !important; margin: 0 !important; }
-                .report-card { margin: 0 !important; box-shadow: none !important; border: none !important; max-width: 100% !important; }
-                .print-button { display: none !important; }
-              }
-            </style>
-          </head>
-          <body>
-            <div class="report-card">
-
-              <div class="header">
-                <img src="${window.location.origin}/assets/academy-logo.png" alt="School Logo" class="header-logo" />
-                <div class="header-text">
-                  <div class="school-name">SEAT OF WISDOM ACADEMY</div>
-                  <div class="school-levels">Pre-Nursery, Nursery, Primary &amp; Secondary</div>
-                  <div class="school-location">Asaba, Delta State</div>
-                  <div class="school-motto">"The Fear of the Lord is the Beginning of Wisdom"</div>
-                  <div class="report-title-wrap">
-                    <div class="report-title">${report.term} Assessment Report &mdash; ${report.session} Session</div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="student-info">
-                <div><span class="info-label">Student Name</span><span class="info-name">${formatStudentName(student.user)}</span></div>
-                <div><span class="info-label">Student ID</span><span class="info-value">${student.studentId}</span></div>
-                <div><span class="info-label">Class</span><span class="info-value">${report.className}</span></div>
-                <div><span class="info-label">Gender</span><span class="info-value">${student.gender || 'N/A'}</span></div>
-                <div><span class="info-label">Age</span><span class="info-value">${
-                  student.dateOfBirth
-                    ? (() => {
-                        const birthDate = new Date(student.dateOfBirth);
-                        const today = new Date();
-                        if (isNaN(birthDate.getTime()) || birthDate > today) return "N/A";
-                        let calculatedAge = today.getFullYear() - birthDate.getFullYear();
-                        const monthDiff = today.getMonth() - birthDate.getMonth();
-                        if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) calculatedAge--;
-                        if (calculatedAge < 0 || calculatedAge > 150) return "N/A";
-                        return calculatedAge + ' yrs';
-                      })()
-                    : "N/A"
-                }</span></div>
-                <div><span class="info-label">Next Term Begins</span><span class="info-value">${resumptionDate ? new Date(resumptionDate).toLocaleDateString("en-GB", { day: 'numeric', month: 'long', year: 'numeric' }) : 'TBA'}</span></div>
-              </div>
-
-              <div class="body">
-
-                <div class="section-heading">Academic Performance</div>
-                <table class="subjects-table">
-                  <thead>
-                    <tr>
-                      <th class="subject-col">Subject</th>
-                      <th>1st CA<br><span style="font-size:7px;font-weight:400;opacity:0.85">(20)</span></th>
-                      <th>2nd CA<br><span style="font-size:7px;font-weight:400;opacity:0.85">(20)</span></th>
-                      <th>Exam<br><span style="font-size:7px;font-weight:400;opacity:0.85">(60)</span></th>
-                      <th style="background:#1d4ed8;">Total<br><span style="font-size:7px;font-weight:400;opacity:0.85">(100)</span></th>
-                      <th>Grade</th>
-                      <th>Remark</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${subjectsWithScores.map((subject: any) => {
-                      const assessment = assessments.find((a: any) => a.studentId === student.id && a.subjectId === subject.id);
-                      const firstCA = assessment?.firstCA || 0;
-                      const secondCA = assessment?.secondCA || 0;
-                      const exam = assessment?.exam || 0;
-                      const total = firstCA + secondCA + exam;
-                      const { grade, remark } = calculateGrade(total);
-                      return `<tr>
-                        <td class="subject-col">${String(subject.name || '').toUpperCase()}</td>
-                        <td>${firstCA}</td>
-                        <td>${secondCA}</td>
-                        <td>${exam}</td>
-                        <td class="total-col">${total}</td>
-                        <td class="grade-col">${grade}</td>
-                        <td style="font-style:italic;">${remark}</td>
-                      </tr>`;
-                    }).join("")}
-                  </tbody>
-                </table>
-
-                <div class="two-col">
-                  <div>
-                    <div class="section-heading">Summary</div>
-                    <div class="panel">
-                      <div class="panel-row"><span>Total Score</span><span class="panel-val">${totalMarks} / ${subjectsWithScores.length * 100}</span></div>
-                      <div class="panel-row" style="border-bottom:none;"><span>Average</span><span class="panel-val">${subjectsWithScores.length ? ((totalMarks / (subjectsWithScores.length * 100)) * 100).toFixed(1) : "0"}%</span></div>
-                    </div>
-                    ${attendanceRecorded ? `
-                    <div class="section-heading" style="margin-top:14px;">Attendance</div>
-                    <table style="width:100%;border-collapse:collapse;font-size:9px;">
-                      <tr>
-                        <td style="padding:6px 8px;border:1px solid #1e3a8a;background:#f0f4ff;font-weight:600;">Days School Opened</td>
-                        <td style="padding:6px 8px;border:1px solid #1e3a8a;background:#ffffff;text-align:center;font-weight:700;font-variant-numeric:tabular-nums;">${studentAttendance.totalDays}</td>
-                      </tr>
-                      <tr>
-                        <td style="padding:6px 8px;border:1px solid #1e3a8a;background:#f0f4ff;font-weight:600;">Days Present</td>
-                        <td style="padding:6px 8px;border:1px solid #1e3a8a;background:#e8eeff;text-align:center;font-weight:700;color:#1e3a8a;font-variant-numeric:tabular-nums;">${studentAttendance.presentDays}</td>
-                      </tr>
-                    </table>
-                    ` : ''}
-                  </div>
-                  <div>
-                    <div class="section-heading">Behavioral Assessment</div>
-                    <div class="panel">
-                      ${studentBehavioralRating ? `
-                      <div class="behavioral-grid">
-                        <div class="behavioral-item"><span>Attendance</span><span class="behavioral-val">${getRatingText(studentBehavioralRating.attendancePunctuality)}</span></div>
-                        <div class="behavioral-item"><span>Punctuality</span><span class="behavioral-val">${getRatingText(studentBehavioralRating.attendancePunctuality)}</span></div>
-                        <div class="behavioral-item"><span>Neatness</span><span class="behavioral-val">${getRatingText(studentBehavioralRating.neatnessOrganization)}</span></div>
-                        <div class="behavioral-item"><span>Respect</span><span class="behavioral-val">${getRatingText(studentBehavioralRating.respectPoliteness)}</span></div>
-                        <div class="behavioral-item"><span>Participation</span><span class="behavioral-val">${getRatingText(studentBehavioralRating.participationTeamwork)}</span></div>
-                        <div class="behavioral-item"><span>Responsibility</span><span class="behavioral-val">${getRatingText(studentBehavioralRating.responsibility)}</span></div>
-                      </div>
-                      ${behavioralInterpretation ? `<div style="text-align:center;margin-top:6px;font-size:9px;font-weight:700;color:#1e3a8a;">${behavioralInterpretation.interpretation}</div>` : ''}
-                      ` : '<div style="font-size:9px;color:#64748b;font-style:italic;">No behavioral data recorded.</div>'}
-                    </div>
-                  </div>
-                </div>
-
-                <div class="comment-section">
-                  <div class="comment-label">Principal's Comment</div>
-                  <p class="comment-text">${principalComment}</p>
-                </div>
-
-                ${report.term === 'Third Term' ? `
-                <div class="promotion-section">
-                  <div class="promotion-label">Final Decision</div>
-                  <div class="promotion-text">${getPromotionMessage(report.classId)}</div>
-                </div>
-                ` : ''}
-
-                <div class="bottom-grid">
-                  <div class="grade-key">
-                    <div class="grade-key-title">Grading Key (WAEC Standard)</div>
-                    <div class="grade-key-grid">
-                      <div><strong>A1</strong>: 75-100 Excellent</div>
-                      <div><strong>C6</strong>: 50-54 Credit</div>
-                      <div><strong>B2</strong>: 70-74 Very Good</div>
-                      <div><strong>D7</strong>: 45-49 Pass</div>
-                      <div><strong>B3</strong>: 65-69 Good</div>
-                      <div><strong>E8</strong>: 40-44 Pass</div>
-                      <div><strong>C4</strong>: 60-64 Credit</div>
-                      <div><strong>F9</strong>: 0-39 Fail</div>
-                      <div><strong>C5</strong>: 55-59 Credit</div>
-                    </div>
-                  </div>
-                  <div class="sig-section">
-                    <div style="text-align:center;">
-                      <div style="height:48px;margin-bottom:4px;display:flex;align-items:flex-end;justify-content:center;"><img src="${principalSignature || `${window.location.origin}/principal-stamp.png`}" alt="Principal Signature" style="max-height:48px;max-width:160px;" crossorigin="anonymous" /></div>
-                      <div class="sig-label">Principal</div>
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            <div style="text-align:center;margin:8px 0 20px;">
-              <button class="print-button" onclick="window.print()">Print Report Card</button>
-            </div>
-          </body>
-        </html>
-      `;
-
-      reportWindow.document.write(reportHTML);
+      if (!reportWindow) throw new Error("Allow pop-ups to view this report");
+      reportWindow.document.write(generateReportCardHtml(reportParams, reportTemplate.data.template));
       reportWindow.document.close();
-      
     } catch (error) {
       console.error("Error loading report card data:", error);
       toast({
@@ -1546,6 +1232,7 @@ export function ReportCardManagement({
   // Download the approved reports visible under the current school/class/term
   // filters. No regeneration: only official archived versions are exported.
   const handleDownloadAllA4Reports = async () => {
+    if (!reportTemplate.data || reportTemplate.isError) { toast({ title: 'Report template unavailable', variant: 'destructive' }); return; }
     if (isDownloadingA4 || !filteredReports.length) return;
     const legacy = filteredReports.filter(report => !report.issuedVersion);
     if (legacy.length) {
@@ -1588,6 +1275,7 @@ export function ReportCardManagement({
       await saveOfficialReportsAsA4Pdf(
         archived, filename,
         (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
+        reportTemplate.data.template,
       );
       toast({
         title: "A4 reports downloaded",
@@ -1626,6 +1314,7 @@ export function ReportCardManagement({
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><span className="text-sm font-semibold">Academy report template</span>{reportTemplate.isError ? <Button variant="outline" onClick={() => void reportTemplate.refetch()}>Retry template loading</Button> : reportTemplate.data ? user?.role === "admin" ? <select aria-label="Select academy report template" className="rounded border bg-background p-2 text-sm" value={reportTemplate.data.template} disabled={selectTemplate.isPending} onChange={e => selectTemplate.mutate(e.target.value)}><option value="blaq">Blaq</option><option value="classic">Classic (existing)</option></select> : <span className="text-sm">{reportTemplate.data.template === "blaq" ? "Blaq" : "Classic"}</span> : <span className="text-sm">Loading…</span>}<span className="text-xs text-muted-foreground">One selection applies to every school and report viewer.</span></div>
       {selectedClass && studentsError && <RequestError message="Report card student list could not be loaded." retry={() => void retryStudents()} />}
       <Dialog open={!!previewReport} onOpenChange={open => { if (!open && !previewDownloading) setPreviewReport(null); }}>
         <DialogContent className="w-[96vw] max-w-4xl max-h-[95dvh] flex flex-col gap-2">
@@ -1633,16 +1322,16 @@ export function ReportCardManagement({
             <DialogTitle>Official report card preview</DialogTitle>
             <DialogDescription>{previewReport?.studentName} · {previewReport?.className} · {previewReport?.term} {previewReport?.session} · Version {previewReport?.version}</DialogDescription>
           </DialogHeader>
-          {previewReport && <iframe title="Official student report card" sandbox=""
+          {previewReport && reportTemplate.data && !reportTemplate.isError && <iframe title="Official student report card" sandbox=""
             className="w-full h-[65dvh] rounded border bg-white"
-            srcDoc={generateReportCardHtml(previewReport.params).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', '')} />}
+            srcDoc={generateReportCardHtml(previewReport.params, reportTemplate.data.template).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', '')} />}
           <DialogFooter>
             <Button variant="outline" disabled={previewDownloading} onClick={() => setPreviewReport(null)}>Close</Button>
-            <Button disabled={!previewReport || previewDownloading} onClick={async () => {
-              if (!previewReport) return;
+            <Button disabled={!previewReport || previewDownloading || !reportTemplate.data || reportTemplate.isError} onClick={async () => {
+              if (!previewReport || !reportTemplate.data || reportTemplate.isError) return;
               setPreviewDownloading(true);
               try {
-                await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session);
+                await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session, undefined, reportTemplate.data.template);
               } catch (error: any) {
                 toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
               } finally { setPreviewDownloading(false); }
@@ -1667,13 +1356,13 @@ export function ReportCardManagement({
                     <p className="mt-1 break-words">{version.reason}</p>
                   </div>
                   <Button variant="outline" size="sm" onClick={async () => {
-                    if (!historyReport) return;
+                    if (!historyReport || !reportTemplate.data || reportTemplate.isError) return;
                     try {
                       const result = await apiRequest(`/api/admin/report-versions/${historyReport.id}/history/${version.id}`);
                       const win = window.open("", "_blank", "width=900,height=1100");
                       if (!win) throw new Error("Allow pop-ups to open the report");
                       win.document.open();
-                      win.document.write(generateReportCardHtml(result.version.snapshot.params));
+                      win.document.write(generateReportCardHtml(result.version.snapshot.params, reportTemplate.data.template));
                       win.document.close();
                     } catch (error: any) {
                       toast({ title: "Unable to open archived version", description: error?.message || "Please try again", variant: "destructive" });

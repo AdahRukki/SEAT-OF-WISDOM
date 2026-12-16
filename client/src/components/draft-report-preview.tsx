@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useReportTemplate } from "@/lib/use-report-template";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { generateReportCardHtml, type ReportCardParams } from "@/lib/report-card-template";
@@ -9,6 +10,7 @@ import type { Broadsheet } from "./academic-broadsheet";
 export function DraftReportPreview({ classId, term, session, initialStudentId }: {
   classId: string; term: string; session: string; initialStudentId?: string;
 }) {
+  const reportTemplate = useReportTemplate();
   const enabled = !!classId && !!term && !!session;
   const [chosenId, setChosenId] = useState(initialStudentId || "");
   const roster = useQuery<Broadsheet>({
@@ -41,13 +43,13 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
         </div>
         {student.total === null ? <p className="text-sm text-amber-600">Complete or reconcile the missing subject scores in the broadsheet before viewing this draft.</p> :
           preview.isError ? <div role="alert" className="text-sm">{preview.error instanceof Error ? preview.error.message : "Could not load report preview"} <Button variant="outline" onClick={() => void preview.refetch()}>Retry</Button></div> :
-          preview.isLoading || !preview.data ? <p>Loading report card…</p> : <>
+          reportTemplate.isError ? <div>Unable to load report template. <Button onClick={() => void reportTemplate.refetch()}>Retry</Button></div> : preview.isLoading || !preview.data || !reportTemplate.data ? <p>Loading report card…</p> : <>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted-foreground">Draft only. Missing comments, attendance or resumption date may appear blank or TBA.</span>
               <Button variant="outline" size="sm" disabled={preview.isFetching} onClick={() => void preview.refetch()}>Refresh</Button>
             </div>
             <iframe title="Draft student report card" sandbox="" className="w-full h-[78dvh] rounded border bg-white"
-              srcDoc={generateReportCardHtml(preview.data.params).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', '')} />
+              srcDoc={generateReportCardHtml(preview.data.params, reportTemplate.data.template).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', '')} />
           </>}
       </>}
     </CardContent>
