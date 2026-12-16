@@ -820,6 +820,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const [isEditStudentDialogOpen, setIsEditStudentDialogOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentWithDetails | null>(null);
   const [markStudentReturning, setMarkStudentReturning] = useState(false);
+  const [studentEditSection, setStudentEditSection] = useState<"Personal" | "Academic" | "Contact" | "Finance" | "Account">("Personal");
+  const studentEditBaseline = useRef<string>("");
   
   // Class deletion states
   const [isDeleteClassDialogOpen, setIsDeleteClassDialogOpen] = useState(false);
@@ -3001,14 +3003,13 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const openEditStudent = (student: StudentWithDetails) => {
     setEditingStudent(student);
     setMarkStudentReturning(false);
-    setStudentEditForm({
+    const form = {
       firstName: student.user?.firstName || "",
       lastName: student.user?.lastName || "",
       middleName: student.user?.middleName || "",
       email: student.user?.email || "",
       classId: student.classId || "",
       dateOfBirth: student.dateOfBirth ? new Date(student.dateOfBirth).toISOString().split('T')[0] : "",
-      age: student.age?.toString() || "",
       gender: student.gender || "",
       profileImage: student.profileImage || "",
       parentWhatsApp: student.parentWhatsapp || "",
@@ -3016,9 +3017,59 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       newPassword: "",
       isActive: student.user?.isActive ?? true,
       discount: student.discount != null ? String(student.discount) : ""
-    });
+    };
+    studentEditBaseline.current = JSON.stringify({ ...form, profileImage: undefined });
+    setStudentEditForm(form);
+    setStudentEditSection("Personal");
+    setProfileImagePreview("");
+    setShowNewPassword(false);
     setIsEditStudentDialogOpen(true);
   };
+  // Profile images are persisted by their own upload endpoint and are not draft edits.
+  const studentEditorDirty = isEditStudentDialogOpen && (markStudentReturning ||
+    JSON.stringify({ ...studentEditForm, profileImage: undefined }) !== studentEditBaseline.current);
+  const closeStudentEditor = () => {
+    if (updateStudentMutation.isPending || isUploadingProfileImage) return;
+    if (studentEditorDirty && !window.confirm("Discard unsaved student changes?")) return;
+    setIsEditStudentDialogOpen(false);
+    setProfileImagePreview("");
+    setShowNewPassword(false);
+    setStudentEditForm(prev => ({ ...prev, newPassword: "" }));
+    setEditingStudent(null);
+    setMarkStudentReturning(false);
+  };
+  const saveStudentEditor = () => {
+    if (!editingStudent || updateStudentMutation.isPending || isUploadingProfileImage || !studentEditorDirty) return;
+    if (!studentEditForm.firstName.trim() || !studentEditForm.lastName.trim()) {
+      setStudentEditSection("Personal");
+      toast({ title: "Name required", description: "Enter the surname and first name.", variant: "destructive" });
+      return;
+    }
+    if (!studentEditForm.classId) {
+      setStudentEditSection("Academic");
+      toast({ title: "Class required", description: "Select a class.", variant: "destructive" });
+      return;
+    }
+    const discount = studentEditForm.discount.trim() === "" ? 0 : Number(studentEditForm.discount);
+    if (!Number.isFinite(discount) || discount < 0) {
+      setStudentEditSection("Finance");
+      toast({ title: "Invalid discount", description: "Enter a non-negative amount.", variant: "destructive" });
+      return;
+    }
+    if (studentEditForm.newPassword.trim() && studentEditForm.newPassword.length < 6) {
+      setStudentEditSection("Account");
+      toast({ title: "Invalid password", description: "Password must be at least six characters.", variant: "destructive" });
+      return;
+    }
+    updateStudentMutation.mutate({
+      id: editingStudent.id,
+      ...studentEditForm,
+      ...(user?.role === 'admin' && markStudentReturning && editingStudent.studentType === 'new'
+        ? { studentType: 'returning', reason: 'Main Admin changed New Student to Returning (Old Student)' } : {}),
+      discount,
+    });
+  };
+
 
   // Assign subject to class (from Overview tab)
   const assignSubjectToClassMutation = useMutation({
@@ -8589,30 +8640,25 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </Dialog>
 
         {/* Edit Student Dialog */}
-        <Dialog open={isEditStudentDialogOpen} onOpenChange={setIsEditStudentDialogOpen}>
-          <DialogContent className="w-[95vw] max-w-4xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader className="text-center pb-4">
-              <DialogTitle className="text-2xl font-bold text-gray-800 dark:text-gray-200">Edit Student Profile</DialogTitle>
-              <DialogDescription className="text-gray-600 dark:text-gray-400">
-                Update student information and profile details
-              </DialogDescription>
+        <Dialog open={isEditStudentDialogOpen} onOpenChange={open => { if (!open) closeStudentEditor(); }}>
+          <DialogContent data-testid="student-edit-dialog" className="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-0 overflow-hidden border-0 p-0 sm:h-auto sm:max-h-[90dvh] sm:w-[94vw] sm:max-w-2xl sm:rounded-xl sm:border">
+            <DialogHeader className="shrink-0 border-b px-4 pb-3 pt-4 pr-12 text-left sm:px-6 sm:pr-12">
+              <DialogTitle className="text-xl font-semibold">Edit Student</DialogTitle>
+              <DialogDescription>Update student details. Save all changes when finished.</DialogDescription>
             </DialogHeader>
-            
-            <div className="space-y-8">
-              {/* Profile Image Section */}
-              <div className="flex flex-col items-center space-y-4 p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-gray-800 dark:to-gray-700 rounded-lg border">
-                <div className="relative">
-                  <Avatar className="w-32 h-32 border-4 border-white shadow-lg">
-                    <AvatarImage 
-                      src={profileImagePreview || studentEditForm.profileImage || editingStudent?.profileImage || ''} 
-                      alt={formatStudentName(studentEditForm)}
-                    />
-                    <AvatarFallback className="text-2xl font-bold bg-gradient-to-br from-blue-400 to-purple-500 text-white">
-                      {studentEditForm.firstName?.charAt(0)}{studentEditForm.lastName?.charAt(0)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="absolute -bottom-2 -right-2">
-                    <ObjectUploader
+            <div className="shrink-0 border-b px-4 py-3 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <Avatar className="h-14 w-14 shrink-0 border sm:h-16 sm:w-16">
+                  <AvatarImage src={profileImagePreview || studentEditForm.profileImage || editingStudent?.profileImage || ''} alt={formatStudentName(studentEditForm)} />
+                  <AvatarFallback className="text-lg font-semibold">{studentEditForm.lastName?.charAt(0)}{studentEditForm.firstName?.charAt(0)}</AvatarFallback>
+                </Avatar>
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-base font-semibold" data-testid="student-name-preview">{formatStudentName(studentEditForm) || "Student name"}</p>
+                  <p className="break-words text-xs text-muted-foreground">{editingStudent?.studentId} · {classes.find(c => c.id === studentEditForm.classId)?.name || editingStudent?.class?.name || "No class"}</p>
+                  <p className="break-words text-xs text-muted-foreground">{getSchoolName(classes.find(c => c.id === studentEditForm.classId)?.schoolId || editingStudent?.class?.schoolId || "")}</p>
+                  <Badge variant="outline" className="mt-1">{studentEditForm.isActive ? "Active" : "Inactive"}</Badge>
+                </div>
+                <div className={`shrink-0 ${isUploadingProfileImage || updateStudentMutation.isPending ? "pointer-events-none opacity-50" : ""}`}><ObjectUploader
                       maxNumberOfFiles={1}
                       maxFileSize={5242880}
                       onGetUploadParameters={async () => {
@@ -8664,87 +8710,75 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           }
                         }
                       }}
-                      buttonClassName="bg-blue-500 hover:bg-blue-600 text-white rounded-full p-2 shadow-lg transition-all duration-200 hover:scale-105"
+                      buttonClassName="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border bg-background px-3 text-sm font-medium hover:bg-muted"
                     >
                       {isUploadingProfileImage ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Camera className="h-4 w-4" />
+                        <><Camera className="h-4 w-4 mr-1" /> Photo</>
                       )}
-                    </ObjectUploader>
-                  </div>
-                </div>
-                <div className="text-center">
-                  <p className="text-sm font-medium text-gray-700 dark:text-gray-300">Profile Photo</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Click the camera icon to upload a new photo</p>
-                </div>
+                    </ObjectUploader></div>
               </div>
-
-              {/* Personal Information */}
-              <Card className="border-l-4 border-l-blue-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <User className="h-5 w-5 text-blue-500" />
-                    Personal Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <div className="space-y-2">
+              <p className="mt-2 text-xs text-muted-foreground">Photo changes are saved immediately.</p>
+            </div>
+            <div className="grid shrink-0 grid-cols-3 gap-1 border-b bg-muted/30 px-3 py-2 sm:grid-cols-5 sm:px-6" role="group" aria-label="Student edit sections">
+              {(["Personal", "Academic", "Contact", "Finance", "Account"] as const).map(section => (
+                <Button key={section} type="button" variant={studentEditSection === section ? "default" : "ghost"}
+                  aria-pressed={studentEditSection === section} className="min-h-11 min-w-0 px-1 text-xs sm:text-sm"
+                  data-testid={`student-edit-tab-${section.toLowerCase()}`}
+                  onClick={() => setStudentEditSection(section)} disabled={updateStudentMutation.isPending}>{section}</Button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6" data-testid="student-edit-scroll">
+              <fieldset disabled={updateStudentMutation.isPending || isUploadingProfileImage} className="min-w-0 space-y-4">
+                {studentEditSection === "Personal" && (
+                  <div className="space-y-4">
+                    {user?.role === "sub-admin" && <p className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">Changes to a student's name require Main Admin approval. Other permitted edits are saved normally.</p>}
+                    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                      <div className="space-y-2">
+                      <Label htmlFor="lastName" className="text-sm font-medium text-gray-700 dark:text-gray-300">Surname (Last Name) *</Label>
+                      <Input
+                        id="lastName"
+                        value={studentEditForm.lastName}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, lastName: e.target.value}))}
+                        placeholder="Enter last name"
+                        className="min-h-11 w-full min-w-0"
+                      />
+                    </div>
+                      <div className="space-y-2">
                       <Label htmlFor="firstName" className="text-sm font-medium text-gray-700 dark:text-gray-300">First Name *</Label>
                       <Input
                         id="firstName"
                         value={studentEditForm.firstName}
                         onChange={(e) => setStudentEditForm(prev => ({...prev, firstName: e.target.value}))}
                         placeholder="Enter first name"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
+                        className="min-h-11 w-full min-w-0"
                       />
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="lastName" className="text-sm font-medium text-gray-700 dark:text-gray-300">Last Name *</Label>
-                      <Input
-                        id="lastName"
-                        value={studentEditForm.lastName}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, lastName: e.target.value}))}
-                        placeholder="Enter last name"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <div className="space-y-2">
+                      <div className="space-y-2">
                       <Label htmlFor="middleName" className="text-sm font-medium text-gray-700 dark:text-gray-300">Middle Name</Label>
                       <Input
                         id="middleName"
                         value={studentEditForm.middleName}
                         onChange={(e) => setStudentEditForm(prev => ({...prev, middleName: e.target.value}))}
                         placeholder="Enter middle name"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
+                        className="min-h-11 w-full min-w-0"
                       />
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="email" className="text-sm font-medium text-gray-700 dark:text-gray-300">Email Address</Label>
-                      <Input
-                        id="email"
-                        type="email"
-                        value={studentEditForm.email}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, email: e.target.value}))}
-                        placeholder="Enter email address"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <div className="space-y-2">
+                      <div className="space-y-2">
                       <Label htmlFor="dateOfBirth" className="text-sm font-medium text-gray-700 dark:text-gray-300">Date of Birth</Label>
                       <Input
                         id="dateOfBirth"
                         type="date"
                         value={studentEditForm.dateOfBirth}
                         onChange={(e) => setStudentEditForm(prev => ({...prev, dateOfBirth: e.target.value}))}
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
+                        className="min-h-11 w-full min-w-0"
                       />
                     </div>
-                    <div className="space-y-2">
+                      <div className="space-y-2">
                       <Label htmlFor="gender" className="text-sm font-medium text-gray-700 dark:text-gray-300">Gender</Label>
                       <Select value={studentEditForm.gender} onValueChange={(value) => setStudentEditForm(prev => ({...prev, gender: value}))}>
-                        <SelectTrigger className="transition-all duration-200 focus:ring-2 focus:ring-blue-500">
+                        <SelectTrigger className="min-h-11 w-full min-w-0">
                           <SelectValue placeholder="Select gender" />
                         </SelectTrigger>
                         <SelectContent>
@@ -8754,23 +8788,17 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </SelectContent>
                       </Select>
                     </div>
+                    </div>
                   </div>
-                </CardContent>
-              </Card>
-
-              {/* Academic Information */}
-              <Card className="border-l-4 border-l-green-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <GraduationCap className="h-5 w-5 text-green-500" />
-                    Academic Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-2">
+                )}
+                {studentEditSection === "Academic" && (
+                  <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                    <div className="space-y-2"><Label>Student ID</Label><Input readOnly value={editingStudent?.studentId || ""} className="min-h-11 bg-muted/40" /></div>
+                    <div className="space-y-2"><Label>School</Label><Input readOnly value={getSchoolName(classes.find(c => c.id === studentEditForm.classId)?.schoolId || editingStudent?.class?.schoolId || "")} className="min-h-11 bg-muted/40" /></div>
+                    <div className="space-y-2">
                     <Label htmlFor="classId" className="text-sm font-medium text-gray-700 dark:text-gray-300">Class *</Label>
                     <Select value={studentEditForm.classId} onValueChange={(value) => setStudentEditForm(prev => ({...prev, classId: value}))}>
-                      <SelectTrigger className="transition-all duration-200 focus:ring-2 focus:ring-green-500">
+                      <SelectTrigger className="min-h-11 w-full min-w-0">
                         <SelectValue placeholder="Select class" />
                       </SelectTrigger>
                       <SelectContent>
@@ -8782,112 +8810,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       </SelectContent>
                     </Select>
                   </div>
-                </CardContent>
-              </Card>
-
-              {/* Security Information */}
-              <Card className="border-l-4 border-l-orange-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <Shield className="h-5 w-5 text-orange-500" />
-                    Security & Status Settings
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="newPassword" className="text-sm font-medium text-gray-700 dark:text-gray-300">New Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="newPassword"
-                        type={showNewPassword ? "text" : "password"}
-                        value={studentEditForm.newPassword}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, newPassword: e.target.value}))}
-                        placeholder="Enter new password (leave blank to keep current)"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-orange-500 pr-10"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                        onClick={() => setShowNewPassword(!showNewPassword)}
-                      >
-                        {showNewPassword ? (
-                          <EyeOff className="h-4 w-4 text-gray-400" />
-                        ) : (
-                          <Eye className="h-4 w-4 text-gray-400" />
-                        )}
-                      </Button>
-                    </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Leave blank to keep the current password unchanged
-                    </p>
-                  </div>
-                  
-                  {user?.role === 'admin' && (
-                  <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
-                    <div className="space-y-0.5">
-                      <Label htmlFor="isActive" className="text-sm font-medium text-gray-700 dark:text-gray-300">Student Status</Label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
-                        {studentEditForm.isActive ? "Active - Student can access the system" : "Inactive - Student is no longer in school"}
-                      </p>
-                    </div>
-                    <Switch
-                      id="isActive"
-                      checked={studentEditForm.isActive}
-                      onCheckedChange={(checked) => setStudentEditForm(prev => ({...prev, isActive: checked}))}
-                      data-testid="switch-student-active"
-                    />
-                  </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              {/* Contact Information */}
-              <Card className="border-l-4 border-l-purple-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <Phone className="h-5 w-5 text-purple-500" />
-                    Contact Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="parentWhatsApp" className="text-sm font-medium text-gray-700 dark:text-gray-300">Parent WhatsApp *</Label>
-                      <Input
-                        id="parentWhatsApp"
-                        value={studentEditForm.parentWhatsApp}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, parentWhatsApp: e.target.value}))}
-                        placeholder="Enter parent WhatsApp number"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-purple-500"
-                        required
-                      />
-                    </div>
-                    <div className="md:col-span-2 space-y-2">
-                      <Label htmlFor="address" className="text-sm font-medium text-gray-700 dark:text-gray-300">Home Address</Label>
-                      <Textarea
-                        id="address"
-                        value={studentEditForm.address}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, address: e.target.value}))}
-                        placeholder="Enter complete home address"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-purple-500 min-h-[80px]"
-                      />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Financial Information */}
-              <Card className="border-l-4 border-l-emerald-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <DollarSign className="h-5 w-5 text-emerald-500" />
-                    Financial Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {user?.role === 'admin' && (
+                    <div className="space-y-2"><Label>Student type</Label><Input readOnly value={markStudentReturning || editingStudent?.studentType !== "new" ? "Returning (Old Student)" : "New Student"} className="min-h-11 bg-muted/40" /></div>
+                    <div className="sm:col-span-2">{user?.role === 'admin' && (
                     <div className="mb-5 space-y-2">
                       <p className="text-sm font-medium">Student type: {editingStudent?.studentType === 'new' ? 'New Student' : 'Returning (Old Student)'}</p>
                       {editingStudent?.studentType === 'new' && (
@@ -8904,9 +8828,48 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </>
                       )}
                     </div>
-                  )}
-
-                  <div className="space-y-2 max-w-xs">
+                  )}</div>
+                  </div>
+                )}
+                {studentEditSection === "Contact" && (
+                  <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="parentWhatsApp" className="text-sm font-medium text-gray-700 dark:text-gray-300">Parent WhatsApp *</Label>
+                      <Input
+                        id="parentWhatsApp"
+                        type="tel"
+                        inputMode="tel"
+                        value={studentEditForm.parentWhatsApp}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, parentWhatsApp: e.target.value}))}
+                        placeholder="Enter parent WhatsApp number"
+                        className="min-h-11 w-full min-w-0"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="email" className="text-sm font-medium text-gray-700 dark:text-gray-300">Email Address</Label>
+                      <Input
+                        id="email"
+                        type="email"
+                        value={studentEditForm.email}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, email: e.target.value}))}
+                        placeholder="Enter email address"
+                        className="min-h-11 w-full min-w-0"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-2">
+                      <Label htmlFor="address" className="text-sm font-medium text-gray-700 dark:text-gray-300">Home Address</Label>
+                      <Textarea
+                        id="address"
+                        value={studentEditForm.address}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, address: e.target.value}))}
+                        placeholder="Enter complete home address"
+                        className="min-h-11 w-full min-w-0 min-h-[80px]"
+                      />
+                    </div>
+                  </div>
+                )}
+                {studentEditSection === "Finance" && <div className="space-y-3"><div className="space-y-2">
                     <Label htmlFor="discount" className="text-sm font-medium text-gray-700 dark:text-gray-300">Tuition Discount (₦)</Label>
                     <Input
                       id="discount"
@@ -8916,58 +8879,75 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       value={studentEditForm.discount}
                       onChange={(e) => setStudentEditForm(prev => ({...prev, discount: e.target.value}))}
                       placeholder="0"
-                      className="transition-all duration-200 focus:ring-2 focus:ring-emerald-500"
+                      className="min-h-11 w-full min-w-0"
                       data-testid="input-student-discount"
                     />
                     <p className="text-xs text-muted-foreground">
                       Fixed amount deducted from this student's tuition every term. Leave as 0 if no discount applies.
                     </p>
+                  </div></div>}
+                {studentEditSection === "Account" && (
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                    <Label htmlFor="newPassword" className="text-sm font-medium text-gray-700 dark:text-gray-300">New Password</Label>
+                    <div className="relative">
+                      <Input
+                        id="newPassword"
+                        autoComplete="new-password"
+                        type={showNewPassword ? "text" : "password"}
+                        value={studentEditForm.newPassword}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, newPassword: e.target.value}))}
+                        placeholder="Enter new password"
+                        className="min-h-11 w-full min-w-0 pr-10"
+                      />
+                      <Button
+                        type="button"
+                        aria-label={showNewPassword ? "Hide password" : "Show password"}
+                        variant="ghost"
+                        size="sm"
+                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
+                        onClick={() => setShowNewPassword(!showNewPassword)}
+                      >
+                        {showNewPassword ? (
+                          <EyeOff className="h-4 w-4 text-gray-400" />
+                        ) : (
+                          <Eye className="h-4 w-4 text-gray-400" />
+                        )}
+                      </Button>
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Leave blank to keep the current password unchanged
+                    </p>
                   </div>
-                </CardContent>
-              </Card>
-            </div>
-            
-            {/* Action Buttons */}
-            <div className="flex flex-col sm:flex-row justify-between gap-3 pt-6 border-t">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setIsEditStudentDialogOpen(false);
-                  setProfileImagePreview("");
-                  setStudentEditForm(prev => ({...prev, newPassword: ""}));
-                }}
-                className="transition-all duration-200 hover:bg-gray-50 dark:hover:bg-gray-800"
-              >
-                <X className="h-4 w-4 mr-2" />
-                Cancel
-              </Button>
-              <Button
-                onClick={() => {
-                  if (editingStudent) {
-                    updateStudentMutation.mutate({
-                      id: editingStudent.id,
-                      ...studentEditForm,
-                      ...(user?.role === 'admin' && markStudentReturning && editingStudent.studentType === 'new'
-                        ? { studentType: 'returning', reason: 'Main Admin changed New Student to Returning (Old Student)' } : {}),
-                      discount: studentEditForm.discount === "" ? 0 : parseFloat(studentEditForm.discount)
-                    });
-                  }
-                }}
-                disabled={updateStudentMutation.isPending || !editingStudent}
-                className="bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white transition-all duration-200 transform hover:scale-105"
-              >
-                {updateStudentMutation.isPending ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Updating...
-                  </>
-                ) : (
-                  <>
-                    <Save className="h-4 w-4 mr-2" />
-                    Update Student
-                  </>
+                    {user?.role === 'admin' && (
+                  <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="isActive" className="text-sm font-medium text-gray-700 dark:text-gray-300">Student Status</Label>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        {studentEditForm.isActive ? "Active - Student can access the system" : "Inactive - Student cannot access the portal"}
+                      </p>
+                    </div>
+                    <Switch
+                      id="isActive"
+                      checked={studentEditForm.isActive}
+                      onCheckedChange={(checked) => setStudentEditForm(prev => ({...prev, isActive: checked}))}
+                      data-testid="switch-student-active"
+                    />
+                  </div>
+                  )}
+                    {user?.role !== "admin" && <p className="text-sm text-muted-foreground">Only the Main Admin can change the student's account status.</p>}
+                  </div>
                 )}
-              </Button>
+              </fieldset>
+            </div>
+            <div className="shrink-0 space-y-2 border-t bg-background px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-6" data-testid="student-edit-footer">
+              {studentEditorDirty && <p className="text-xs text-muted-foreground" aria-live="polite">Unsaved changes</p>}
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" className="min-h-11 flex-1" disabled={updateStudentMutation.isPending || isUploadingProfileImage} onClick={closeStudentEditor}>Cancel</Button>
+                <Button type="button" className="min-h-11 flex-[2]" data-testid="button-save-student-edit" disabled={updateStudentMutation.isPending || isUploadingProfileImage || !editingStudent || !studentEditorDirty} onClick={saveStudentEditor}>
+                  {updateStudentMutation.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving…</> : <><Save className="mr-2 h-4 w-4" /> Save Changes</>}
+                </Button>
+              </div>
             </div>
           </DialogContent>
         </Dialog>
