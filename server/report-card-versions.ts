@@ -1,3 +1,4 @@
+import type { ReportTemplateId } from "@shared/report-templates";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
@@ -23,7 +24,7 @@ export class ReportIssueError extends Error {
 
 export async function buildIssuedReport(params: {
   studentId: string; classId: string; term: string; session: string;
-}, options: { preview?: boolean; legacy?: boolean } = {}): Promise<IssuedReportPayload> {
+}, options: { preview?: boolean; legacy?: boolean; templateId?: ReportTemplateId } = {}): Promise<IssuedReportPayload> {
   const { studentId, classId, term, session } = params;
   const publication = await storage.getPublishedScoreInfo(classId, term, session);
   if (!publication && !options.preview) throw new ReportIssueError("Publish the class scores before issuing a report");
@@ -175,6 +176,7 @@ export async function buildIssuedReport(params: {
   return {
     totalScore, averageScore, assessmentIds,
     params: {
+      ...(options.templateId ? { templateId: options.templateId } : {}),
       studentName: [identity.user.firstName, identity.user.middleName, identity.user.lastName].filter(Boolean).join(" "),
       studentId: identity.student.studentId,
       className: identity.cls.name,

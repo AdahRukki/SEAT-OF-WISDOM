@@ -1,3 +1,4 @@
+import { isReportTemplateId, reportTemplateId } from "@shared/report-templates";
 import { loadPreservedSubjectReport } from "./report-subject-history";
 import { registerSubjectManagementRoutes } from "./subject-management-routes";
 import { summarizeTuition, summarizeTuitionByClass } from "../shared/tuition-summary";
@@ -4258,13 +4259,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const setting = await storage.getSetting('report_template_selection');
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ template: setting?.value === 'classic' ? 'classic' : 'blaq' });
+      res.json({ template: reportTemplateId(setting?.value) });
     } catch (error) { res.status(500).json({ error: 'Unable to load report template selection' }); }
   });
   app.put('/api/report-template/selection', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { template } = req.body;
-      if (template !== 'blaq' && template !== 'classic') return res.status(400).json({ error: 'Unknown report template' });
+      if (!isReportTemplateId(template)) return res.status(400).json({ error: 'Unknown report template' });
       await storage.setSetting('report_template_selection', template);
       await logActivity(req, { action: 'update_report_template', entityType: 'school', schoolId: null, newData: { template } });
       res.json({ template });
@@ -5550,11 +5551,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: "Class is outside your school" });
 
+      const requestedTemplate = req.body.templateId;
+      if (requestedTemplate !== undefined && !isReportTemplateId(requestedTemplate)) {
+        return res.status(400).json({ error: "Unknown report template" });
+      }
+      const templateId = reportTemplateId(requestedTemplate, reportTemplateId((await storage.getSetting("report_template_selection"))?.value));
       const alreadyGenerated = await storage.hasGeneratedReportCard(studentId, classId, term, session);
-      // Issuing a new report requires approved, complete, already published scores.
-      // Repeating Generate MUST NOT resnapshot edits to an already issued report.
+      // Repeating Generate MUST NOT resnapshot scores or change an issued report's template.
       const payload = !alreadyGenerated
-        ? await buildIssuedReport({ studentId, classId, term, session }) : null;
+        ? await buildIssuedReport({ studentId, classId, term, session }, { templateId }) : null;
       const [studentRecord, cls] = await Promise.all([
         db.select({ student: students, user: users }).from(students)
           .innerJoin(users, eq(students.userId, users.id)).where(eq(students.id, studentId)).limit(1),
@@ -5577,7 +5582,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         entityType: 'report_card',
         entityId: (reportCard as any)?.id,
         schoolId: reportClass?.schoolId ?? undefined,
-        newData: { studentId, classId, term, session, versioned: !alreadyGenerated },
+        newData: { studentId, classId, term, session, versioned: !alreadyGenerated, ...(alreadyGenerated ? {} : { templateId }) },
       });
 
       // Notify the student their report card is ready (only on first generation
@@ -5640,7 +5645,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (await findCurrentIssuedVersion(report.id)) return res.status(409).json({ error: "This report already has an issued version" });
       const payload = await buildIssuedReport({
         studentId: report.studentId, classId: report.classId, term: report.term, session: report.session,
-      });
+      }, { templateId: reportTemplateId((await storage.getSetting("report_template_selection"))?.value) });
       const issued = await issueReportVersion({
         reportCardId: report.id, payload, actorId: actor.id,
         revision: false,
@@ -5691,9 +5696,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!prior) return res.status(409).json({
         error: "This is a legacy report without an official original snapshot; it cannot be revised until manually reconciled.",
       });
+      const priorParams = (prior.snapshot as { params?: { templateId?: unknown } })?.params;
       const payload = await buildIssuedReport({
         studentId: report.studentId, classId: report.classId, term: report.term, session: report.session,
-      });
+      }, { templateId: reportTemplateId(priorParams?.templateId) });
       const version = await issueReportVersion({
         reportCardId: report.id, payload, actorId: actor.id,
         reason: parsed.data.reason, revision: true,

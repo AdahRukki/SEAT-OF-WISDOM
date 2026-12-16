@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { useReportTemplate } from "@/lib/use-report-template";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import type { ReportCardParams } from "@/lib/report-card-template";
+import type { ReportCardParams, ReportTemplateId } from "@/lib/report-card-template";
 import { ReportPreviewFrame } from "./report-preview-frame";
 import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-controls";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -12,10 +11,9 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Button } from "@/components/ui/button";
 import type { Broadsheet } from "./academic-broadsheet";
 
-export function DraftReportPreview({ classId, term, session, initialStudentId }: {
-  classId: string; term: string; session: string; initialStudentId?: string;
+export function DraftReportPreview({ classId, term, session, initialStudentId, templateId }: {
+  classId: string; term: string; session: string; initialStudentId?: string; templateId: ReportTemplateId;
 }) {
-  const reportTemplate = useReportTemplate();
   const { toast } = useToast();
   const [focused, setFocused] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -37,14 +35,14 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
     staleTime: 0, refetchOnMount: "always",
   });
   const downloadDraft = async () => {
-    if (!student || !preview.data || preview.isFetching || !reportTemplate.data || reportTemplate.isError || downloading) return;
+    if (!student || !preview.data || preview.isFetching || downloading) return;
     setDownloading(true);
     try {
       const params = preview.data.params;
       await saveOfficialReportsAsA4Pdf([{
         reportId: studentId, studentName: params.studentName, className: params.className,
         term: params.term, session: params.session, version: 0, params,
-      }], "Draft_Report_" + params.studentName + "_" + params.term + "_" + params.session, undefined, reportTemplate.data.template);
+      }], "Draft_Report_" + params.studentName + "_" + params.term + "_" + params.session, undefined, templateId);
     } catch (error: any) {
       toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
     } finally { setDownloading(false); }
@@ -54,7 +52,7 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
     {!enabled ? <p>Choose a class, term and session.</p> : roster.isError ? <div>Could not load class roster. <Button onClick={() => void roster.refetch()} variant="outline">Retry</Button></div> : roster.isLoading ? <p>Loading students…</p> : !student ? <p>No students found for this period.</p> : <>
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <ReportPreviewNavigator students={rows.map(row => ({id: row.studentId, label: row.name + " (" + row.displayId + ")"}))} selectedId={studentId} onSelect={setChosenId} disabled={downloading} />
-        <ReportPreviewActions focused={focused} onToggleFocus={() => setFocused(!focused)} onDownload={() => void downloadDraft()} downloading={downloading} downloadDisabled={student.total === null || !preview.data || preview.isFetching || preview.isError || !reportTemplate.data || reportTemplate.isError} />
+        <ReportPreviewActions focused={focused} onToggleFocus={() => setFocused(!focused)} onDownload={() => void downloadDraft()} downloading={downloading} downloadDisabled={student.total === null || !preview.data || preview.isFetching || preview.isError} />
       </div>
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">Draft preview only — downloading does not publish or generate an official report.</span>
@@ -62,9 +60,8 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
       </div>
       {student.total === null ? <p className="text-sm text-amber-600">Complete or reconcile the missing subject scores in the broadsheet before viewing this draft.</p> :
         preview.isError ? <div role="alert" className="text-sm">{preview.error instanceof Error ? preview.error.message : "Could not load report preview"} <Button variant="outline" onClick={() => void preview.refetch()}>Retry</Button></div> :
-        reportTemplate.isError ? <div>Unable to load report template. <Button onClick={() => void reportTemplate.refetch()}>Retry</Button></div> :
-        preview.isLoading || !preview.data || !reportTemplate.data ? <p>Loading report card…</p> :
-        <ReportPreviewFrame title="Draft student report card" params={preview.data.params} template={reportTemplate.data.template} className={focused ? "w-full min-h-0 flex-1 rounded border bg-white" : "w-full h-[78dvh] rounded border bg-white"} />}
+        preview.isLoading || !preview.data ? <p>Loading report card…</p> :
+        <ReportPreviewFrame title="Draft student report card" params={preview.data.params} template={templateId} className={focused ? "w-full min-h-0 flex-1 rounded border bg-white" : "w-full h-[78dvh] rounded border bg-white"} />}
     </>}
   </div>;
 

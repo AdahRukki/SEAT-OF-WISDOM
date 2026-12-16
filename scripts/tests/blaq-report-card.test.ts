@@ -47,7 +47,6 @@ test("server checks the report source under the school lock and all active viewe
   assert.ok(fn.includes("Complete the school's bulk promotion before advancing the session"));
   for (const path of ["client/src/components/report-card-management.tsx", "client/src/components/draft-report-preview.tsx", "client/src/pages/student-dashboard.tsx", "client/src/pages/teacher-dashboard.tsx"]) {
     const source = readFileSync(path, "utf8");
-    assert.match(source, /useReportTemplate\(\)/);
     assert.match(source, /ReportPreviewFrame/);
   }
 });
@@ -78,4 +77,22 @@ test("preview and PDF export resolve the same logo and admin preview keeps navig
     assert.match(code, /h-\[100dvh\]/);
     assert.match(code, /saveOfficialReportsAsA4Pdf/);
   }
+});
+
+test("issued template ID overrides a later selection", () => {
+  for (const template of ["bloom", "crest", "blaq", "classic"] as const) {
+    const html = generateReportCardHtml({ ...params, templateId: template }, template === "classic" ? "bloom" : "classic");
+    assert.ok(html.includes('data-template="' + template + '"'));
+  }
+  for (const template of ["bloom", "crest"] as const) {
+    const html = generateReportCardHtml({ ...params, gender: "N/A", ageDisplay: "N/A", classPosition: 3 }, template);
+    assert.match(html, /Test &amp; Student/);
+    assert.match(html, />Good</);
+    assert.match(html, /PRIMARY SCHOOL REPORT CARD/);
+    assert.ok(!html.includes("<span>Age</span>") && !html.includes("<span>Gender</span>") && !html.includes("Class position"));
+    assert.ok(!html.includes("<script>alert"));
+  }
+  const routes = readFileSync("server/routes.ts", "utf8");
+  assert.ok(routes.includes("buildIssuedReport({ studentId, classId, term, session }, { templateId })"));
+  assert.ok(routes.includes("reportTemplateId(priorParams?.templateId)"));
 });

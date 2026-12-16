@@ -26,7 +26,6 @@ import { apiRequest } from "@/lib/queryClient";
 import type { StudentWithDetails, Assessment, Subject, Class } from "@shared/schema";
 import { changePasswordSchema, calculateGrade } from "@shared/schema";
 import { ReportPreviewFrame } from "@/components/report-preview-frame";
-import { useReportTemplate } from "@/lib/use-report-template";
 import { saveOfficialReportsAsA4Pdf } from "@/lib/bulk-report-pdf";
 import type { z } from "zod";
 
@@ -45,7 +44,6 @@ export default function StudentDashboard() {
   const { logoUrl: currentLogoUrl } = useLogo();
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const reportTemplate = useReportTemplate();
   const [selectedTerm, setSelectedTerm] = useState("");
   const [selectedSession, setSelectedSession] = useState("");
   const [selectedClass, setSelectedClass] = useState("");
@@ -1021,10 +1019,10 @@ export default function StudentDashboard() {
   };
 
   const handlePrintDetailedReport = async () => {
-    if (!reportTemplate.data || reportTemplate.isError || !reportPayload) { toast({ title: "Report unavailable", variant: "destructive" }); return; }
+    if (!reportPayload) { toast({ title: "Report unavailable", variant: "destructive" }); return; }
     const params = reportPayload.params;
     try {
-      await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, reportTemplate.data.template);
+      await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, "blaq");
       toast({ title: "Report card downloaded" });
     } catch (error: any) { toast({ title: "Report download failed", description: error?.message || "Try again", variant: "destructive" }); }
   };
@@ -1320,7 +1318,6 @@ export default function StudentDashboard() {
                         Ask the school if an archived copy is required.
                       </p>
                     )}
-                    {reportTemplate.isError && <RequestError message="The academy report template could not be loaded." retry={() => void reportTemplate.refetch()} />}
                     {/* Subject Scores List - Compact */}
                     <div className="space-y-2 mb-4">
                       {shownSubjectRows.map((assessment, idx) => {
@@ -1365,7 +1362,7 @@ export default function StudentDashboard() {
                         size="sm"
                         variant="outline"
                         className="flex-1 text-xs sm:text-sm"
-                        disabled={!reportPayload || !reportTemplate.data || reportTemplate.isError}
+                        disabled={!reportPayload}
                         data-testid="button-view-full-report"
                       >
                         <Eye className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
@@ -1376,7 +1373,7 @@ export default function StudentDashboard() {
                         onClick={handlePrintDetailedReport}
                         size="sm"
                         className="flex-1 text-xs sm:text-sm"
-                        disabled={!reportPayload || !reportTemplate.data || reportTemplate.isError}
+                        disabled={!reportPayload}
                         data-testid="button-download-report-card"
                       >
                         <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
@@ -1918,9 +1915,9 @@ export default function StudentDashboard() {
         <DialogContent className="flex h-[100dvh] w-[100vw] max-w-none flex-col gap-2 overflow-hidden rounded-none p-3 sm:rounded-none sm:p-4">
           <DialogHeader className="shrink-0 pr-9">
             <DialogTitle>Report Card Preview</DialogTitle>
-            <div className="flex"><Button size="sm" onClick={() => void handlePrintDetailedReport()} disabled={!reportPayload || !reportTemplate.data || reportTemplate.isError}><Download className="h-4 w-4 mr-2" />Download PDF</Button></div>
+            <div className="flex"><Button size="sm" onClick={() => void handlePrintDetailedReport()} disabled={!reportPayload}><Download className="h-4 w-4 mr-2" />Download PDF</Button></div>
           </DialogHeader>
-          {showReportDialog && reportPayload && reportTemplate.data && !reportTemplate.isError && <ReportPreviewFrame title="Report Card Preview" params={reportPayload.params} template={reportTemplate.data.template} className="w-full min-h-0 flex-1 bg-white rounded border" />}
+          {showReportDialog && reportPayload && <ReportPreviewFrame title="Report Card Preview" params={reportPayload.params} template={"blaq"} className="w-full min-h-0 flex-1 bg-white rounded border" />}
         </DialogContent>
       </Dialog>
 
