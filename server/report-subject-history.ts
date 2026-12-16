@@ -37,7 +37,7 @@ export async function loadPreservedSubjectReport(classId: string, session: strin
       scores: row.scores.map((a: any) => ({
         id: a.id, studentId: a.student_id, classId: a.class_id, subjectId: a.subject_id,
         session: a.session, term: a.term, firstCA: a.first_ca, secondCA: a.second_ca,
-        exam: a.exam, total: a.total, grade: a.grade, remark: a.remark,
+        exam: a.exam, confirmedZeroMask: a.confirmed_zero_mask ?? null, total: a.total, grade: a.grade, remark: a.remark,
         createdAt: a.created_at ? new Date(a.created_at) : null,
         updatedAt: a.updated_at ? new Date(a.updated_at) : null,
         subject: subject(a.subject),
