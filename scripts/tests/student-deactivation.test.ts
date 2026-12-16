@@ -23,8 +23,9 @@ test('batch deactivation is scoped, atomic, audited, idempotent and preserves st
       const [s]=await db.insert(schema.students).values({userId:u.id,classId,studentId:crypto.randomUUID(),parentWhatsapp:'123'}).returning(); return s;
     };
     const a=await create('a'), b=await create('a'), foreign=await create('b');
-    await assert.rejects(deactivateStudents(db,{...actor,role:'teacher'},{classId:'a',studentIds:[a.id]}),/access required/);
-    await assert.rejects(deactivateStudents(db,{...actor,role:'sub-admin',schoolId:other,permissions:['tab_students']},{classId:'a',studentIds:[a.id]}),/outside/);
+    await assert.rejects(deactivateStudents(db,{...actor,role:'teacher'},{classId:'a',studentIds:[a.id]}),/Only the Main Admin/);
+    await assert.rejects(deactivateStudents(db,{...actor,role:'sub-admin',schoolId:other,permissions:['tab_students']},{classId:'a',studentIds:[a.id]}),/Only the Main Admin/);
+    await assert.rejects(deactivateStudents(db,{...actor,role:'sub-admin',permissions:['tab_students','students_delete']},{classId:'a',studentIds:[a.id]}),/Only the Main Admin/);
     await assert.rejects(deactivateStudents(db,actor,{classId:'a',studentIds:[a.id,foreign.id]}),/no longer/);
     assert.equal((await db.select().from(schema.users)).every(u=>u.isActive),true);
     const before=await db.select().from(schema.students);

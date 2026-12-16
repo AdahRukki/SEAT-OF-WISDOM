@@ -29,7 +29,6 @@ export const TAB_PERMISSIONS: PermissionDef[] = [
 
 // Granular feature toggles nested within tabs.
 export const FEATURE_PERMISSIONS: PermissionDef[] = [
-  { key: "students_delete", label: "Delete student", group: "Students" },
   { key: "students_view_graduated", label: "Graduated Students card", group: "Students" },
   { key: "students_view_withdrawn", label: "Inactive/Withdrawn Students card", group: "Students" },
   { key: "finance_total_revenue", label: "Total Revenue card", group: "Finance" },
@@ -73,10 +72,10 @@ export function getEffectivePermissions(
   role: string | undefined | null,
   permissions: string[] | null | undefined,
 ): string[] {
-  if (role === "admin") return ALL_PERMISSION_KEYS;
+  if (role === "admin") return [...ALL_PERMISSION_KEYS, "students_delete"];
   if (role === "teacher") return (permissions ?? []).filter(key => TEACHER_PERMISSION_KEYS.includes(key));
   if (role !== "sub-admin") return [];
-  return permissions == null ? DEFAULT_SUB_ADMIN_PERMISSIONS : permissions;
+  return (permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS).filter(key => key !== "students_delete");
 }
 
 export function hasPermission(
@@ -97,12 +96,12 @@ export function validatePermissions(permissions: unknown): string[] {
   if (!Array.isArray(permissions)) {
     throw new Error("Permissions must be an array");
   }
-  const invalid = permissions.filter((p) => typeof p !== "string" || !ALL_PERMISSION_KEYS.includes(p));
+  const invalid = permissions.filter((p) => typeof p !== "string" || (!ALL_PERMISSION_KEYS.includes(p) && p !== "students_delete"));
   if (invalid.length > 0) {
     throw new Error(`Invalid permission key(s): ${invalid.join(", ")}`);
   }
   if (!hasAnyTabPermission(permissions)) {
     throw new Error("At least one tab must remain enabled");
   }
-  return Array.from(new Set(permissions));
+  return Array.from(new Set(permissions.filter(p => p !== "students_delete")));
 }
