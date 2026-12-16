@@ -73,6 +73,7 @@ import {
   studentReportComments,
   attendance as attendanceProgressTable,
   nonAcademicRatings as ratingProgressTable,
+  updateNonAcademicRatingSchema,
   classSubjects,
   classSubjectSessionSettings,
   calculateGrade,
@@ -3815,11 +3816,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/admin/non-academic-ratings', authenticate, requireRatingsAccess, async (req, res) => {
     try {
       const user = (req as any).user;
-      let ratingData = req.body;
+      const input = updateNonAcademicRatingSchema.extend({
+        studentId: z.string().uuid(),
+        classId: z.string().min(1).max(50),
+        term: z.enum(['First Term', 'Second Term', 'Third Term']),
+        session: z.string().regex(/^\d{4}\/\d{4}$/),
+      }).safeParse(req.body);
+      if (!input.success) return res.status(400).json({ error: 'Provide all five ratings as whole numbers between 2 and 5 and a valid academic period' });
+      const ratingData = input.data;
       if (user.role === 'teacher') {
-        const input = z.object({ studentId: z.string().uuid(), classId: z.string().min(1).max(50), term: z.enum(['First Term', 'Second Term', 'Third Term']), session: z.string().regex(/^\d{4}\/\d{4}$/), attendancePunctuality: z.number().int().min(1).max(5), neatnessOrganization: z.number().int().min(1).max(5), respectPoliteness: z.number().int().min(1).max(5), participationTeamwork: z.number().int().min(1).max(5), responsibility: z.number().int().min(1).max(5) }).safeParse(req.body);
-        if (!input.success) return res.status(400).json({ error: 'Provide all five ratings between 1 and 5 and a valid academic period' });
-        ratingData = input.data;
         if (!(await canTeacherAccessClassPeriod(user, ratingData.classId, ratingData.term, ratingData.session, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
         const roster = await storage.getStudentsByClass(ratingData.classId);
         if (!roster.some(student => student.id === ratingData.studentId)) return res.status(403).json({ error: 'Student is not in your assigned class' });

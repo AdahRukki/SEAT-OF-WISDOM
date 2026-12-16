@@ -1189,11 +1189,11 @@ export const updateNonAcademicRatingSchema = z.object({
   classId: z.string(),
   term: z.string(),
   session: z.string(),
-  attendancePunctuality: z.number().min(1).max(5),
-  neatnessOrganization: z.number().min(1).max(5),
-  respectPoliteness: z.number().min(1).max(5),
-  participationTeamwork: z.number().min(1).max(5),
-  responsibility: z.number().min(1).max(5),
+  attendancePunctuality: z.number().int().min(2).max(5),
+  neatnessOrganization: z.number().int().min(2).max(5),
+  respectPoliteness: z.number().int().min(2).max(5),
+  participationTeamwork: z.number().int().min(2).max(5),
+  responsibility: z.number().int().min(2).max(5),
 });
 
 // Calendar event validation
