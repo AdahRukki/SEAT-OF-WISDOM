@@ -2,7 +2,8 @@ export { getBehavioralInterpretationText } from "@shared/report-behavior";
 import { normalizeReportRating } from "@shared/report-behavior";
 export { getPrincipalComment } from "@shared/report-principal-comment";
 import { calculateGrade, getRatingText } from "@shared/schema";
-export type ReportTemplateId = "blaq" | "classic";
+import { reportTemplateId, type ReportTemplateId } from "@shared/report-templates";
+export type { ReportTemplateId } from "@shared/report-templates";
 export const DEFAULT_REPORT_LOGO = "/academy-logo.png";
 
 export function hasStudentDetail(value: string | null | undefined): boolean {
@@ -40,6 +41,7 @@ export interface ReportSubjectRow {
 }
 
 export interface ReportCardParams {
+  templateId?: ReportTemplateId;
   studentName: string;
   studentId: string;
   className: string;
@@ -83,7 +85,9 @@ export function positionSuffix(pos: number | null | undefined): string {
 
 
 export function generateReportCardHtml(params: ReportCardParams, template: ReportTemplateId = 'blaq'): string {
-  return template === 'classic' ? generateClassicReport(params) : generateBlaqReport(params);
+  const selected = reportTemplateId(params.templateId, template);
+  if (selected === "bloom" || selected === "crest") return generateMonoReport(params, selected);
+  return selected === "classic" ? generateClassicReport(params) : generateBlaqReport(params);
 }
 
 function generateClassicReport(params: ReportCardParams): string {
@@ -312,4 +316,98 @@ function generateBlaqReport(p: ReportCardParams): string {
   '<div class="split"><section>'+head('Performance summary')+'<table>'+pair('Total score',total+' / '+p.subjects.length*100)+pair('Average score',avg.toFixed(1)+'%')+pair('Overall grade',grade.grade)+pair('Overall remark',grade.remark) +'</table></section><section>'+head('Behavioural assessment')+'<table>'+ratings.map(([n,v])=>pair(n,getRatingText(normalizeReportRating(v)))).join('')+'</table></section></div>'+
   '<div class="comments"><section>'+head("Teacher’s comment")+'<p>'+escape(p.teacherComment||'—')+'</p></section><section>'+head("Principal’s comment")+'<p>'+escape(p.principalComment||'—')+'</p></section><section>'+head(p.term==='Third Term'?'Promotion decision':'Next term begins')+'<p class="decision">'+escape(p.term==='Third Term'?p.promotionText||'Pending':date)+'</p></section></div>'+
   '<section class="key">'+head('Grading key')+'<table><tr>'+bands.map(([lo,hi])=>'<th>'+lo+'–'+hi+'</th>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).grade)+'</td>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).remark)+'</td>').join('')+'</tr></table></section><div class="signatures"><div><div class="sig">'+(sig?'<img src="'+sig+'" alt="Principal signature">':'')+'</div><div class="siglabel">Principal</div></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
+}
+
+/** Both monochrome designs use identical archived academic data. */
+function generateMonoReport(p: ReportCardParams, template: "bloom" | "crest"): string {
+  const e = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } as Record<string, string>)[ch]);
+  const image = (v?: string | null) => e(safeReportImageUrl(v));
+  const logo = image(p.logoUrl) || image(DEFAULT_REPORT_LOGO);
+  const photo = image(p.studentPhotoUrl);
+  const signature = image(p.principalSignatureUrl || "/principal-stamp.png");
+  const total = p.subjects.reduce((sum, subject) => sum + subject.total, 0);
+  const average = p.subjects.length ? total / p.subjects.length : 0;
+  const grade = calculateGrade(average);
+  const attendance = p.attendanceDays;
+  const nextDate = p.nextTermDate && !isNaN(Date.parse(p.nextTermDate)) ? new Date(p.nextTermDate).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "TBA";
+  const ratings: [string, number | null | undefined][] = [
+    ["Punctuality", p.behavioralRating?.attendancePunctuality],
+    ["Neatness / Organisation", p.behavioralRating?.neatnessOrganization],
+    ["Respect / Politeness", p.behavioralRating?.respectPoliteness],
+    ["Participation / Teamwork", p.behavioralRating?.participationTeamwork],
+    ["Responsibility", p.behavioralRating?.responsibility],
+  ];
+  const stats = p.subjects.some(s => s.classAverage != null || s.position != null);
+  const rows = p.subjects.map((s, i) => "<tr>" + [i + 1, s.name, s.firstCA, s.secondCA, s.exam, s.total, s.grade, s.remark, ...(stats ? [s.classAverage ?? "—", positionSuffix(s.position)] : [])].map((v,j) => '<td class="' + (j === 1 ? "mono-subject" : j === 5 ? "mono-score" : "") + '">' + e(v) + "</td>").join("") + "</tr>").join("");
+  const detail = (label: string, value: unknown) => '<div class="mono-detail"><span>' + e(label) + '</span><strong>' + e(value) + '</strong></div>';
+  const heading = (label: string) => '<h2>' + e(label) + '</h2>';
+  const sectionTitle = /(?:primary|basic|pri\b)/i.test(p.className) ? "PRIMARY SCHOOL REPORT CARD" : /(?:nursery|kindergarten|\bkg\b|play)/i.test(p.className) ? "EARLY YEARS REPORT CARD" : "STUDENT REPORT CARD";
+  const bands = [[75,100],[70,74],[65,69],[60,64],[55,59],[50,54],[45,49],[40,44],[0,39]];
+  const css = `
+    @page{size:A4;margin:7mm}
+    .mono-report,.mono-report *{box-sizing:border-box}
+    .mono-report{width:760px;max-width:100%;margin:10px auto;padding:18px;background:#fff;color:#111;border:1.5px solid #222;font:11px/1.3 Arial,sans-serif}
+    .mono-report img{filter:grayscale(1)}
+    .mono-report .mono-header{display:flex;align-items:center;gap:12px;text-align:center;padding:5px 0 10px;border-bottom:2px solid #222}
+    .mono-report .mono-header img{width:70px;height:70px;object-fit:contain;flex:none}
+    .mono-report .mono-school{flex:1}
+    .mono-report h1{font-size:26px;letter-spacing:.3px;line-height:1.1;margin:0 0 5px;font-weight:800}
+    .mono-report p{margin:4px 0;overflow-wrap:anywhere}
+    .mono-report .mono-title{text-align:center;margin:12px 0 10px;padding:6px 10px}
+    .mono-report .mono-title strong{font-size:21px;display:block;letter-spacing:.5px}
+    .mono-report .mono-title span{display:block;font-size:10px;font-weight:600}
+    .mono-report .mono-identity{display:flex;border:1px solid #555;border-radius:5px;padding:8px;gap:10px}
+    .mono-report .mono-photo{width:65px;height:78px;object-fit:cover;border:1px solid #777}
+    .mono-report .mono-details{display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px 12px;flex:1;min-width:0}
+    .mono-report .mono-detail{min-width:0;overflow-wrap:anywhere}
+    .mono-report .mono-detail span{display:block;text-transform:uppercase;font-size:8px;letter-spacing:.4px;color:#333}
+    .mono-report .mono-detail strong{font-size:12px}
+    .mono-report .mono-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:9px 0}
+    .mono-report .mono-metric{border:1px solid #555;border-radius:5px;text-align:center;padding:7px 3px}
+    .mono-report .mono-metric span{display:block;font-size:9px;text-transform:uppercase;letter-spacing:.5px}
+    .mono-report .mono-metric strong{display:block;font-size:22px;line-height:1.15}
+    .mono-report .mono-metric small{font-size:9px}
+    .mono-report h2{font-size:12px;letter-spacing:.4px;margin:0 0 5px;text-transform:uppercase;font-weight:700}
+    .mono-report table{border-collapse:collapse;width:100%;font-size:10px}
+    .mono-report th,.mono-report td{border:1px solid #777;padding:4px 3px;text-align:center;overflow-wrap:anywhere}
+    .mono-report th{background:#e5e5e5;color:#111;font-weight:700}
+    .mono-report .mono-subject{text-align:left;min-width:80px}
+    .mono-report .mono-score{font-weight:bold}
+    .mono-report .mono-panels{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px}
+    .mono-report .mono-panel{border:1px solid #555;border-radius:4px;padding:7px;min-width:0}
+    .mono-report .mono-panel h2{border-bottom:1px solid #555;padding-bottom:4px}
+    .mono-report .mono-rating{display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid #ddd}
+    .mono-report .mono-rating:last-child{border:0}
+    .mono-report .mono-comments p{margin:2px 0 6px;line-height:1.35}
+    .mono-report .mono-decision{margin-top:9px;border:1px solid #555;padding:6px 8px;text-align:center}
+    .mono-report .mono-footer{display:grid;grid-template-columns:3fr 1fr;gap:15px;align-items:end;margin-top:12px}
+    .mono-report .mono-key{font-size:8px;line-height:1.6}
+    .mono-report .mono-sign{text-align:center}
+    .mono-report .mono-sign img{display:block;max-width:120px;max-height:37px;margin:auto;object-fit:contain}
+    .mono-report .mono-sign strong{display:block;border-top:1px solid #555;padding-top:3px;font-size:9px}
+    .mono-report.mono-compact{padding:12px}
+    .mono-report.mono-compact td,.mono-report.mono-compact th{padding:2px;font-size:9px}
+    .mono-report.mono-crest{position:relative;border:4px double #222;padding:17px}
+    .mono-report.mono-crest::before,.mono-report.mono-crest::after{content:"";position:absolute;width:25px;height:25px;border-color:#222;border-style:solid;pointer-events:none}
+    .mono-report.mono-crest::before{top:5px;left:5px;border-width:2px 0 0 2px;border-radius:8px 0 0 0}
+    .mono-report.mono-crest::after{bottom:5px;right:5px;border-width:0 2px 2px 0;border-radius:0 0 8px 0}
+    .mono-report.mono-crest .mono-header{border-bottom:3px double #222}
+    .mono-report.mono-crest h1,.mono-report.mono-crest .mono-title strong,.mono-report.mono-crest h2{font-family:Georgia,"Times New Roman",serif}
+    .mono-report.mono-crest .mono-title{border:3px double #333;border-radius:24px 4px 24px 4px;max-width:94%;margin:11px auto}
+    .mono-report.mono-crest .mono-title strong{letter-spacing:1px}
+    .mono-report.mono-crest .mono-identity,.mono-report.mono-crest .mono-panel{border-radius:12px 2px 12px 2px}
+    .mono-report.mono-crest .mono-metric{border:3px double #555;border-radius:40% 40% 12px 12px;padding:9px 3px}
+    .mono-report.mono-crest h2::before{content:"◆";font-size:8px;margin-right:6px}
+    .mono-report.mono-crest .mono-decision{border:3px double #555;border-radius:12px 2px 12px 2px}
+    @media print{.mono-report{margin:0;box-shadow:none;max-width:100%;print-color-adjust:exact;-webkit-print-color-adjust:exact}.mono-report section,.mono-report .mono-panels{break-inside:avoid}.print-button{display:none}}
+  `;
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + e(p.studentName) + ' — Report card</title><style>' + css + '</style></head><body style="margin:0;background:#eee"><div class="report-card mono-report mono-' + template + (p.subjects.length > 12 ? " mono-compact" : "") + '" data-template="' + template + '">'
+    + '<header class="mono-header"><img src="' + logo + '" alt="School logo"><div class="mono-school"><h1>SEAT OF WISDOM ACADEMY</h1><p>' + e(p.schoolAddress || "Asaba, Delta State") + '</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header>'
+    + '<div class="mono-title"><strong>' + sectionTitle + '</strong><span>' + e(p.term.toUpperCase()) + ' · ' + e(p.session) + ' SESSION</span></div>'
+    + '<div class="mono-identity">' + (photo ? '<img class="mono-photo" src="' + photo + '" alt="Student photograph">' : '') + '<div class="mono-details">' + detail("Student name", p.studentName) + detail("Student ID", p.studentId) + detail("Class", p.className) + (hasStudentDetail(p.gender) ? detail("Gender", p.gender) : '') + (hasStudentAge(p.ageDisplay) ? detail("Age", p.ageDisplay) : '') + '</div></div>'
+    + '<div class="mono-metrics"><div class="mono-metric"><span>Average score</span><strong>' + average.toFixed(1) + '%</strong><small>Total: ' + total + ' / ' + p.subjects.length * 100 + '</small></div><div class="mono-metric"><span>Overall grade</span><strong>' + e(grade.grade) + '</strong><small>' + e(grade.remark) + '</small></div><div class="mono-metric"><span>Attendance</span><strong>' + (attendance ? attendance.present + ' / ' + attendance.total : '—') + '</strong><small>' + (attendance ? 'Absent: ' + Math.max(0, attendance.total - attendance.present) : 'Not recorded') + '</small></div></div>'
+    + '<section>' + heading("Academic performance") + '<table><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th>' + (stats ? '<th>Subject avg.</th><th>Position</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></section>'
+    + '<div class="mono-panels"><section class="mono-panel">' + heading("Behavioural assessment") + ratings.map(([n,v]) => '<div class="mono-rating"><span>' + e(n) + '</span><strong>' + e(getRatingText(normalizeReportRating(v))) + '</strong></div>').join("") + '</section><section class="mono-panel mono-comments">' + heading("Comments") + '<strong>Class teacher</strong><p>' + e(p.teacherComment || '—') + '</p><strong>Principal</strong><p>' + e(p.principalComment || '—') + '</p></section></div>'
+    + '<div class="mono-decision"><strong>' + (p.term === "Third Term" ? "Promotion decision: " : "Next term begins: ") + '</strong>' + e(p.term === "Third Term" ? p.promotionText || "Pending" : nextDate) + '</div>'
+    + '<div class="mono-footer"><div class="mono-key"><strong>GRADING KEY</strong><br>' + bands.map(([lo,hi]) => e(calculateGrade(lo).grade) + ": " + lo + "–" + hi).join(" · ") + '</div><div class="mono-sign">' + (signature ? '<img src="' + signature + '" alt="Principal signature">' : '') + '<strong>Principal</strong></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
 }
