@@ -12,7 +12,7 @@ import { registerAnalyticsRoutes } from './analytics-routes';
 import { studentStatusEvents, studentPopulationSnapshots } from '@shared/schema';
 import { formatStudentName } from "../shared/student-name";
 import { SCORE_FIELDS, isRecordedScore, completionPercent } from "../shared/score-completion";
-import { progressCount, countRecordedStudents, validRecordedAttendance, type AssessmentProgressReport } from "../shared/assessment-progress";
+import { progressCount, countRecordedStudents, validRecordedAttendance, validRecordedRating, type AssessmentProgressReport } from "../shared/assessment-progress";
 import { issueStudentReceipts, ReceiptError } from "./payment-receipts";
 import { recordPaymentBatch, PaymentBatchError } from "./payment-batch";
 import { getLedgerPayments } from "./ledger-payments";
@@ -72,6 +72,7 @@ import {
   studentSubjectRegistrations,
   studentReportComments,
   attendance as attendanceProgressTable,
+  nonAcademicRatings as ratingProgressTable,
   classSubjects,
   classSubjectSessionSettings,
   calculateGrade,
@@ -2866,12 +2867,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return res.status(400).json({ error: 'Select a valid term and session' });
     }
     try {
-      const [schoolRows, classRows, setting, attendanceRows, commentRows] = await Promise.all([
+      const [schoolRows, classRows, setting, attendanceRows, commentRows, ratingRows] = await Promise.all([
         storage.getAllSchools(),
         db.select({ id: classes.id, name: classes.name, schoolId: classes.schoolId, sortOrder: classes.sortOrder, ignoreAttendance: classes.ignoreAttendance }).from(classes),
         storage.getSetting(attendanceTotalKey(term, session)),
         db.select({ classId: attendanceProgressTable.classId, studentId: attendanceProgressTable.studentId, totalDays: attendanceProgressTable.totalDays, presentDays: attendanceProgressTable.presentDays, absentDays: attendanceProgressTable.absentDays }).from(attendanceProgressTable).where(and(eq(attendanceProgressTable.term, term), eq(attendanceProgressTable.session, session))),
         db.select({ classId: studentReportComments.classId, studentId: studentReportComments.studentId, teacherCommentId: studentReportComments.teacherCommentId }).from(studentReportComments).where(and(eq(studentReportComments.term, term), eq(studentReportComments.session, session))),
+        db.select({ classId: ratingProgressTable.classId, studentId: ratingProgressTable.studentId, attendancePunctuality: ratingProgressTable.attendancePunctuality, neatnessOrganization: ratingProgressTable.neatnessOrganization, respectPoliteness: ratingProgressTable.respectPoliteness, participationTeamwork: ratingProgressTable.participationTeamwork, responsibility: ratingProgressTable.responsibility }).from(ratingProgressTable).where(and(eq(ratingProgressTable.term, term), eq(ratingProgressTable.session, session))),
       ]);
       const totalSchoolDays = readAttendanceTotal(setting?.value);
       const report: AssessmentProgressReport = { term, session, totalSchoolDays, generatedAt: '', schools: [] };
@@ -2881,7 +2883,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const schoolClasses = classRows.filter(cls => cls.schoolId === school.id)
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
         const branch: AssessmentProgressReport['schools'][number] = { schoolId: school.id, schoolName: school.name, classes: [] };
-        // Keep DB load bounded and reuse exactly the same roster for all three metrics.
+        // Keep DB load bounded and reuse exactly the same roster for all four metrics.
         for (let i = 0; i < schoolClasses.length; i += 3) {
           const batch = await Promise.all(schoolClasses.slice(i, i + 3).map(async cls => {
             const roster = historical ? await storage.getStudentsByClassTermSession(cls.id, term, session) : await storage.getStudentsByClass(cls.id);
@@ -2892,6 +2894,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               scores: progressCount(score.savedRecords, score.expectedRecords),
               attendance: cls.ignoreAttendance ? null : countRecordedStudents(ids, attendanceRows.filter(row => row.classId === cls.id), row => validRecordedAttendance(row, totalSchoolDays)),
               comments: countRecordedStudents(ids, commentRows.filter(row => row.classId === cls.id), row => !!row.teacherCommentId && !!validateReportCommentId(row.teacherCommentId, classCode, 'teacher')),
+              ratings: countRecordedStudents(ids, ratingRows.filter(row => row.classId === cls.id), validRecordedRating),
               commentLibraryAvailable: getReportCommentOptions(classCode, 'teacher').length > 0,
             };
           }));
