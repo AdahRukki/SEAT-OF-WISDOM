@@ -2889,7 +2889,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const updateStudentMutation = useMutation({
     mutationFn: async (studentData: { id: string; [key: string]: any }) => {
       // Convert date string to Date object if provided
-      const processedData = { ...studentData };
+      const { newPassword, ...processedData } = studentData;
       if (user?.role !== 'admin') { delete processedData.isActive; delete processedData.status; }
       if (processedData.dateOfBirth && typeof processedData.dateOfBirth === 'string') {
         processedData.dateOfBirth = new Date(processedData.dateOfBirth);
@@ -2908,11 +2908,11 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       });
       
       // If new password is provided, update the user's password
-      if (processedData.newPassword && processedData.newPassword.trim() !== '') {
+      if (typeof newPassword === 'string' && newPassword.trim() !== '') {
         const student = response; // The response contains the updated student
         await apiRequest(`/api/admin/users/${student.userId}`, {
           method: 'PATCH',
-          body: { password: processedData.newPassword }
+          body: { password: newPassword }
         });
       }
       
@@ -3056,17 +3056,26 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       toast({ title: "Invalid discount", description: "Enter a non-negative amount.", variant: "destructive" });
       return;
     }
+    if (studentEditForm.newPassword.trim() && user?.role !== 'admin' && !perm('tab_users')) {
+      setStudentEditSection("Account");
+      toast({ title: "Password change requires Users access", variant: "destructive" });
+      return;
+    }
     if (studentEditForm.newPassword.trim() && studentEditForm.newPassword.length < 6) {
       setStudentEditSection("Account");
       toast({ title: "Invalid password", description: "Password must be at least six characters.", variant: "destructive" });
       return;
     }
+    const baseline = JSON.parse(studentEditBaseline.current) as Partial<typeof studentEditForm>;
+    const changedFields = Object.fromEntries(Object.entries(studentEditForm).filter(([key, value]) =>
+      key !== "profileImage" && key !== "discount" && value !== baseline[key as keyof typeof studentEditForm]
+    ));
     updateStudentMutation.mutate({
       id: editingStudent.id,
-      ...studentEditForm,
+      ...changedFields,
       ...(user?.role === 'admin' && markStudentReturning && editingStudent.studentType === 'new'
         ? { studentType: 'returning', reason: 'Main Admin changed New Student to Returning (Old Student)' } : {}),
-      discount,
+      ...(studentEditForm.discount !== baseline.discount ? { discount } : {}),
     });
   };
 
@@ -8888,7 +8897,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </div></div>}
                 {studentEditSection === "Account" && (
                   <div className="space-y-4">
-                    <div className="space-y-2">
+                    {(user?.role === "admin" || perm("tab_users")) && <div className="space-y-2">
                     <Label htmlFor="newPassword" className="text-sm font-medium text-gray-700 dark:text-gray-300">New Password</Label>
                     <div className="relative">
                       <Input
@@ -8918,7 +8927,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     <p className="text-xs text-gray-500 dark:text-gray-400">
                       Leave blank to keep the current password unchanged
                     </p>
-                  </div>
+                  </div>}
                     {user?.role === 'admin' && (
                   <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
                     <div className="space-y-0.5">
