@@ -3,6 +3,29 @@ import { normalizeReportRating } from "@shared/report-behavior";
 export { getPrincipalComment } from "@shared/report-principal-comment";
 import { calculateGrade, getRatingText } from "@shared/schema";
 export type ReportTemplateId = "blaq" | "classic";
+export const DEFAULT_REPORT_LOGO = "/academy-logo.png";
+
+export function hasStudentDetail(value: string | null | undefined): boolean {
+  const text = String(value ?? "").trim();
+  return !!text && !/^(?:n\/?a|none|null|undefined|unknown|not (?:available|specified|set|recorded)|[-—–]+)$/i.test(text);
+}
+
+export function hasStudentAge(value: string | null | undefined): boolean {
+  if (!hasStudentDetail(value)) return false;
+  return /^\d+(?:\.\d+)?(?:\s*(?:yrs?\.?|years?(?: old)?))?$/i.test(String(value).trim());
+}
+
+// Only raster image data URLs are accepted; other URLs must be HTTP(S).
+function safeReportImageUrl(value: string | null | undefined): string {
+  if (!value) return "";
+  if (/^data:image\/(?:png|jpeg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/i.test(value)) return value;
+  try {
+    const origin = typeof window === "undefined" ? "https://seatofwisdomacademy.com" : window.location.origin;
+    const url = new URL(value, origin);
+    return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+  } catch { return ""; }
+}
+
 
 export interface ReportSubjectRow {
   name: string;
@@ -84,10 +107,7 @@ function generateClassicReport(params: ReportCardParams): string {
 
   // Report HTML is written into a fresh window/print context where relative
   // URLs may not resolve — always use absolute URLs for images.
-  const absUrl = (u: string | null | undefined) => {
-    if (!u) return '';
-    try { const url = new URL(u, window.location.origin); return ['http:', 'https:'].includes(url.protocol) ? safeComment(url.href) : ''; } catch { return ''; }
-  };
+  const absUrl = (u: string | null | undefined) => safeComment(safeReportImageUrl(u));
 
   const nextTermDisplay = nextTermDate
     ? new Date(nextTermDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -144,7 +164,7 @@ function generateClassicReport(params: ReportCardParams): string {
     ${behavioralInterpretation ? `<div style="text-align:center;margin-top:6px;font-size:9px;font-weight:700;color:#1e3a8a;">${safeComment(behavioralInterpretation)}</div>` : ''}
   `;
 
-  const signatureHtml = `<div style="height:48px;margin-bottom:4px;display:flex;align-items:flex-end;justify-content:center;"><img src="${absUrl(principalSignatureUrl || '/principal-stamp.png')}" alt="Principal Signature" style="max-height:48px;max-width:160px;" crossorigin="anonymous" /></div>`;
+  const signatureHtml = `<div style="height:48px;margin-bottom:4px;display:flex;align-items:flex-end;justify-content:center;"><img src="${absUrl(principalSignatureUrl || '/principal-stamp.png')}" alt="Principal Signature" style="max-height:48px;max-width:160px;" /></div>`;
 
   return `<!DOCTYPE html>
 <html>
@@ -170,7 +190,7 @@ function generateClassicReport(params: ReportCardParams): string {
     <div class="report-card" data-template="classic">
 
       <div style="background:linear-gradient(to right,#1e3a8a,#1d4ed8,#1e3a8a);padding:28px 28px 22px 28px;display:flex;align-items:center;gap:20px;border-bottom:4px solid #d4af37;color:white;">
-        <img src="${absUrl(logoUrl || '/assets/academy-logo.png')}" alt="School Logo" style="width:80px;height:80px;border-radius:50%;border:3px solid #d4af37;background:white;object-fit:cover;flex-shrink:0;" crossorigin="anonymous" />
+        <img src="${absUrl(logoUrl) || absUrl(DEFAULT_REPORT_LOGO)}" alt="School Logo" style="width:80px;height:80px;border-radius:50%;border:3px solid #d4af37;background:white;object-fit:cover;flex-shrink:0;" />
         <div style="flex:1;text-align:center;">
           <div style="font-family:'Playfair Display',serif;font-size:22px;font-weight:700;letter-spacing:1px;margin-bottom:3px;">SEAT OF WISDOM ACADEMY</div>
           <div style="font-size:9px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:#d4af37;margin-bottom:3px;">Pre-Nursery, Nursery, Primary &amp; Secondary</div>
@@ -186,8 +206,8 @@ function generateClassicReport(params: ReportCardParams): string {
         <div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Student Name</span><span style="font-family:'Playfair Display',serif;font-size:12px;font-weight:600;color:#0f172a;">${safeComment(studentName)}</span></div>
         <div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Student ID</span><span style="font-size:12px;font-weight:600;color:#0f172a;font-variant-numeric:tabular-nums;">${safeComment(studentId)}</span></div>
         <div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Class</span><span style="font-size:12px;font-weight:600;color:#0f172a;">${safeComment(className)}</span></div>
-        <div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Gender</span><span style="font-size:12px;font-weight:600;color:#0f172a;">${safeComment(gender || 'N/A')}</span></div>
-        <div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Age</span><span style="font-size:12px;font-weight:600;color:#0f172a;">${safeComment(ageDisplay)}</span></div>
+        ${hasStudentDetail(gender) ? `<div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Gender</span><span style="font-size:12px;font-weight:600;color:#0f172a;">${safeComment(gender)}</span></div>` : ''}
+        ${hasStudentAge(ageDisplay) ? `<div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Age</span><span style="font-size:12px;font-weight:600;color:#0f172a;">${safeComment(ageDisplay)}</span></div>` : ''}
         <div><span style="font-size:8px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#1e3a8a;display:block;margin-bottom:2px;">Next Term Begins</span><span style="font-size:12px;font-weight:600;color:#0f172a;">${nextTermDisplay}</span></div>
       </div>
 
@@ -272,10 +292,7 @@ function generateClassicReport(params: ReportCardParams): string {
 
 function generateBlaqReport(p: ReportCardParams): string {
   const escape = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'} as Record<string,string>)[c]);
-  const img = (v?: string | null) => {
-    if (!v) return '';
-    try { const u = new URL(v, window.location.origin); return ['http:', 'https:'].includes(u.protocol) ? escape(u.href) : ''; } catch { return ''; }
-  };
+  const img = (v?: string | null) => escape(safeReportImageUrl(v));
   const total = p.subjects.reduce((s, r) => s + r.total, 0);
   const avg = p.subjects.length ? total / p.subjects.length : 0;
   const grade = calculateGrade(avg), a = p.attendanceDays;
@@ -285,14 +302,14 @@ function generateBlaqReport(p: ReportCardParams): string {
   const ratings: [string, number | null | undefined][] = [['Punctuality',p.behavioralRating?.attendancePunctuality],['Neatness / Organisation',p.behavioralRating?.neatnessOrganization],['Respect / Politeness',p.behavioralRating?.respectPoliteness],['Participation / Teamwork',p.behavioralRating?.participationTeamwork],['Responsibility',p.behavioralRating?.responsibility]];
   const bands = [[75,100],[70,74],[65,69],[60,64],[55,59],[50,54],[45,49],[40,44],[0,39]];
   const rows = p.subjects.map((r,i) => '<tr>'+[i+1,r.name,r.firstCA,r.secondCA,r.exam,r.total,r.grade,r.remark,r.classAverage??'—',positionSuffix(r.position)].map((v,j)=>'<td'+(j===1?' class="subject"':'')+'>'+escape(v)+'</td>').join('')+'</tr>').join('');
-  const logo=img(p.logoUrl||'/assets/academy-logo.png'), photo=img(p.studentPhotoUrl), sig=img(p.principalSignatureUrl||"/principal-stamp.png");
+  const logo=img(p.logoUrl)||img(DEFAULT_REPORT_LOGO), photo=img(p.studentPhotoUrl), sig=img(p.principalSignatureUrl||"/principal-stamp.png");
   const rate=a&&a.total>0 ? (100*a.present/a.total).toFixed(1)+'%' : '—';
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+escape(p.studentName)+' — Report Card</title><style>'+
-  '@page{size:A4;margin:7mm}*{box-sizing:border-box}body{margin:0;background:#f1f2f4;color:#111b2a;font:12px Arial,sans-serif}.report-card{width:760px;max-width:100%;margin:10px auto;background:white;border:2px solid #101f35;padding:13px;box-shadow:0 2px 12px #0002}.blaq-header{display:flex;gap:12px;align-items:center;text-align:center;border-bottom:3px solid #cba442;padding-bottom:8px}.blaq-header img{width:83px;height:83px;object-fit:contain}.blaq-header div{flex:1}.blaq-header h1{font:bold 27px Georgia,serif;margin:0 0 4px;color:#101f35}.blaq-header p{margin:4px 0}.gold{background:#e7c46c;padding:4px;font-weight:bold}.banner{text-align:center;background:#101f35;color:#fff;border:2px solid #cba442;margin:8px 0;font:bold 22px Georgia,serif;padding:6px}.period{display:flex;justify-content:space-between;background:#e7e9ec;font-weight:bold;padding:6px;gap:8px}.split{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.identity{display:flex;gap:8px;align-items:center}.identity img{width:80px;height:96px;object-fit:cover;border:1px solid #101f35}.identity>div{flex:1;min-width:0}section{min-width:0;border:1px solid #101f35;border-radius:5px;overflow:hidden;margin:0}h2{font:bold 13px Georgia,serif;text-transform:uppercase;margin:0;padding:5px 7px;background:#101f35;color:#fff}table{border-collapse:collapse;width:100%;table-layout:auto;font-size:10px}td,th{border:1px solid #a2a8af;padding:4px 5px;vertical-align:middle}th{text-align:left;background:#eef0f2}.academic{margin-top:8px}.academic table{text-align:center;font-size:10px}.academic th{text-align:center}.academic .subject{text-align:left;min-width:100px}.academic tr:nth-child(even) td{background:#f4f5f6}.comments{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}.comments p{margin:7px;line-height:1.35;overflow-wrap:anywhere}.decision{background:#fff3ce;font-weight:bold;text-align:center}.key{margin-top:8px}.key table{text-align:center;font-size:8px}.signatures{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:center;margin-top:14px;font-size:10px}.sig{height:35px;display:flex;align-items:flex-end;justify-content:center}.sig img{max-height:35px;max-width:110px}.siglabel{border-top:1px solid #101f35;padding-top:4px}.print-button{display:block;margin:10px auto;padding:10px 20px;background:#101f35;color:white;border:0;border-radius:4px}.compact td,.compact th{padding:2px 4px;font-size:9px}@media print{*{print-color-adjust:exact;-webkit-print-color-adjust:exact}body{background:white}.report-card{margin:0;max-width:100%;width:100%;box-shadow:none}.print-button{display:none}section{break-inside:avoid}}'+
-  '</style></head><body><div class="report-card'+(p.subjects.length>12?' compact':'')+'" data-template="blaq"><header class="blaq-header">'+(logo?'<img crossorigin="anonymous" src="'+logo+'" alt="School logo">':'')+'<div><h1>SEAT OF WISDOM ACADEMY</h1><p>'+escape(p.schoolAddress||'Asaba, Delta State')+'</p><p class="gold">NURSERY &nbsp; | &nbsp; PRIMARY &nbsp; | &nbsp; SECONDARY</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header><div class="banner">STUDENT REPORT CARD</div><div class="period"><span>ACADEMIC SESSION: '+escape(p.session)+'</span><span>TERM: '+escape(p.term.toUpperCase())+'</span></div>'+
-  '<div class="split"><section>'+head('Student information')+'<div class="identity">'+(photo?'<img crossorigin="anonymous" src="'+photo+'" alt="Student photograph">':'')+'<div><table>'+pair('Name',p.studentName)+pair('Student ID',p.studentId)+pair('Class',p.className)+pair('Gender',p.gender)+pair('Age',p.ageDisplay)+'</table></div></div></section><section>'+head('Attendance')+'<table>'+pair('Days in term',a?.total??'—')+pair('Days present',a?.present??'—')+pair('Days absent',a?Math.max(0,a.total-a.present):'—')+pair('Attendance rate',rate)+'</table></section></div>'+
+  '@page{size:A4;margin:7mm}*{box-sizing:border-box}body{margin:0;background:#f1f2f4;color:#111b2a;font:12px Arial,sans-serif}.report-card{width:760px;max-width:100%;margin:10px auto;background:white;border:2px solid #101f35;padding:13px;box-shadow:0 2px 12px #0002}.blaq-header{display:flex;gap:12px;align-items:center;text-align:center;border-bottom:3px solid #cba442;padding-bottom:8px}.blaq-header img{width:83px;height:83px;object-fit:contain}.blaq-header div{flex:1}.blaq-header h1{font:bold 27px Georgia,serif;margin:0 0 4px;color:#101f35}.blaq-header p{margin:4px 0}.gold{background:#e7c46c;padding:4px;font-weight:bold}.banner{text-align:center;background:#101f35;color:#fff;border:2px solid #cba442;margin:8px 0;font:bold 22px Georgia,serif;padding:6px}.period{display:flex;justify-content:space-between;background:#e7e9ec;font-weight:bold;padding:6px;gap:8px}.split{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.identity{display:flex;gap:8px;align-items:center}.identity img{width:80px;height:96px;object-fit:cover;border:1px solid #101f35}.identity>div{flex:1;min-width:0}section{min-width:0;border:1px solid #101f35;border-radius:5px;overflow:hidden;margin:0}h2{font:bold 13px Georgia,serif;text-transform:uppercase;margin:0;padding:5px 7px;background:#101f35;color:#fff}table{border-collapse:collapse;width:100%;table-layout:auto;font-size:10px}td,th{border:1px solid #a2a8af;padding:4px 5px;vertical-align:middle}th{text-align:left;background:#eef0f2}.academic{margin-top:8px}.academic table{text-align:center;font-size:10px}.academic th{text-align:center}.academic .subject{text-align:left;min-width:100px}.academic tr:nth-child(even) td{background:#f4f5f6}.comments{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}.comments p{margin:7px;line-height:1.35;overflow-wrap:anywhere}.decision{background:#fff3ce;font-weight:bold;text-align:center}.key{margin-top:8px}.key table{text-align:center;font-size:8px}.signatures{display:flex;justify-content:flex-end;text-align:center;margin-top:12px;font-size:10px}.signatures>div{width:180px;max-width:45%}.sig{height:35px;display:flex;align-items:flex-end;justify-content:center}.sig img{max-height:35px;max-width:110px}.siglabel{border-top:1px solid #101f35;padding-top:4px}.print-button{display:block;margin:10px auto;padding:10px 20px;background:#101f35;color:white;border:0;border-radius:4px}.compact td,.compact th{padding:2px 4px;font-size:9px}@media print{*{print-color-adjust:exact;-webkit-print-color-adjust:exact}body{background:white}.report-card{margin:0;max-width:100%;width:100%;box-shadow:none}.print-button{display:none}section{break-inside:avoid}}'+
+  '</style></head><body><div class="report-card'+(p.subjects.length>12?' compact':'')+'" data-template="blaq"><header class="blaq-header">'+(logo?'<img src="'+logo+'" alt="School logo">':'')+'<div><h1>SEAT OF WISDOM ACADEMY</h1><p>'+escape(p.schoolAddress||'Asaba, Delta State')+'</p><p class="gold">NURSERY &nbsp; | &nbsp; PRIMARY &nbsp; | &nbsp; SECONDARY</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header><div class="banner">STUDENT REPORT CARD</div><div class="period"><span>ACADEMIC SESSION: '+escape(p.session)+'</span><span>TERM: '+escape(p.term.toUpperCase())+'</span></div>'+
+  '<div class="split"><section>'+head('Student information')+'<div class="identity">'+(photo?'<img src="'+photo+'" alt="Student photograph">':'')+'<div><table>'+pair('Name',p.studentName)+pair('Student ID',p.studentId)+pair('Class',p.className)+(hasStudentDetail(p.gender)?pair('Gender',p.gender):'')+(hasStudentAge(p.ageDisplay)?pair('Age',p.ageDisplay):'')+'</table></div></div></section><section>'+head('Attendance')+'<table>'+pair('Days in term',a?.total??'—')+pair('Days present',a?.present??'—')+pair('Days absent',a?Math.max(0,a.total-a.present):'—')+pair('Attendance rate',rate)+'</table></section></div>'+
   '<section class="academic">'+head('Academic performance')+'<table><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th><th>Subject avg.</th><th>Position</th></tr></thead><tbody>'+rows+'</tbody></table></section>'+
-  '<div class="split"><section>'+head('Performance summary')+'<table>'+pair('Total score',total+' / '+p.subjects.length*100)+pair('Average score',avg.toFixed(1)+'%')+pair('Overall grade',grade.grade)+pair('Overall remark',grade.remark)+(p.classPosition?pair('Class position',positionSuffix(p.classPosition)+(p.classSize?' of '+p.classSize:'')):'')+'</table></section><section>'+head('Behavioural assessment')+'<table>'+ratings.map(([n,v])=>pair(n,getRatingText(normalizeReportRating(v)))).join('')+'</table></section></div>'+
+  '<div class="split"><section>'+head('Performance summary')+'<table>'+pair('Total score',total+' / '+p.subjects.length*100)+pair('Average score',avg.toFixed(1)+'%')+pair('Overall grade',grade.grade)+pair('Overall remark',grade.remark) +'</table></section><section>'+head('Behavioural assessment')+'<table>'+ratings.map(([n,v])=>pair(n,getRatingText(normalizeReportRating(v)))).join('')+'</table></section></div>'+
   '<div class="comments"><section>'+head("Teacher’s comment")+'<p>'+escape(p.teacherComment||'—')+'</p></section><section>'+head("Principal’s comment")+'<p>'+escape(p.principalComment||'—')+'</p></section><section>'+head(p.term==='Third Term'?'Promotion decision':'Next term begins')+'<p class="decision">'+escape(p.term==='Third Term'?p.promotionText||'Pending':date)+'</p></section></div>'+
-  '<section class="key">'+head('Grading key')+'<table><tr>'+bands.map(([lo,hi])=>'<th>'+lo+'–'+hi+'</th>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).grade)+'</td>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).remark)+'</td>').join('')+'</tr></table></section><div class="signatures"><div><div class="sig"></div><div class="siglabel">Class teacher / Date</div></div><div><div class="sig">'+(sig?'<img crossorigin="anonymous" src="'+sig+'" alt="Principal signature">':'')+'</div><div class="siglabel">Principal / Date</div></div><div><div class="sig"></div><div class="siglabel">Parent / Guardian</div></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
+  '<section class="key">'+head('Grading key')+'<table><tr>'+bands.map(([lo,hi])=>'<th>'+lo+'–'+hi+'</th>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).grade)+'</td>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).remark)+'</td>').join('')+'</tr></table></section><div class="signatures"><div><div class="sig">'+(sig?'<img src="'+sig+'" alt="Principal signature">':'')+'</div><div class="siglabel">Principal</div></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
 }

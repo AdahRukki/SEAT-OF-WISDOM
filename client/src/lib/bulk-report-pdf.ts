@@ -1,4 +1,5 @@
 import html2pdf from "html2pdf.js";
+import { resolveReportLogo } from "./report-card-assets";
 import { generateReportCardHtml, type ReportCardParams, type ReportTemplateId } from "./report-card-template";
 
 export interface OfficialReportExport {
@@ -80,13 +81,20 @@ export async function saveOfficialReportsAsA4Pdf(
       throw new Error("The A4 PDF renderer is unavailable");
     }
 
+    const logos = new Map<string, string>();
     for (let index = 0; index < reports.length; index++) {
       const report = reports[index];
       if (!report.params || !Array.isArray(report.params.subjects)) {
         throw new Error(`Report for ${report.studentName} has no valid archived contents`);
       }
+      const logoKey = report.params.logoUrl || "";
+      let logoUrl = logos.get(logoKey);
+      if (!logoUrl) {
+        logoUrl = await resolveReportLogo(report.params.logoUrl);
+        logos.set(logoKey, logoUrl);
+      }
       const parsed = new DOMParser().parseFromString(
-        generateReportCardHtml(report.params, template), "text/html",
+        generateReportCardHtml({ ...report.params, logoUrl }, template), "text/html",
       );
       const source = parsed.querySelector(".report-card");
       if (!source) throw new Error(`Unable to render the report for ${report.studentName}`);

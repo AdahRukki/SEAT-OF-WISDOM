@@ -51,3 +51,17 @@ test("server checks the report source under the school lock and all active viewe
     assert.match(source, /generateReportCardHtml\(/);
   }
 });
+
+test("Blaq omits missing details, overall rank and extra signature fields", () => {
+  const html = generateReportCardHtml({ ...params, gender: "N/A", ageDisplay: "N/A", classPosition: 2, classSize: 28 }, "blaq");
+  assert.doesNotMatch(html, /<th>Gender<\/th>|<th>Age<\/th>|Class position|Class teacher \/ Date|Parent \/ Guardian|Principal \/ Date/);
+  assert.match(html, /<th>Position<\/th>/);
+  assert.match(html, /academy-logo\.png/);
+  assert.doesNotMatch(html, /assets\/academy-logo\.png/);
+  assert.match(html, /siglabel">Principal</);
+  const known = generateReportCardHtml(params, "blaq");
+  assert.match(known, /<th>Gender<\/th><td>Female/);
+  assert.match(known, /<th>Age<\/th><td>10 yrs/);
+  const classic = generateReportCardHtml({ ...params, gender: "Unknown", ageDisplay: "N/A" }, "classic");
+  assert.doesNotMatch(classic, />Gender<\/span>|>Age<\/span>/);
+});
