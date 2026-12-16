@@ -38,16 +38,17 @@ export function AcademyAssessmentProgress({ schools, userId, standalone = false 
   });
   const branches = report.data?.schools.filter(s => !schoolId || s.schoolId === schoolId) ?? [];
   const allClasses = branches.flatMap(s => s.classes);
-  const complete = (c: typeof allClasses[number]) => c.studentCount > 0 && c.scores.expected > 0 && c.scores.percent === 100 && (!c.attendance || c.attendance.percent === 100) && c.comments.percent === 100;
+  const complete = (c: typeof allClasses[number]) => c.studentCount > 0 && c.scores.expected > 0 && c.scores.percent === 100 && (!c.attendance || c.attendance.percent === 100) && c.comments.percent === 100 && c.ratings?.percent === 100;
   const metrics = [
     {label: "Scores", count: aggregateProgress(allClasses.map(c => c.scores))},
     {label: "Attendance", count: aggregateProgress(allClasses.map(c => c.attendance))},
     {label: "Teacher comments", count: aggregateProgress(allClasses.map(c => c.comments))},
+    {label: "Ratings", count: aggregateProgress(allClasses.map(c => c.ratings ?? null))},
   ];
   return <Card data-testid="academy-assessment-progress" className="min-w-0">
     <CardHeader>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><CardTitle>Assessment Recording Progress</CardTitle><CardDescription>Track saved scores, attendance and teacher comments for every class in every school.</CardDescription></div>
+        <div><CardTitle>Assessment Recording Progress</CardTitle><CardDescription>Track saved scores, attendance, teacher comments and ratings for every class in every school.</CardDescription></div>
         {!standalone && <Button variant="outline" onClick={() => setOpened(v => !v)}>{opened ? "Hide progress" : "View progress"}</Button>}
       </div>
     </CardHeader>
@@ -67,26 +68,26 @@ export function AcademyAssessmentProgress({ schools, userId, standalone = false 
       {report.isError && <p role="alert" className="text-sm text-destructive">Could not load recording progress. Use Refresh progress to retry.</p>}
       {report.data && !report.isError && <>
         <p className="text-xs text-muted-foreground">Updated {new Date(report.data.generatedAt).toLocaleString("en-NG", { timeZone: "Africa/Lagos" })} WAT. {report.data.totalSchoolDays === null ? "General attendance total is not set; valid existing attendance records are counted." : `General attendance total: ${report.data.totalSchoolDays} days.`}</p>
-        <div className="grid gap-3 sm:grid-cols-3">{metrics.map(m => <div key={m.label} className="rounded-lg border p-3"><p className="mb-2 text-sm font-semibold">{m.label}</p><CompletionBar label={m.label + " overall"} count={m.count}/></div>)}</div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{metrics.map(m => <div key={m.label} className="rounded-lg border p-3"><p className="mb-2 text-sm font-semibold">{m.label}</p><CompletionBar label={m.label + " overall"} count={m.count}/></div>)}</div>
         <p className="text-sm font-medium">{allClasses.filter(complete).length} of {allClasses.length} classes fully recorded</p>
         {allClasses.some(c => c.historical) && <p className="text-xs text-amber-700 dark:text-amber-400">Historical periods use the available historical roster; students without surviving assessment/enrolment evidence may be missing.</p>}
         {branches.map(branch => {
           const rows = branch.classes.filter(c => !incompleteOnly || !complete(c));
           return <section key={branch.schoolId} className="rounded-lg border p-3 space-y-3">
             <h3 className="font-semibold">{branch.schoolName}</h3>
-            <div className="grid gap-2 sm:grid-cols-3">{(["scores","attendance","comments"] as const).map(key => <div key={key}><p className="text-xs capitalize text-muted-foreground mb-1">{key}</p><CompletionBar label={branch.schoolName + " " + key} count={aggregateProgress(branch.classes.map(c => c[key]))}/></div>)}</div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{(["scores","attendance","comments","ratings"] as const).map(key => <div key={key}><p className="text-xs capitalize text-muted-foreground mb-1">{key}</p><CompletionBar label={branch.schoolName + " " + key} count={aggregateProgress(branch.classes.map(c => c[key] ?? null))}/></div>)}</div>
             <div className="space-y-2">
-              <div className="hidden md:grid md:grid-cols-[1.1fr_.5fr_1fr_1fr_1fr] gap-3 text-xs font-semibold text-muted-foreground"><span>Class</span><span>Students</span><span>Scores</span><span>Attendance</span><span>Comments</span></div>
-              {rows.map(c => <div key={c.classId} className="grid gap-3 rounded-md border p-3 md:grid-cols-[1.1fr_.5fr_1fr_1fr_1fr] md:items-center">
+              <div className="hidden md:grid md:grid-cols-[1.1fr_.5fr_1fr_1fr_1fr_1fr] gap-3 text-xs font-semibold text-muted-foreground"><span>Class</span><span>Students</span><span>Scores</span><span>Attendance</span><span>Comments</span><span>Ratings</span></div>
+              {rows.map(c => <div key={c.classId} className="grid gap-3 rounded-md border p-3 md:grid-cols-[1.1fr_.5fr_1fr_1fr_1fr_1fr] md:items-center">
                 <div><p className="font-medium text-sm">{c.className}</p>{!c.commentLibraryAvailable && <p className="text-xs text-amber-700">Comment library unavailable</p>}</div>
                 <p className="text-sm tabular-nums"><span className="md:hidden">Students: </span>{c.studentCount}</p>
-                {([["Scores",c.scores],["Attendance",c.attendance],["Comments",c.comments]] as const).map(([label,count]) => <div key={label}><p className="mb-1 text-xs md:hidden">{label}</p><CompletionBar label={c.className + " " + label} count={count}/></div>)}
+                {([["Scores",c.scores],["Attendance",c.attendance],["Comments",c.comments],["Ratings",c.ratings ?? null]] as const).map(([label,count]) => <div key={label}><p className="mb-1 text-xs md:hidden">{label}</p><CompletionBar label={c.className + " " + label} count={count}/></div>)}
               </div>)}
               {!rows.length && <p className="text-sm text-muted-foreground">No classes match this view.</p>}
             </div>
           </section>;
         })}
-        <p className="text-xs text-muted-foreground">Scores count confirmed CA1, CA2 and exam components for eligible subjects. Attendance counts valid saved student records, excluding exempt classes. Comments count saved, valid teacher selections, not automatic principal suggestions. N/A means no required records. Overall percentages are weighted by required records.</p>
+        <p className="text-xs text-muted-foreground">Scores count confirmed CA1, CA2 and exam components for eligible subjects. Attendance counts valid saved student records, excluding exempt classes. Comments count saved, valid teacher selections, not automatic principal suggestions. Ratings count students with saved valid ratings in all five behavioural traits. N/A means no required records. Overall percentages are weighted by required records.</p>
       </>}
     </CardContent>}
   </Card>;
