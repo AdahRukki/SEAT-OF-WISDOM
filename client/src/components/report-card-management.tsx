@@ -1,6 +1,6 @@
 import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -76,7 +76,8 @@ import {
 } from "lucide-react";
 import { hasPermission } from "@shared/permissions";
 import { ReportCommentSelector } from "./report-comment-selector";
-import { generateReportCardHtml } from "@/lib/report-card-template";
+import { ReportPreviewFrame } from "./report-preview-frame";
+import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-controls";
 import { useReportTemplate } from "@/lib/use-report-template";
 import { AcademicBroadsheet } from "./academic-broadsheet";
 import { DraftReportPreview } from "./draft-report-preview";
@@ -443,6 +444,10 @@ export function ReportCardManagement({
   const [historyReport, setHistoryReport] = useState<GeneratedReportCard | null>(null);
   const [previewReport, setPreviewReport] = useState<OfficialReportExport | null>(null);
   const [previewDownloading, setPreviewDownloading] = useState(false);
+  const [previewFocused, setPreviewFocused] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewHistoricalVersion, setPreviewHistoricalVersion] = useState(false);
+  const previewRequestInFlight = useRef(false);
   const { data: versionHistory, isLoading: loadingVersionHistory } = useQuery<{
     history: Array<{ id: string; version: number; reason: string; issuedAt: string; issuedBy: string; isCurrent: boolean }>;
     legacy: boolean;
@@ -987,11 +992,12 @@ export function ReportCardManagement({
     return validation && validation.hasAllScores;
   };
 
-  const handleViewReportCard = async (
-    report: GeneratedReportCard,
-    resumptionDate?: string,
-  ) => {
+  const handleViewReportCard = async (report: GeneratedReportCard) => {
+    if (previewRequestInFlight.current || previewDownloading) return;
+    previewRequestInFlight.current = true;
+    setPreviewLoading(true);
     try {
+      setPreviewHistoricalVersion(false);
       // Issued snapshots and legacy records use the same server payload builder
       // and selected renderer as the student dashboard.
       // A failed version lookup must NOT silently fall back to live scores.
@@ -1021,6 +1027,9 @@ export function ReportCardManagement({
         description: "Failed to load report card data. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      previewRequestInFlight.current = false;
+      setPreviewLoading(false);
     }
   };
 
@@ -1129,6 +1138,27 @@ export function ReportCardManagement({
     return matchSearch && matchClass && matchTermSession;
   });
 
+  const previewNavigationRows = previewHistoricalVersion ? [] : filteredReports.map(report => ({id: report.id, label: report.studentName + " · " + report.className}));
+  const closeReportPreview = () => {
+    if (previewLoading || previewDownloading) return;
+    setPreviewReport(null);
+    setPreviewFocused(false);
+    setPreviewHistoricalVersion(false);
+  };
+  const navigateReportPreview = (id: string) => {
+    const report = filteredReports.find(item => item.id === id);
+    if (report) void handleViewReportCard(report);
+  };
+  const downloadPreviewReport = async () => {
+    if (!previewReport || previewLoading || previewDownloading || !reportTemplate.data || reportTemplate.isError) return;
+    setPreviewDownloading(true);
+    try {
+      await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session, undefined, reportTemplate.data.template);
+    } catch (error: any) {
+      toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
+    } finally { setPreviewDownloading(false); }
+  };
+
   // Download the approved reports visible under the current school/class/term
   // filters. No regeneration: only official archived versions are exported.
   const handleDownloadAllA4Reports = async () => {
@@ -1216,27 +1246,22 @@ export function ReportCardManagement({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><span className="text-sm font-semibold">Academy report template</span>{reportTemplate.isError ? <Button variant="outline" onClick={() => void reportTemplate.refetch()}>Retry template loading</Button> : reportTemplate.data ? user?.role === "admin" ? <select aria-label="Select academy report template" className="rounded border bg-background p-2 text-sm" value={reportTemplate.data.template} disabled={selectTemplate.isPending} onChange={e => selectTemplate.mutate(e.target.value)}><option value="blaq">Blaq</option><option value="classic">Classic (existing)</option></select> : <span className="text-sm">{reportTemplate.data.template === "blaq" ? "Blaq" : "Classic"}</span> : <span className="text-sm">Loading…</span>}<span className="text-xs text-muted-foreground">One selection applies to every school and report viewer.</span></div>
       {selectedClass && studentsError && <RequestError message="Report card student list could not be loaded." retry={() => void retryStudents()} />}
-      <Dialog open={!!previewReport} onOpenChange={open => { if (!open && !previewDownloading) setPreviewReport(null); }}>
-        <DialogContent className="w-[96vw] max-w-4xl max-h-[95dvh] flex flex-col gap-2">
-          <DialogHeader>
-            <DialogTitle>Official report card preview</DialogTitle>
+      <Dialog open={!!previewReport} onOpenChange={open => { if (!open) closeReportPreview(); }}>
+        <DialogContent className={previewFocused
+          ? "flex h-[100dvh] max-h-none w-[100vw] max-w-none flex-col gap-2 overflow-hidden rounded-none p-3 sm:rounded-none sm:p-4"
+          : "flex h-[92dvh] w-[96vw] max-w-4xl flex-col gap-2 overflow-hidden p-3 sm:p-4"}>
+          <DialogHeader className="shrink-0 pr-9">
+            <DialogTitle>Report card preview</DialogTitle>
             <DialogDescription>{previewReport?.studentName} · {previewReport?.className} · {previewReport?.term} {previewReport?.session} · {previewReport?.version ? 'Version ' + previewReport.version : 'Legacy / draft – not an archived original'}</DialogDescription>
           </DialogHeader>
-          {previewReport && reportTemplate.data && !reportTemplate.isError && <iframe title="Official student report card" sandbox=""
-            className="w-full h-[65dvh] rounded border bg-white"
-            srcDoc={generateReportCardHtml(previewReport.params, reportTemplate.data.template).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', '')} />}
-          <DialogFooter>
-            <Button variant="outline" disabled={previewDownloading} onClick={() => setPreviewReport(null)}>Close</Button>
-            <Button disabled={!previewReport || previewDownloading || !reportTemplate.data || reportTemplate.isError} onClick={async () => {
-              if (!previewReport || !reportTemplate.data || reportTemplate.isError) return;
-              setPreviewDownloading(true);
-              try {
-                await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session, undefined, reportTemplate.data.template);
-              } catch (error: any) {
-                toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
-              } finally { setPreviewDownloading(false); }
-            }}>{previewDownloading ? "Preparing PDF…" : "Download A4 PDF"}</Button>
-          </DialogFooter>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+            {previewReport && <ReportPreviewNavigator students={previewNavigationRows} selectedId={previewReport.reportId} onSelect={navigateReportPreview} disabled={previewLoading || previewDownloading} />}
+            <ReportPreviewActions focused={previewFocused} onToggleFocus={() => setPreviewFocused(value => !value)} onDownload={() => void downloadPreviewReport()} downloading={previewDownloading} downloadDisabled={!previewReport || previewLoading || !reportTemplate.data || reportTemplate.isError} />
+          </div>
+          {previewLoading ? <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground" role="status">Loading student report…</div>
+            : reportTemplate.isError ? <div role="alert">Unable to load the selected template. <Button variant="outline" onClick={() => void reportTemplate.refetch()}>Retry</Button></div>
+            : previewReport && reportTemplate.data ? <ReportPreviewFrame title="Official student report card" params={previewReport.params} template={reportTemplate.data.template} className="w-full min-h-0 flex-1 rounded border bg-white" />
+            : <p>Loading report template…</p>}
         </DialogContent>
       </Dialog>
       {/* Date Selection Dialog — lives outside tabs so it can open from either tab */}
@@ -1259,6 +1284,7 @@ export function ReportCardManagement({
                     if (!historyReport || !reportTemplate.data || reportTemplate.isError) return;
                     try {
                       const result = await apiRequest(`/api/admin/report-versions/${historyReport.id}/history/${version.id}`);
+                      setPreviewHistoricalVersion(true);
                       setPreviewReport({ reportId: historyReport.id, studentName: historyReport.studentName, className: historyReport.className, term: historyReport.term, session: historyReport.session, version: result.version.version, params: result.version.snapshot.params });
                       setHistoryReport(null);
                     } catch (error: any) {

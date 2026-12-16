@@ -25,7 +25,7 @@ import { numberToNairaWords } from "@/lib/number-to-words";
 import { apiRequest } from "@/lib/queryClient";
 import type { StudentWithDetails, Assessment, Subject, Class } from "@shared/schema";
 import { changePasswordSchema, calculateGrade } from "@shared/schema";
-import { generateReportCardHtml } from "@/lib/report-card-template";
+import { ReportPreviewFrame } from "@/components/report-preview-frame";
 import { useReportTemplate } from "@/lib/use-report-template";
 import { saveOfficialReportsAsA4Pdf } from "@/lib/bulk-report-pdf";
 import type { z } from "zod";
@@ -773,12 +773,6 @@ export default function StudentDashboard() {
     return `${day}${getOrdinalSuffix(day)} ${month}, ${year}`;
   };
 
-  // Generate report HTML - reusable for both view and download
-  const generateReportHtml = (): string | null => {
-    if (!reportTemplate.data || reportTemplate.isError || !reportPayload || issuedReportError) return null;
-    return generateReportCardHtml(reportPayload.params, reportTemplate.data.template);
-  };
-
   // Generate receipt HTML for a single confirmed payment record
   const generateReceiptHtml = (record: any): string | null => {
     if (!profile || !record) return null;
@@ -1367,12 +1361,7 @@ export default function StudentDashboard() {
                     {/* Report Buttons — report card is generated at this point */}
                     <div className="flex gap-2">
                       <Button
-                        onClick={() => {
-                          const html = generateReportHtml();
-                          if (html) {
-                            setShowReportDialog(true);
-                          }
-                        }}
+                        onClick={() => setShowReportDialog(true)}
                         size="sm"
                         variant="outline"
                         className="flex-1 text-xs sm:text-sm"
@@ -1924,34 +1913,14 @@ export default function StudentDashboard() {
         </Tabs>
       </div>
 
-      {/* Full Report Card Dialog - Shows exact same report as PDF */}
+      {/* Full report preview uses the same asset resolver and template as admin. */}
       <Dialog open={showReportDialog} onOpenChange={setShowReportDialog}>
-        <DialogContent className="max-w-[900px] w-[95vw] max-h-[95vh] overflow-hidden p-0">
-          <DialogHeader className="p-4 border-b sticky top-0 bg-white z-10">
-            <DialogTitle className="flex items-center justify-between">
-              <span>Report Card Preview</span>
-              <Button size="sm" onClick={() => { setShowReportDialog(false); handlePrintDetailedReport(); }}>
-                <Download className="h-4 w-4 mr-2" />
-                Download PDF
-              </Button>
-            </DialogTitle>
+        <DialogContent className="flex h-[100dvh] w-[100vw] max-w-none flex-col gap-2 overflow-hidden rounded-none p-3 sm:rounded-none sm:p-4">
+          <DialogHeader className="shrink-0 pr-9">
+            <DialogTitle>Report Card Preview</DialogTitle>
+            <div className="flex"><Button size="sm" onClick={() => void handlePrintDetailedReport()} disabled={!reportPayload || !reportTemplate.data || reportTemplate.isError}><Download className="h-4 w-4 mr-2" />Download PDF</Button></div>
           </DialogHeader>
-          
-          {showReportDialog && reportPayload && reportTemplate.data && !reportTemplate.isError && (
-            <div className="flex-1 overflow-auto bg-gray-100 p-4">
-              <iframe
-                srcDoc={(generateReportHtml() || "").replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', "")}
-                className="w-full bg-white shadow-lg mx-auto"
-                style={{ 
-                  width: '100%',
-                  height: 'calc(95vh - 80px)',
-                  border: 'none'
-                }}
-                sandbox=""
-                title="Report Card Preview"
-              />
-            </div>
-          )}
+          {showReportDialog && reportPayload && reportTemplate.data && !reportTemplate.isError && <ReportPreviewFrame title="Report Card Preview" params={reportPayload.params} template={reportTemplate.data.template} className="w-full min-h-0 flex-1 bg-white rounded border" />}
         </DialogContent>
       </Dialog>
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useReportTemplate } from "@/lib/use-report-template";
-import { generateReportCardHtml, type ReportCardParams } from "@/lib/report-card-template";
+import type { ReportCardParams } from "@/lib/report-card-template";
+import { ReportPreviewFrame } from "@/components/report-preview-frame";
 import { saveOfficialReportsAsA4Pdf } from "@/lib/bulk-report-pdf";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
@@ -210,7 +211,7 @@ export default function TeacherDashboard() {
       <select aria-label="Choose student report" className="w-full rounded border bg-background p-2" value={reportStudentId} onChange={e=>setReportStudentId(e.target.value)}><option value="">Choose student</option>{students.map(s=><option key={s.id} value={s.id}>{[s.user?.firstName||s.firstName,s.user?.lastName||s.lastName].filter(Boolean).join(" ")} ({s.studentId||""})</option>)}</select>
       {reportStudentId && (teacherReport.isError ? <p role="alert" className="text-sm">{teacherReport.error instanceof Error ? teacherReport.error.message : "Report unavailable"}</p> : reportTemplate.isError ? <Button variant="outline" onClick={()=>void reportTemplate.refetch()}>Retry template</Button> : teacherReport.data && reportTemplate.data ? <>
         {teacherReport.data.legacy && <p className="text-xs text-muted-foreground">Legacy report: based on recorded results, not an archived original.</p>}
-        <iframe sandbox="" title="Published student report" className="w-full h-[70vh] border bg-white" srcDoc={generateReportCardHtml(teacherReport.data.payload.params,reportTemplate.data.template).replace('<button class="print-button" onclick="window.print()">Print Report Card</button>','')} />
+        <ReportPreviewFrame title="Published student report" className="w-full h-[70vh] border bg-white" params={teacherReport.data.payload.params} template={reportTemplate.data.template} />
         <Button disabled={downloadingReport} onClick={async()=>{ const p=teacherReport.data?.payload.params; if(!p||!reportTemplate.data)return; setDownloadingReport(true); try{await saveOfficialReportsAsA4Pdf([{reportId:'',studentName:p.studentName,className:p.className,term:p.term,session:p.session,version:0,params:p}],"Report_"+p.studentName,undefined,reportTemplate.data.template);}catch(e:any){setError(e?.message||"Report download failed");}finally{setDownloadingReport(false);}}}>{downloadingReport?"Preparing PDF…":"Download A4 PDF"}</Button>
       </> : <p className="text-sm">Loading report…</p>)}
     </CardContent></Card>

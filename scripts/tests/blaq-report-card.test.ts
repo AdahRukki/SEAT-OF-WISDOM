@@ -48,7 +48,7 @@ test("server checks the report source under the school lock and all active viewe
   for (const path of ["client/src/components/report-card-management.tsx", "client/src/components/draft-report-preview.tsx", "client/src/pages/student-dashboard.tsx", "client/src/pages/teacher-dashboard.tsx"]) {
     const source = readFileSync(path, "utf8");
     assert.match(source, /useReportTemplate\(\)/);
-    assert.match(source, /generateReportCardHtml\(/);
+    assert.match(source, /ReportPreviewFrame/);
   }
 });
 
@@ -64,4 +64,18 @@ test("Blaq omits missing details, overall rank and extra signature fields", () =
   assert.match(known, /<th>Age<\/th><td>10 yrs/);
   const classic = generateReportCardHtml({ ...params, gender: "Unknown", ageDisplay: "N/A" }, "classic");
   assert.doesNotMatch(classic, />Gender<\/span>|>Age<\/span>/);
+});
+
+test("preview and PDF export resolve the same logo and admin preview keeps navigation and downloads", () => {
+  const frame = readFileSync("client/src/components/report-preview-frame.tsx", "utf8");
+  const pdf = readFileSync("client/src/lib/bulk-report-pdf.ts", "utf8");
+  assert.match(frame, /resolveReportLogo/);
+  assert.match(pdf, /resolveReportLogo/);
+  for (const path of ["client/src/components/draft-report-preview.tsx", "client/src/components/report-card-management.tsx"]) {
+    const code = readFileSync(path, "utf8");
+    assert.match(code, /ReportPreviewNavigator/);
+    assert.match(code, /ReportPreviewActions/);
+    assert.match(code, /h-\[100dvh\]/);
+    assert.match(code, /saveOfficialReportsAsA4Pdf/);
+  }
 });
