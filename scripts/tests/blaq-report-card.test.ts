@@ -96,3 +96,15 @@ test("issued template ID overrides a later selection", () => {
   assert.ok(routes.includes("buildIssuedReport({ studentId, classId, term, session }, { templateId })"));
   assert.ok(routes.includes("reportTemplateId(priorParams?.templateId)"));
 });
+
+test("monochrome long reports keep all academic rows, comments and footer details", () => {
+  const comment = "Needs additional support with tasks involving describing living things and everyday events through classroom observations; short exercises will help build the foundations.";
+  const subjects = Array.from({length: 20}, (_, i) => ({ ...params.subjects[0], name: "Extended subject name " + (i + 1) }));
+  for (const template of ["bloom", "crest"] as const) {
+    const html = generateReportCardHtml({...params, subjects, teacherComment: comment, principalComment: comment, behavioralInterpretation: "Good Behavior", term: "Third Term", promotionText: "Promoted to Basic 6"}, template);
+    assert.ok(html.includes("mono-dense"));
+    for (const subject of subjects) assert.ok(html.includes(">" + subject.name + "</td>"));
+    for (const value of ["95.4% present", "Good Behavior", "GRADING KEY", "Promoted to Basic 6", "Next term begins:", "Principal signature"]) assert.ok(html.includes(value), value);
+    assert.equal(html.split(comment).length - 1, 2);
+  }
+});

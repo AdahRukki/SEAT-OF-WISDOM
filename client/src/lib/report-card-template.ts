@@ -344,70 +344,84 @@ function generateMonoReport(p: ReportCardParams, template: "bloom" | "crest"): s
   const sectionTitle = /(?:primary|basic|pri\b)/i.test(p.className) ? "PRIMARY SCHOOL REPORT CARD" : /(?:nursery|kindergarten|\bkg\b|play)/i.test(p.className) ? "EARLY YEARS REPORT CARD" : "STUDENT REPORT CARD";
   const bands = [[75,100],[70,74],[65,69],[60,64],[55,59],[50,54],[45,49],[40,44],[0,39]];
   const css = `
-    @page{size:A4;margin:7mm}
+    @page{size:A4;margin:8mm}
     .mono-report,.mono-report *{box-sizing:border-box}
-    .mono-report{width:760px;max-width:100%;margin:10px auto;padding:18px;background:#fff;color:#111;border:1.5px solid #222;font:11px/1.3 Arial,sans-serif}
+    .mono-report{width:760px;max-width:100%;margin:10px auto;padding:15px;background:#fff;color:#111;border:1px solid #333;font:11px/1.3 Arial,sans-serif}
     .mono-report img{filter:grayscale(1)}
-    .mono-report .mono-header{display:flex;align-items:center;gap:12px;text-align:center;padding:5px 0 10px;border-bottom:2px solid #222}
-    .mono-report .mono-header img{width:70px;height:70px;object-fit:contain;flex:none}
-    .mono-report .mono-school{flex:1}
-    .mono-report h1{font-size:26px;letter-spacing:.3px;line-height:1.1;margin:0 0 5px;font-weight:800}
-    .mono-report p{margin:4px 0;overflow-wrap:anywhere}
-    .mono-report .mono-title{text-align:center;margin:12px 0 10px;padding:6px 10px}
-    .mono-report .mono-title strong{font-size:21px;display:block;letter-spacing:.5px}
-    .mono-report .mono-title span{display:block;font-size:10px;font-weight:600}
-    .mono-report .mono-identity{display:flex;border:1px solid #555;border-radius:5px;padding:8px;gap:10px}
-    .mono-report .mono-photo{width:65px;height:78px;object-fit:cover;border:1px solid #777}
-    .mono-report .mono-details{display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px 12px;flex:1;min-width:0}
+    .mono-report .mono-header{display:flex;align-items:center;gap:12px;text-align:center;padding:2px 0 7px;border-bottom:1.5px solid #222}
+    .mono-report .mono-header img{width:62px;height:62px;object-fit:contain;flex:none}
+    .mono-report .mono-school{flex:1;min-width:0}
+    .mono-report h1{font-size:25px;letter-spacing:.2px;line-height:1.1;margin:0 0 3px;font-weight:800}
+    .mono-report p{margin:3px 0;overflow-wrap:anywhere}
+    .mono-report .mono-title{text-align:center;margin:7px 0;padding:5px 8px}
+    .mono-report .mono-title strong{font-size:19px;display:block;letter-spacing:.4px}
+    .mono-report .mono-title span{display:block;font-size:11px;font-weight:600}
+    .mono-report .mono-identity{display:flex;border:1px solid #555;border-radius:6px;padding:7px;gap:9px}
+    .mono-report .mono-photo{width:56px;height:66px;object-fit:cover;border:1px solid #777;flex:none}
+    .mono-report .mono-details{display:grid;grid-template-columns:2fr 1fr 1fr;gap:5px 10px;flex:1;min-width:0;align-content:center}
     .mono-report .mono-detail{min-width:0;overflow-wrap:anywhere}
-    .mono-report .mono-detail span{display:block;text-transform:uppercase;font-size:8px;letter-spacing:.4px;color:#333}
+    .mono-report .mono-detail span{display:block;text-transform:uppercase;font-size:9px;letter-spacing:.3px;color:#333}
     .mono-report .mono-detail strong{font-size:12px}
-    .mono-report .mono-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:9px 0}
-    .mono-report .mono-metric{border:1px solid #555;border-radius:5px;text-align:center;padding:7px 3px}
-    .mono-report .mono-metric span{display:block;font-size:9px;text-transform:uppercase;letter-spacing:.5px}
-    .mono-report .mono-metric strong{display:block;font-size:22px;line-height:1.15}
-    .mono-report .mono-metric small{font-size:9px}
-    .mono-report h2{font-size:12px;letter-spacing:.4px;margin:0 0 5px;text-transform:uppercase;font-weight:700}
-    .mono-report table{border-collapse:collapse;width:100%;font-size:10px}
-    .mono-report th,.mono-report td{border:1px solid #777;padding:4px 3px;text-align:center;overflow-wrap:anywhere}
-    .mono-report th{background:#e5e5e5;color:#111;font-weight:700}
-    .mono-report .mono-subject{text-align:left;min-width:80px}
+    .mono-report .mono-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:7px 0 9px}
+    .mono-report .mono-metric{border:1px solid #555;border-radius:6px;text-align:center;padding:5px 3px}
+    .mono-report .mono-metric span{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.2px}
+    .mono-report .mono-metric strong{display:block;font-size:21px;line-height:1.15}
+    .mono-report .mono-metric small{display:block;font-size:10px;line-height:1.25}
+    .mono-report h2{font-size:12px;letter-spacing:.3px;margin:0 0 4px;text-transform:uppercase;font-weight:700}
+    .mono-report table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:11px}
+    .mono-report th,.mono-report td{border:1px solid #888;padding:3px 3px;text-align:center;overflow-wrap:anywhere;line-height:1.2}
+    .mono-report th{background:#e8e8e8;color:#111;font-weight:700}
+    .mono-report .mono-subject{text-align:left}
     .mono-report .mono-score{font-weight:bold}
-    .mono-report .mono-panels{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:10px}
-    .mono-report .mono-panel{border:1px solid #555;border-radius:4px;padding:7px;min-width:0}
-    .mono-report .mono-panel h2{border-bottom:1px solid #555;padding-bottom:4px}
-    .mono-report .mono-rating{display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid #ddd}
+    .mono-report .mono-panels{display:grid;grid-template-columns:1fr 1.4fr;gap:7px;margin-top:8px}
+    .mono-report .mono-panel{border:1px solid #555;border-radius:6px;padding:6px;min-width:0}
+    .mono-report .mono-panel h2{border-bottom:1px solid #555;padding-bottom:3px}
+    .mono-report .mono-rating{display:flex;justify-content:space-between;gap:6px;padding:2px 0;border-bottom:1px solid #ddd}
     .mono-report .mono-rating:last-child{border:0}
-    .mono-report .mono-comments p{margin:2px 0 6px;line-height:1.35}
-    .mono-report .mono-decision{margin-top:9px;border:1px solid #555;padding:6px 8px;text-align:center}
-    .mono-report .mono-footer{display:grid;grid-template-columns:3fr 1fr;gap:15px;align-items:end;margin-top:12px}
-    .mono-report .mono-key{font-size:8px;line-height:1.6}
+    .mono-report .mono-behaviour-summary{font-weight:700;border-top:1px solid #555;padding-top:4px;margin-top:4px}
+    .mono-report .mono-comments p{margin:2px 0 5px;line-height:1.3}
+    .mono-report .mono-decision{margin-top:7px;border:1px solid #555;padding:5px 8px;text-align:center}
+    .mono-report .mono-footer{display:grid;grid-template-columns:1fr 125px;gap:12px;align-items:end;margin-top:8px}
+    .mono-report .mono-key{font-size:10px;line-height:1.25}
+    .mono-report .mono-key-items{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px 6px;margin-top:3px}
+    .mono-report .mono-key-items span{white-space:normal}
     .mono-report .mono-sign{text-align:center}
-    .mono-report .mono-sign img{display:block;max-width:120px;max-height:37px;margin:auto;object-fit:contain}
-    .mono-report .mono-sign strong{display:block;border-top:1px solid #555;padding-top:3px;font-size:9px}
-    .mono-report.mono-compact{padding:12px}
-    .mono-report.mono-compact td,.mono-report.mono-compact th{padding:2px;font-size:9px}
-    .mono-report.mono-crest{position:relative;border:4px double #222;padding:17px}
-    .mono-report.mono-crest::before,.mono-report.mono-crest::after{content:"";position:absolute;width:25px;height:25px;border-color:#222;border-style:solid;pointer-events:none}
-    .mono-report.mono-crest::before{top:5px;left:5px;border-width:2px 0 0 2px;border-radius:8px 0 0 0}
-    .mono-report.mono-crest::after{bottom:5px;right:5px;border-width:0 2px 2px 0;border-radius:0 0 8px 0}
-    .mono-report.mono-crest .mono-header{border-bottom:3px double #222}
-    .mono-report.mono-crest h1,.mono-report.mono-crest .mono-title strong,.mono-report.mono-crest h2{font-family:Georgia,"Times New Roman",serif}
-    .mono-report.mono-crest .mono-title{border:3px double #333;border-radius:24px 4px 24px 4px;max-width:94%;margin:11px auto}
-    .mono-report.mono-crest .mono-title strong{letter-spacing:1px}
-    .mono-report.mono-crest .mono-identity,.mono-report.mono-crest .mono-panel{border-radius:12px 2px 12px 2px}
-    .mono-report.mono-crest .mono-metric{border:3px double #555;border-radius:40% 40% 12px 12px;padding:9px 3px}
-    .mono-report.mono-crest h2::before{content:"◆";font-size:8px;margin-right:6px}
-    .mono-report.mono-crest .mono-decision{border:3px double #555;border-radius:12px 2px 12px 2px}
+    .mono-report .mono-sign img{display:block;max-width:115px;max-height:34px;margin:auto;object-fit:contain}
+    .mono-report .mono-sign strong{display:block;border-top:1px solid #555;padding-top:3px;font-size:10px}
+    .mono-report.mono-compact{padding:11px}
+    .mono-report.mono-compact td,.mono-report.mono-compact th{padding:2px 3px;font-size:10px;line-height:1.15}
+    .mono-report.mono-dense .mono-header img{width:52px;height:52px}
+    .mono-report.mono-dense .mono-title{margin:4px 0;padding:3px 7px}
+    .mono-report.mono-dense .mono-metrics{margin:5px 0}
+    .mono-report.mono-dense .mono-metric{padding:3px}
+    .mono-report.mono-dense .mono-panel{padding:5px}
+    .mono-report.mono-crest{position:relative;border:1px solid #333;border-radius:14px 2px 14px 2px;padding:13px}
+    .mono-report.mono-crest .mono-header{text-align:left;border-bottom:0;padding-bottom:2px;gap:10px}
+    .mono-report.mono-crest .mono-school{border-left:2px solid #333;padding-left:11px}
+    .mono-report.mono-crest h1{font-size:24px;letter-spacing:.4px}
+    .mono-report.mono-crest .mono-title{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;border:1px solid #333;border-left:5px solid #222;border-radius:0 12px 0 12px;padding:6px 9px;margin:7px 0}
+    .mono-report.mono-crest .mono-title strong{font-size:17px}
+    .mono-report.mono-crest .mono-title span{text-align:right;font-size:10px}
+    .mono-report.mono-crest .mono-identity{border:0;border-bottom:1px solid #555;border-radius:0;padding:4px 3px 7px}
+    .mono-report.mono-crest .mono-metrics{gap:8px}
+    .mono-report.mono-crest .mono-metric{border-radius:12px 2px 12px 2px;border-top:3px solid #333;text-align:left;padding:5px 8px}
+    .mono-report.mono-crest .mono-metric strong{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+    .mono-report.mono-crest .mono-panel{border-radius:10px 2px 10px 2px}
+    .mono-report.mono-crest h2{display:flex;align-items:center;gap:6px}
+    .mono-report.mono-crest h2::before{content:"";width:10px;height:10px;flex:none;background:#333;border-radius:0 5px 0 5px}
+    .mono-report.mono-crest h2::after{content:"";height:1px;background:#777;flex:1}
+    .mono-report.mono-crest .mono-panel h2{border:0}
+    .mono-report.mono-crest .mono-decision{border-radius:0 10px 0 10px;border-left:4px solid #333;text-align:left}
+    @media screen and (max-width:530px){.mono-report{padding:6px}.mono-report h1,.mono-report.mono-crest h1{font-size:17px}.mono-report .mono-header img{width:45px;height:45px}.mono-report .mono-title strong,.mono-report.mono-crest .mono-title strong{font-size:14px}.mono-report .mono-title span{font-size:9px}.mono-report .mono-details{grid-template-columns:1fr 1fr}.mono-report .mono-details .mono-detail:first-child{grid-column:1/-1}.mono-report .mono-metric strong,.mono-report.mono-crest .mono-metric strong{font-size:16px}.mono-report table,.mono-report.mono-compact table{font-size:9px}.mono-report th,.mono-report td,.mono-report.mono-compact th,.mono-report.mono-compact td{font-size:9px;padding:2px 1px}.mono-report .mono-panels{grid-template-columns:1fr}.mono-report .mono-footer{grid-template-columns:1fr 90px}.mono-report .mono-key-items{grid-template-columns:repeat(2,minmax(0,1fr))}}
     @media print{.mono-report{margin:0;box-shadow:none;max-width:100%;print-color-adjust:exact;-webkit-print-color-adjust:exact}.mono-report section,.mono-report .mono-panels{break-inside:avoid}.print-button{display:none}}
   `;
-  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + e(p.studentName) + ' — Report card</title><style>' + css + '</style></head><body style="margin:0;background:#eee"><div class="report-card mono-report mono-' + template + (p.subjects.length > 12 ? " mono-compact" : "") + '" data-template="' + template + '">'
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + e(p.studentName) + ' — Report card</title><style>' + css + '</style></head><body style="margin:0;background:#eee"><div class="report-card mono-report mono-' + template + (p.subjects.length > 12 ? " mono-compact" : "") + (p.subjects.length > 18 ? " mono-dense" : "") + '" data-template="' + template + '">'
     + '<header class="mono-header"><img src="' + logo + '" alt="School logo"><div class="mono-school"><h1>SEAT OF WISDOM ACADEMY</h1><p>' + e(p.schoolAddress || "Asaba, Delta State") + '</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header>'
     + '<div class="mono-title"><strong>' + sectionTitle + '</strong><span>' + e(p.term.toUpperCase()) + ' · ' + e(p.session) + ' SESSION</span></div>'
     + '<div class="mono-identity">' + (photo ? '<img class="mono-photo" src="' + photo + '" alt="Student photograph">' : '') + '<div class="mono-details">' + detail("Student name", p.studentName) + detail("Student ID", p.studentId) + detail("Class", p.className) + (hasStudentDetail(p.gender) ? detail("Gender", p.gender) : '') + (hasStudentAge(p.ageDisplay) ? detail("Age", p.ageDisplay) : '') + '</div></div>'
-    + '<div class="mono-metrics"><div class="mono-metric"><span>Average score</span><strong>' + average.toFixed(1) + '%</strong><small>Total: ' + total + ' / ' + p.subjects.length * 100 + '</small></div><div class="mono-metric"><span>Overall grade</span><strong>' + e(grade.grade) + '</strong><small>' + e(grade.remark) + '</small></div><div class="mono-metric"><span>Attendance</span><strong>' + (attendance ? attendance.present + ' / ' + attendance.total : '—') + '</strong><small>' + (attendance ? 'Absent: ' + Math.max(0, attendance.total - attendance.present) : 'Not recorded') + '</small></div></div>'
-    + '<section>' + heading("Academic performance") + '<table><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th>' + (stats ? '<th>Subject avg.</th><th>Position</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></section>'
-    + '<div class="mono-panels"><section class="mono-panel">' + heading("Behavioural assessment") + ratings.map(([n,v]) => '<div class="mono-rating"><span>' + e(n) + '</span><strong>' + e(getRatingText(normalizeReportRating(v))) + '</strong></div>').join("") + '</section><section class="mono-panel mono-comments">' + heading("Comments") + '<strong>Class teacher</strong><p>' + e(p.teacherComment || '—') + '</p><strong>Principal</strong><p>' + e(p.principalComment || '—') + '</p></section></div>'
-    + '<div class="mono-decision"><strong>' + (p.term === "Third Term" ? "Promotion decision: " : "Next term begins: ") + '</strong>' + e(p.term === "Third Term" ? p.promotionText || "Pending" : nextDate) + '</div>'
-    + '<div class="mono-footer"><div class="mono-key"><strong>GRADING KEY</strong><br>' + bands.map(([lo,hi]) => e(calculateGrade(lo).grade) + ": " + lo + "–" + hi).join(" · ") + '</div><div class="mono-sign">' + (signature ? '<img src="' + signature + '" alt="Principal signature">' : '') + '<strong>Principal</strong></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
+    + '<div class="mono-metrics"><div class="mono-metric"><span>Average score</span><strong>' + average.toFixed(1) + '%</strong><small>Total: ' + total + ' / ' + p.subjects.length * 100 + '</small></div><div class="mono-metric"><span>Overall grade</span><strong>' + e(grade.grade) + '</strong><small>' + e(grade.remark) + '</small></div><div class="mono-metric"><span>Attendance</span><strong>' + (attendance ? attendance.present + ' / ' + attendance.total : '—') + '</strong><small>' + (attendance ? 'Absent: ' + Math.max(0, attendance.total - attendance.present) + (attendance.total > 0 ? ' · ' + (100 * attendance.present / attendance.total).toFixed(1) + '% present' : '') : 'Not recorded') + '</small></div></div>'
+    + '<section>' + heading("Academic performance") + '<table><colgroup>' + (stats ? [4,25,7,7,7,8,7,15,10,10] : [5,32,8,8,9,10,8,20]).map(width => '<col style="width:' + width + '%">').join("") + '</colgroup><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th>' + (stats ? '<th>Subject avg.</th><th>Position</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></section>'
+    + '<div class="mono-panels"><section class="mono-panel">' + heading("Behavioural assessment") + ratings.map(([n,v]) => '<div class="mono-rating"><span>' + e(n) + '</span><strong>' + e(getRatingText(normalizeReportRating(v))) + '</strong></div>').join("") + (p.behavioralInterpretation ? '<div class="mono-behaviour-summary">' + e(p.behavioralInterpretation) + '</div>' : '') + '</section><section class="mono-panel mono-comments">' + heading("Comments") + '<strong>Class teacher</strong><p>' + e(p.teacherComment || '—') + '</p><strong>Principal</strong><p>' + e(p.principalComment || '—') + '</p></section></div>'
+    + '<div class="mono-decision"><strong>' + (p.term === "Third Term" ? "Promotion decision: " : "Next term begins: ") + '</strong>' + e(p.term === "Third Term" ? p.promotionText || "Pending" : nextDate) + (p.term === "Third Term" && p.nextTermDate && nextDate !== "TBA" ? ' · <strong>Next term begins: </strong>' + e(nextDate) : '') + '</div>'
+    + '<div class="mono-footer"><div class="mono-key"><strong>GRADING KEY</strong><div class="mono-key-items">' + bands.map(([lo,hi]) => '<span><strong>' + e(calculateGrade(lo).grade) + '</strong> ' + lo + "–" + hi + " · " + e(calculateGrade(lo).remark) + '</span>').join("") + '</div></div><div class="mono-sign">' + (signature ? '<img src="' + signature + '" alt="Principal signature">' : '') + '<strong>Principal</strong></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
 }

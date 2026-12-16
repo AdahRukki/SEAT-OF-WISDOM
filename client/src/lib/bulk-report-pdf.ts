@@ -137,7 +137,20 @@ export async function saveOfficialReportsAsA4Pdf(
       const x = (A4_WIDTH_MM - pageWidth) / 2;
       const y = MARGIN_MM;
       if (index > 0) pdf.addPage("a4", "portrait");
-      pdf.addImage(canvas.toDataURL("image/jpeg", 0.88), "JPEG",
+      // html2canvas does not consistently support CSS image filters. Guarantee
+      // a genuine grayscale output for monochrome reports, including logo/photos.
+      if (element.classList.contains("mono-report")) {
+        const context = canvas.getContext("2d");
+        if (context) {
+          const image = context.getImageData(0, 0, canvas.width, canvas.height);
+          for (let i = 0; i < image.data.length; i += 4) {
+            const grey = Math.round(0.299 * image.data[i] + 0.587 * image.data[i + 1] + 0.114 * image.data[i + 2]);
+            image.data[i] = image.data[i + 1] = image.data[i + 2] = grey;
+          }
+          context.putImageData(image, 0, 0);
+        }
+      }
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.94), "JPEG",
         x, y, pageWidth, pageHeight, undefined, "FAST");
       // Free the bitmap before starting the next student's report.
       canvas.width = 0;
