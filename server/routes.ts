@@ -826,11 +826,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Advance term automatically: First → Second → Third → First (next session)
   app.post('/api/admin/advance-term', authenticate, requireAdmin, async (req, res) => {
     try {
-      const { schoolId } = req.body;
+      const { schoolId, expectedTerm, expectedSession } = req.body;
       if (schoolId) {
+        if (typeof expectedTerm !== 'string' || typeof expectedSession !== 'string' || !['First Term', 'Second Term', 'Third Term'].includes(expectedTerm) || !/^\d{4}\/\d{4}$/.test(expectedSession)) return res.status(400).json({ error: 'The report term and session are required to advance a school.' });
         if ((req as any).user.role !== 'admin' && (req as any).user.schoolId !== schoolId) return res.status(403).json({ error: 'Cannot change another school academic period' });
-        const result = await storage.advanceAcademicTermForSchool(schoolId, studentHistoryContext(req, 'academic_period'));
-        await logActivity(req, { action: 'advance_term', entityType: 'term', schoolId, newData: result as any });
+        const result = await storage.advanceAcademicTermForSchool(schoolId, studentHistoryContext(req, 'academic_period'), { term: expectedTerm, session: expectedSession });
+        if (!result.unchanged) await logActivity(req, { action: 'advance_term', entityType: 'term', schoolId, newData: result as any });
         res.json(result);
       } else {
         if ((req as any).user.role !== 'admin') return res.status(403).json({ error: 'Only the main administrator can change global academic information' });
@@ -885,7 +886,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/admin/promote-students/bulk', authenticate, requireAdmin, async (req, res) => {
     try {
       const user = (req as any).user;
-      const { schoolId, promotions } = req.body as {
+      const { schoolId, promotions, expectedSession } = req.body as {
+        expectedSession?: string;
         schoolId?: string;
         promotions?: { currentClassId: string; nextClassId: string; studentIds: string[] }[];
       };
@@ -900,6 +902,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const currentInfo = await storage.getCurrentAcademicInfo(schoolId);
       const session = currentInfo?.currentSession;
       if (!session) return res.status(400).json({ error: "School has no current session set" });
+      if (typeof expectedSession !== 'string') return res.status(400).json({ error: 'Expected report session is required' });
+      if (expectedSession !== session) {
+        const prior = await storage.hasBulkPromotionForSession(schoolId, expectedSession);
+        return res.status(409).json({ error: prior.promoted ? 'Students were already promoted for this session' : 'School academic period changed; refresh before promoting', alreadyPromoted: prior.promoted });
+      }
       if (currentInfo?.currentTerm !== "Third Term") {
         return res.status(400).json({ error: "Bulk promotion is only allowed during Third Term" });
       }
@@ -4215,6 +4222,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.error("Get default template error:", error);
       res.status(500).json({ error: "Failed to fetch default template" });
     }
+  });
+
+  // One academy-wide selection independent of role or device.
+  app.get('/api/report-template/selection', authenticate, async (_req, res) => {
+    try {
+      const setting = await storage.getSetting('report_template_selection');
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ template: setting?.value === 'classic' ? 'classic' : 'blaq' });
+    } catch (error) { res.status(500).json({ error: 'Unable to load report template selection' }); }
+  });
+  app.put('/api/report-template/selection', authenticate, requireMainAdmin, async (req, res) => {
+    try {
+      const { template } = req.body;
+      if (template !== 'blaq' && template !== 'classic') return res.status(400).json({ error: 'Unknown report template' });
+      await storage.setSetting('report_template_selection', template);
+      await logActivity(req, { action: 'update_report_template', entityType: 'school', schoolId: null, newData: { template } });
+      res.json({ template });
+    } catch (error) { res.status(500).json({ error: 'Unable to save report template selection' }); }
   });
 
   // Logo upload endpoint - Global academy logo

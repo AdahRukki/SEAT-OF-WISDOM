@@ -341,7 +341,7 @@ export interface IStorage {
     currentSession: string | null;
     currentTerm: string | null;
   }>;
-  advanceAcademicTermForSchool(schoolId: string, history?: HistoryContext): Promise<{ newTerm: string; newSession: string }>;
+  advanceAcademicTermForSchool(schoolId: string, history?: HistoryContext, expected?: { term: string; session: string }): Promise<{ newTerm: string; newSession: string; unchanged?: boolean }>;
 
   // Academic sessions and terms management
   createAcademicSession(sessionData: InsertAcademicSession): Promise<AcademicSession>;
@@ -2768,7 +2768,7 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
-  async advanceAcademicTermForSchool(schoolId: string, history: HistoryContext = {}): Promise<{ newTerm: string; newSession: string }> {
+  async advanceAcademicTermForSchool(schoolId: string, history: HistoryContext = {}, expected?: { term: string; session: string }): Promise<{ newTerm: string; newSession: string; unchanged?: boolean }> {
     return db.transaction(async (tx) => {
       await setHistoryContext(tx, { ...history, action: 'academic_period' });
       if (history.actorRole && history.actorRole !== 'admin' && history.schoolId !== schoolId) throw new StudentHistoryError('Cannot change another school academic period', 403);
@@ -2782,6 +2782,10 @@ export class DatabaseStorage implements IStorage {
 
         if (!currentTerm || !currentSession) {
           throw new Error("No active term or session found for this school");
+        }
+        // Recheck the requested source period under the school transaction lock.
+        if (expected && (currentTerm !== expected.term || currentSession !== expected.session)) {
+          return { newTerm: currentTerm, newSession: currentSession, unchanged: true };
         }
 
         let newTerm: string;

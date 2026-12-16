@@ -407,7 +407,7 @@ export function ReportCardManagement({
 
   // Task #198: explicit promotion step state — set after third-term generation
   const [showPromotionPrompt, setShowPromotionPrompt] = useState(false);
-  const [showAdvancePrompt, setShowAdvancePrompt] = useState(false);
+  const [promotionPeriod, setPromotionPeriod] = useState<{schoolId: string; term: string; session: string} | null>(null);
   const [pendingSkippedIds, setPendingSkippedIds] = useState<Set<string>>(new Set());
   const [isPromoting, setIsPromoting] = useState(false);
 
@@ -559,6 +559,8 @@ export function ReportCardManagement({
       const currentTerm = selectedTerm || academicInfo?.currentTerm;
       const currentSession = selectedSession || academicInfo?.currentSession;
       const isThirdTerm = currentTerm === "Third Term";
+      if (!activeSchoolId || !currentTerm || !currentSession) throw new Error("Select a school and academic period.");
+      const period = { schoolId: activeSchoolId, term: currentTerm, session: currentSession };
       const resumptionDateStr = format(resumptionDate, "PPP");
 
       // Split students into validated and skipped groups
@@ -592,7 +594,7 @@ export function ReportCardManagement({
         // had assessments / promotion-ledger membership in this class+session) instead.
         const promotedForThisSession =
           promotionStatus?.promoted && promotionStatus.session === currentSession;
-        const classStudents = promotedForThisSession
+        const classStudents = (promotedForThisSession || academicInfo?.currentTerm !== currentTerm || academicInfo?.currentSession !== currentSession)
           ? await apiRequest(
               `/api/admin/students/historical-by-class?classId=${encodeURIComponent(classId)}&term=${encodeURIComponent(currentTerm || "")}&session=${encodeURIComponent(currentSession || "")}`,
             )
@@ -674,14 +676,16 @@ export function ReportCardManagement({
         description: `Reports generated for ${generatedCount} student${generatedCount !== 1 ? "s" : ""}. ${newSkippedStudents.length > 0 ? `${newSkippedStudents.length} student${newSkippedStudents.length !== 1 ? "s were" : " was"} skipped due to incomplete data.` : ""}`.trim(),
       });
 
-      // Report creation must never advance the academic calendar implicitly.
-      // Only a separate, explicitly confirmed action may do so.
-      if (isThirdTerm) {
-        setPendingSkippedIds(new Set(newSkippedStudents.map((s) => s.studentId)));
-        setShowPromotionPrompt(true);
-      } else if (academicInfo?.currentTerm === currentTerm &&
-                 academicInfo?.currentSession === currentSession) {
-        setShowAdvancePrompt(true);
+      // Only a successful current-period generation may advance the calendar.
+      if (generatedCount > 0 && academicInfo?.currentTerm === currentTerm &&
+          academicInfo?.currentSession === currentSession) {
+        if (isThirdTerm) {
+          setPendingSkippedIds(new Set(newSkippedStudents.map((s) => s.studentId)));
+          setPromotionPeriod(period);
+          setShowPromotionPrompt(true);
+        } else {
+          await advanceAcademicTerm.mutateAsync(period);
+        }
       }
     } catch (error) {
       console.error("Report generation process failed:", error);
@@ -698,25 +702,27 @@ export function ReportCardManagement({
 
   // Task #198: explicit "Promote & Advance" handler — the ONLY place promotion runs.
   const handlePromoteAndAdvance = async () => {
+    if (!promotionPeriod || promotionPeriod.schoolId !== activeSchoolId || promotionPeriod.term !== 'Third Term' || promotionPeriod.session !== selectedSession) return;
+    const period = promotionPeriod;
     setIsPromoting(true);
     try {
-      await promoteStudentsToNextClass(pendingSkippedIds);
+      await promoteStudentsToNextClass(pendingSkippedIds, period.session);
       toast({
         title: "Students Promoted",
         description: pendingSkippedIds.size > 0
           ? `Validated students promoted. ${pendingSkippedIds.size} skipped student${pendingSkippedIds.size !== 1 ? "s were" : " was"} not promoted.`
           : "All students have been promoted to their next classes.",
       });
-      await advanceAcademicTerm.mutateAsync();
+      await advanceAcademicTerm.mutateAsync(period);
       setShowPromotionPrompt(false);
       queryClient.invalidateQueries({ queryKey: ["/api/admin/promotion-status", activeSchoolId] });
     } catch (error: any) {
       if (error?.alreadyPromoted) {
         // Promotion already ran (possibly a prior attempt where advance-term failed).
         // If the school is still stuck on Third Term, finish the advance now.
-        if (academicInfo?.currentTerm === "Third Term") {
+        if (academicInfo?.currentTerm === "Third Term" && academicInfo?.currentSession === period.session) {
           try {
-            await advanceAcademicTerm.mutateAsync();
+            await advanceAcademicTerm.mutateAsync(period);
             toast({
               title: "Term Advanced",
               description: "Students were already promoted; the term has now been advanced.",
@@ -751,7 +757,7 @@ export function ReportCardManagement({
   };
 
   // Student promotion logic for third term — skippedIds are excluded from promotion
-  const promoteStudentsToNextClass = async (skippedIds: Set<string> = new Set()) => {
+  const promoteStudentsToNextClass = async (skippedIds: Set<string>, expectedSession: string) => {
     console.log("Starting student promotion process...");
 
     try {
@@ -803,7 +809,7 @@ export function ReportCardManagement({
 
       const result = await apiRequest("/api/admin/promote-students/bulk", {
         method: "POST",
-        body: { schoolId: activeSchoolId, promotions },
+        body: { schoolId: activeSchoolId, promotions, expectedSession },
       });
       console.log(`Promotion complete: ${result.totalPromoted} promoted, ${result.totalGraduated} graduated`);
     } catch (error: any) {
@@ -847,16 +853,16 @@ export function ReportCardManagement({
 
   // Term progression system
   const advanceAcademicTerm = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (period: { schoolId: string; term: string; session: string }) => {
       return await apiRequest("/api/admin/advance-term", {
         method: "POST",
-        body: activeSchoolId ? { schoolId: activeSchoolId } : {},
+        body: { schoolId: period.schoolId, expectedTerm: period.term, expectedSession: period.session },
       });
     },
     onSuccess: (response) => {
       toast({
-        title: "Term Advanced Successfully",
-        description: `School has been advanced to ${response.newTerm} ${response.newSession}`,
+        title: response.unchanged ? "Academic period unchanged" : "Term Advanced Successfully",
+        description: response.unchanged ? `School is already at ${response.newTerm} ${response.newSession}. No additional advancement occurred.` : `School has been advanced to ${response.newTerm} ${response.newSession}`,
       });
       // Refresh current academic info for this school
       queryClient.invalidateQueries({
@@ -876,9 +882,7 @@ export function ReportCardManagement({
     },
   });
 
-  const handleAdvanceTerm = () => {
-    advanceAcademicTerm.mutate();
-  };
+
 
   // Handle individual validate & generate for a skipped student
   const handleIndividualValidateAndGenerate = async (skipped: SkippedStudent) => {
@@ -1774,7 +1778,7 @@ export function ReportCardManagement({
               disabled={!resumptionDate}
               className="bg-green-600 hover:bg-green-700"
             >
-              Generate Reports (No Term Change)
+              Generate Reports
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1991,31 +1995,13 @@ export function ReportCardManagement({
                 <span><strong>Third Term:</strong> Generating reports does <strong>not</strong> move anyone. Afterwards you'll get a separate "Promote Students &amp; Advance Term" step — promotion can only run <strong>once per session</strong>, so regenerating reports is always safe.</span>
               </div>
             )}
-            {showAdvancePrompt && selectedTerm !== "Third Term" &&
-              academicInfo?.currentTerm === selectedTerm &&
-              academicInfo?.currentSession === selectedSession && (
-                <div className="rounded border border-blue-200 bg-blue-50 p-3 space-y-2">
-                  <p className="text-sm font-semibold">Reports generated. Advance the academic term?</p>
-                  <p className="text-xs">
-                    Advancing the term is separate from report generation. Verify that all reports
-                    are approved before moving the school calendar.
-                  </p>
-                  <div className="flex gap-2 flex-wrap">
-                    <Button size="sm" disabled={advanceAcademicTerm.isPending} onClick={async () => {
-                      await advanceAcademicTerm.mutateAsync();
-                      setShowAdvancePrompt(false);
-                    }}>Confirm Advance Term</Button>
-                    <Button size="sm" variant="outline" onClick={() => setShowAdvancePrompt(false)}>Not now</Button>
-                  </div>
-                </div>
-            )}
             {selectedTerm === "Third Term" && promotionStatus?.promoted && (
               <div className="flex items-center gap-2 text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2.5 py-1.5" data-testid="promotion-already-done">
                 <CheckCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>Students were already promoted for the {promotionStatus.session} session{promotionStatus.promotedAt ? ` on ${format(new Date(promotionStatus.promotedAt), "PPP")}` : ""}. Regenerating reports will not move them again.</span>
               </div>
             )}
-            {showPromotionPrompt && !promotionStatus?.promoted && (
+            {showPromotionPrompt && promotionPeriod?.schoolId === activeSchoolId && promotionPeriod?.session === selectedSession && (
               <div className="rounded-lg border border-blue-300 bg-blue-50 p-3 space-y-2" data-testid="promotion-prompt">
                 <div className="flex items-center gap-2 text-sm font-semibold text-blue-800">
                   <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -2055,7 +2041,7 @@ export function ReportCardManagement({
                   size="sm"
                   variant="outline"
                   className="h-7 text-xs border-blue-300 text-blue-700"
-                  onClick={() => setShowPromotionPrompt(true)}
+                  onClick={() => { if (activeSchoolId && selectedSession && selectedTerm === "Third Term") { setPromotionPeriod({ schoolId: activeSchoolId, term: selectedTerm, session: selectedSession }); setShowPromotionPrompt(true); } }}
                 >
                   Promote now
                 </Button>
