@@ -1,9 +1,10 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
+import { loadPreservedSubjectReport } from "./report-subject-history";
 import {
   assessments, attendance, classes, generatedReportCards, nonAcademicRatings, reportCardVersions,
-  schools, studentReportComments, studentSubjectRegistrations, students, users, calculateGrade,
+  schools, studentReportComments, studentSubjectRegistrations, classSubjectSessionSettings, students, users, calculateGrade,
 } from "@shared/schema";
 import { resolveReportCommentClassCode, validateReportCommentId, getSuggestedPrincipalOption } from "@shared/report-comment-policy";
 import { getPrincipalComment } from "@shared/report-principal-comment";
@@ -41,7 +42,7 @@ export async function buildIssuedReport(params: {
     .where(eq(students.id, studentId)).limit(1);
   if (!identity) throw new ReportIssueError("Student or report class not found", 404);
 
-  const [classSubjects, scoreRows, classScores, attendanceRows, behaviorRows, registrationRows, commentRows] = await Promise.all([
+  const [liveSubjects, liveStudentScores, liveClassScores, attendanceRows, behaviorRows, registrationRows, commentRows, preserved, sessionRules] = await Promise.all([
     storage.getClassSubjects(classId, session),
     db.select().from(assessments).where(and(
       eq(assessments.studentId, studentId), eq(assessments.classId, classId),
@@ -69,7 +70,18 @@ export async function buildIssuedReport(params: {
       eq(studentReportComments.term, term),
       eq(studentReportComments.session, session),
     )).limit(1),
+    loadPreservedSubjectReport(classId, session, term),
+    db.select().from(classSubjectSessionSettings).where(and(
+      eq(classSubjectSessionSettings.classId, classId),
+      eq(classSubjectSessionSettings.session, session),
+    )),
   ]);
+  const optionalIds = new Set(sessionRules.filter(rule => rule.isOptional).map(rule => rule.subjectId));
+  const classSubjects = preserved ? preserved.subjects.map(subject => ({
+    ...subject, name: subject.customName ?? subject.name, isOptional: optionalIds.has(subject.id),
+  })) : liveSubjects;
+  const classScores = preserved?.scores ?? liveClassScores;
+  const scoreRows = preserved ? preserved.scores.filter(score => score.studentId === studentId) : liveStudentScores;
   const isSeniorElective = /-SS[23]$/i.test(classId) || /S\.?S\.?S?\.?\s*[23]\b/i.test(identity.cls.name);
   const registration = registrationRows.find(row => row.studentId === studentId);
   const selectedOptionals = new Set(registration?.subjectIds || []);
