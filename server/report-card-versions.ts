@@ -7,7 +7,7 @@ import {
 } from "@shared/schema";
 import { resolveReportCommentClassCode, validateReportCommentId, getSuggestedPrincipalOption } from "@shared/report-comment-policy";
 import { getPrincipalComment } from "@shared/report-principal-comment";
-import { getBehavioralInterpretationText } from "@shared/report-behavior";
+import { getBehavioralInterpretationText, normalizeReportRating } from "@shared/report-behavior";
 import type { ReportCardParams, ReportSubjectRow } from "../client/src/lib/report-card-template";
 
 export type IssuedReportPayload = {
@@ -113,6 +113,18 @@ export async function buildIssuedReport(params: {
   });
   const totalScore = subjects.reduce((sum, sub) => sum + sub.total, 0);
   const averageScore = Math.round((totalScore / subjects.length) * 100) / 100;
+  const comparableAverages: number[] = [];
+  const peerIds = new Set(classScores.map(score => score.studentId));
+  for (const peerId of peerIds) {
+    const peerRegistration = registrationRows.find(row => row.studentId === peerId);
+    const peerSubjects = classSubjects.filter(subject => !isSeniorElective || !subject.isOptional || peerRegistration?.subjectIds.includes(subject.id));
+    if (!peerSubjects.length) continue;
+    const marks = peerSubjects.map(subject => classScores.find(score => score.studentId === peerId && score.subjectId === subject.id));
+    if (marks.some(mark => !mark || mark.firstCA == null || mark.secondCA == null || mark.exam == null)) continue;
+    comparableAverages.push(Math.round((marks.reduce((sum, mark) => sum + Number(mark!.firstCA) + Number(mark!.secondCA) + Number(mark!.exam), 0) / peerSubjects.length) * 100) / 100);
+  }
+  const classPosition = !options.legacy && comparableAverages.includes(averageScore)
+    ? 1 + comparableAverages.filter(value => value > averageScore).length : null;
   const classCode = resolveReportCommentClassCode(classId, identity.cls.name);
   const chosenComments = commentRows[0];
   const teacherComment = chosenComments?.teacherCommentId
@@ -134,11 +146,11 @@ export async function buildIssuedReport(params: {
 
   const rating = behaviorRows[0];
   const behavior = {
-    attendancePunctuality: rating?.attendancePunctuality ?? 3,
-    neatnessOrganization: rating?.neatnessOrganization ?? 3,
-    respectPoliteness: rating?.respectPoliteness ?? 3,
-    participationTeamwork: rating?.participationTeamwork ?? 3,
-    responsibility: rating?.responsibility ?? 3,
+    attendancePunctuality: normalizeReportRating(rating?.attendancePunctuality),
+    neatnessOrganization: normalizeReportRating(rating?.neatnessOrganization),
+    respectPoliteness: normalizeReportRating(rating?.respectPoliteness),
+    participationTeamwork: normalizeReportRating(rating?.participationTeamwork),
+    responsibility: normalizeReportRating(rating?.responsibility),
   };
   const attendanceRecord = attendanceRows[0];
   const attendanceDays = !identity.cls.ignoreAttendance && attendanceRecord?.totalDays
@@ -175,6 +187,7 @@ export async function buildIssuedReport(params: {
       studentPhotoUrl: identity.student.profileImage || null,
       principalSignatureUrl: identity.school?.principalSignature || null,
       subjects, attendanceDays, behavioralRating: behavior,
+      classPosition, classSize: classPosition ? comparableAverages.length : null,
       teacherComment,
       principalComment: chosenPrincipal?.text || suggestedPrincipal?.text ||
         (earlyYears ? "" : getPrincipalComment(averageScore)),

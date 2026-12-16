@@ -1,0 +1,53 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { matchesReportPeriod } from "../../shared/report-period";
+import { normalizeReportRating, getBehavioralInterpretationText } from "../../shared/report-behavior";
+import { generateReportCardHtml, type ReportCardParams } from "../../client/src/lib/report-card-template";
+
+test("repeating the original report period does not match the advanced calendar", () => {
+  const first = { term: "First Term", session: "2026/2027" };
+  assert.equal(matchesReportPeriod(first, first), true);
+  assert.equal(matchesReportPeriod({ term: "Second Term", session: "2026/2027" }, first), false);
+  assert.equal(matchesReportPeriod({ term: "First Term", session: "2027/2028" }, first), false);
+  assert.equal(matchesReportPeriod({ term: "Third Term", session: "2027/2028" }, { term: "Third Term", session: "2026/2027" }), false);
+});
+test("missing or unselected behavioural ratings default to Good", () => {
+  for (const value of [null, undefined, 0]) assert.equal(normalizeReportRating(value), 3);
+  assert.equal(normalizeReportRating(5), 5);
+  assert.equal(normalizeReportRating(2), 2);
+  assert.equal(getBehavioralInterpretationText(null), "Good Behavior");
+});
+const params: ReportCardParams = {
+  studentName: "Test & Student", studentId: "SOWA/26/0001", className: "Basic 5", gender: "Female", ageDisplay: "10 yrs",
+  term: "First Term", session: "2026/2027", nextTermDate: "2027-01-11", principalComment: "<script>alert(1)</script>",
+  subjects: [{ name: "Mathematics", firstCA: 18, secondCA: 17, exam: 52, total: 87, grade: "A1", remark: "Excellent", classAverage: 75, position: 2 }],
+  attendanceDays: {total: 65, present: 62}, behavioralRating: null,
+};
+test("Blaq and Classic use the same payload, escape content and default ratings", () => {
+  for (const template of ["blaq", "classic"] as const) {
+    const html = generateReportCardHtml(params, template);
+    assert.ok(html.includes('data-template="' + template + '"'));
+    assert.match(html, /Test &amp; Student/);
+    assert.match(html, />Good</);
+    assert.doesNotMatch(html, /<script>alert/);
+    assert.match(html, /87/);
+  }
+  const blaq = generateReportCardHtml(params, "blaq");
+  assert.match(blaq, /95\.4%/);
+  assert.match(blaq, /Next term begins/);
+  assert.doesNotMatch(blaq, /Promotion decision/);
+  assert.match(generateReportCardHtml({...params, term: "Third Term", promotionText: "Promoted to Basic 6"}, "blaq"), /Promoted to Basic 6/);
+});
+test("server checks the report source under the school lock and all active viewers use the shared setting", () => {
+  const storage = readFileSync("server/storage.ts", "utf8");
+  const fn = storage.slice(storage.indexOf("async advanceAcademicTermForSchool("));
+  assert.ok(fn.indexOf("lockHistorySchools") < fn.indexOf("matchesReportPeriod"));
+  assert.ok(fn.includes("unchanged: true"));
+  assert.ok(fn.includes("Complete the school's bulk promotion before advancing the session"));
+  for (const path of ["client/src/components/report-card-management.tsx", "client/src/components/draft-report-preview.tsx", "client/src/pages/student-dashboard.tsx", "client/src/pages/teacher-dashboard.tsx"]) {
+    const source = readFileSync(path, "utf8");
+    assert.match(source, /useReportTemplate\(\)/);
+    assert.match(source, /generateReportCardHtml\(/);
+  }
+});
