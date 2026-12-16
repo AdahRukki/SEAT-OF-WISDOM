@@ -870,6 +870,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const user = (req as any).user;
       const { currentClassId, nextClassId, studentIds } = req.body;
+      if (user.role !== 'admin' && nextClassId === 'graduated') return res.status(403).json({ error: 'Only the Main Admin can graduate students.' });
 
       await promoteWithHistory(db, req.body, studentHistoryContext(req, 'promotion'));
 
@@ -905,6 +906,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "promotions array is required" });
       }
 
+      if (user.role !== 'admin' && promotions.some(p => p?.nextClassId === 'graduated')) return res.status(403).json({ error: 'Only the Main Admin can graduate students.' });
       const currentInfo = await storage.getCurrentAcademicInfo(schoolId);
       const session = currentInfo?.currentSession;
       if (!session) return res.status(400).json({ error: "School has no current session set" });
@@ -1022,7 +1024,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/admin/students/deactivate-batch', authenticate, requirePermission('tab_students'), async (req, res) => {
+  app.post('/api/admin/students/deactivate-batch', authenticate, requireMainAdmin, async (req, res) => {
     try {
       res.json(await deactivateStudents(db, (req as any).user, req.body));
     } catch (error) {
@@ -1030,8 +1032,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Withdraw students (stopped/withdrew) — main admin, or sub-admin with permission
-  app.post('/api/admin/withdraw-students', authenticate, requirePermission('students_view_withdrawn'), async (req, res) => {
+  // Withdraw students (stopped/withdrew) — main admin only
+  app.post('/api/admin/withdraw-students', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const actor = (req as any).user;
       const { studentIds } = req.body;
@@ -1476,6 +1478,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: 'User not found' });
       }
 
+      if (actor.role !== 'admin' && existingUser.role === 'student' && req.body.isActive !== undefined && req.body.isActive !== existingUser.isActive) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account status.' });
+      }
+
       if (actor.role === 'sub-admin' && existingUser.role === 'admin') {
         return res.status(403).json({ error: 'Access denied' });
       }
@@ -1545,6 +1551,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const existingUser = await storage.getUserById(id);
       if (!existingUser) {
         return res.status(404).json({ error: 'User not found' });
+      }
+
+      if (actor.role !== 'admin' && existingUser.role === 'student' && req.body.isActive !== undefined && req.body.isActive !== existingUser.isActive) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account status.' });
       }
 
       if (actor.role === 'sub-admin' && existingUser.role === 'admin') {
@@ -1640,6 +1650,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: 'Cannot manage users outside your school' });
       }
 
+      if (user.role === 'student' && actor.role !== 'admin') {
+        return res.status(403).json({ error: 'Only the Main Admin can delete students.' });
+      }
       const requiredPermission = user.role === 'student' ? 'students_delete' : 'tab_users';
       if (!hasPermission(actor.role, actor.permissions, requiredPermission)) {
         return res.status(403).json({ error: 'You do not have permission to delete this user' });
@@ -2190,6 +2203,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const updateData = req.body;
+      if ((req as any).user.role !== 'admin' && (updateData.isActive !== undefined || updateData.status !== undefined)) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account or enrolment status.' });
+      }
       const mutationHistory = studentHistoryContext(req);
       if (Object.prototype.hasOwnProperty.call(updateData, 'studentType')) {
         if ((req as any).user.role !== 'admin') return res.status(403).json({ error: 'Only the Main Admin can change student type.' });
