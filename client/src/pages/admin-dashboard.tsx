@@ -2888,6 +2888,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     mutationFn: async (studentData: { id: string; [key: string]: any }) => {
       // Convert date string to Date object if provided
       const processedData = { ...studentData };
+      if (user?.role !== 'admin') { delete processedData.isActive; delete processedData.status; }
       if (processedData.dateOfBirth && typeof processedData.dateOfBirth === 'string') {
         processedData.dateOfBirth = new Date(processedData.dateOfBirth);
       }
@@ -4552,7 +4553,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                             Change Class ({selectedStudentsForClassChange.size})
                           </Button>
                         )}
-                        {perm('tab_students') && selectedStudentsForClassChange.size > 0 && (
+                        {user?.role === 'admin' && selectedStudentsForClassChange.size > 0 && (
                           <Button variant="destructive" size="sm" className="min-h-11" data-testid="button-batch-deactivate"
                             disabled={deactivateStudentsMutation.isPending || !selectedClassStudents.some(s => selectedStudentsForClassChange.has(s.id) && s.user?.isActive !== false)}
                             onClick={() => setDeactivationSelection({ classId: selectedClassForStudents, students: selectedClassStudents.filter(s => selectedStudentsForClassChange.has(s.id) && s.user?.isActive !== false) })}>
@@ -4604,6 +4605,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               <Edit className="h-3 w-3 sm:mr-1" />
                               <span className="hidden sm:inline">Edit</span>
                             </Button>
+                            {user?.role === 'admin' && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -4615,7 +4617,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               {isActive ? <UserX className="h-3 w-3 sm:mr-1" /> : <UserCheck className="h-3 w-3 sm:mr-1" />}
                               <span className="hidden sm:inline">{isActive ? 'Deactivate' : 'Activate'}</span>
                             </Button>
-                            {perm('students_delete') && (
+                            )}
+                            {user?.role === 'admin' && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -6089,6 +6092,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       <input
                         type="checkbox"
                         id="edit-isActive"
+                        disabled={user?.role !== "admin" && selectedUserForEdit?.role === "student"}
                         checked={editIsActive}
                         onChange={(e) => setEditIsActive(e.target.checked)}
                         className="rounded border-gray-300"
@@ -6146,7 +6150,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         email: editEmail, 
                         role: editRole,
                         schoolId: editRole === 'admin' || editSchoolId === 'all' ? undefined : editSchoolId,
-                        isActive: editIsActive,
+                        ...(user?.role === "admin" || selectedUserForEdit.role !== "student" ? { isActive: editIsActive } : {}),
                         ...(editChangePassword && editPassword && {
                           password: editPassword
                         })
@@ -6464,7 +6468,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                                 variant="outline"
                                 className="text-green-600 border-green-600 hover:bg-green-50"
                                 onClick={() => reactivateStudentMutation.mutate(student.id)}
-                                disabled={reactivateStudentMutation.isPending}
+                                disabled={user?.role !== "admin" || reactivateStudentMutation.isPending}
                               >
                                 <UserCheck className="w-4 h-4 mr-1" />
                                 Reactivate
@@ -8820,6 +8824,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     </p>
                   </div>
                   
+                  {user?.role === 'admin' && (
                   <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
                     <div className="space-y-0.5">
                       <Label htmlFor="isActive" className="text-sm font-medium text-gray-700 dark:text-gray-300">Student Status</Label>
@@ -8834,6 +8839,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       data-testid="switch-student-active"
                     />
                   </div>
+                  )}
                 </CardContent>
               </Card>
 
@@ -9272,7 +9278,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </Dialog>
 
         {/* Delete Student Confirmation Dialog */}
-        <Dialog open={isDeleteStudentDialogOpen} onOpenChange={setIsDeleteStudentDialogOpen}>
+        <Dialog open={user?.role === "admin" && isDeleteStudentDialogOpen} onOpenChange={setIsDeleteStudentDialogOpen}>
           <DialogContent className="max-w-md">
             <DialogHeader>
               <DialogTitle className="text-red-600">Delete Student</DialogTitle>
@@ -9374,7 +9380,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!deactivationSelection} onOpenChange={open => { if (!open && !deactivateStudentsMutation.isPending) setDeactivationSelection(null); }}>
+      <Dialog open={user?.role === "admin" && !!deactivationSelection} onOpenChange={open => { if (!open && !deactivateStudentsMutation.isPending) setDeactivationSelection(null); }}>
         <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader><DialogTitle>Deactivate {deactivationSelection?.students.length} students?</DialogTitle>
             <DialogDescription>These students will be unable to log in and will leave the active student list. Their scores, payments and class records will be kept. This does not mark them as withdrawn. You can reactivate them using Show inactive and Edit Student.</DialogDescription></DialogHeader>
