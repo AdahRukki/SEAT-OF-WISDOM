@@ -53,7 +53,6 @@ export default function StudentDashboard() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showReportDialog, setShowReportDialog] = useState(false);
-  const [reportHtml, setReportHtml] = useState("");
   const [showReceiptDialog, setShowReceiptDialog] = useState(false);
   const [receiptHtml, setReceiptHtml] = useState("");
   const [activeReceiptRecord, setActiveReceiptRecord] = useState<any>(null);
@@ -519,10 +518,10 @@ export default function StudentDashboard() {
     return Math.round(total / assessments.length);
   };
 
-  const overallAverage = officialSnapshot
-    ? Math.round(officialSnapshot.averageScore) : calculateOverallAverage();
+  const overallAverage = reportPayload
+    ? Math.round(reportPayload.averageScore) : calculateOverallAverage();
   const overallGrade = calculateGrade(overallAverage);
-  const shownSubjectRows = officialSnapshot?.params.subjects || assessments.map(assessment => {
+  const shownSubjectRows = reportPayload?.params.subjects || assessments.map(assessment => {
     const firstCA = Number(assessment.firstCA ?? 0);
     const secondCA = Number(assessment.secondCA ?? 0);
     const exam = Number(assessment.exam ?? 0);
@@ -1258,7 +1257,7 @@ export default function StudentDashboard() {
                       Please check back later or contact your school administrator.
                     </p>
                   </div>
-                ) : scoresPublicationStatus?.published && !publishedScoreInfo?.nextTermResumes ? (
+                ) : scoresPublicationStatus?.published && !publishedScoreInfo?.nextTermResumes && !reportStatus?.generated ? (
                   <div className="text-center py-12 px-4">
                     <AlertCircle className="mx-auto h-16 w-16 text-orange-500 mb-4" />
                     <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
@@ -1327,6 +1326,7 @@ export default function StudentDashboard() {
                         Ask the school if an archived copy is required.
                       </p>
                     )}
+                    {reportTemplate.isError && <RequestError message="The academy report template could not be loaded." retry={() => void reportTemplate.refetch()} />}
                     {/* Subject Scores List - Compact */}
                     <div className="space-y-2 mb-4">
                       {shownSubjectRows.map((assessment, idx) => {
@@ -1370,7 +1370,6 @@ export default function StudentDashboard() {
                         onClick={() => {
                           const html = generateReportHtml();
                           if (html) {
-                            setReportHtml(html);
                             setShowReportDialog(true);
                           }
                         }}
@@ -1938,16 +1937,17 @@ export default function StudentDashboard() {
             </DialogTitle>
           </DialogHeader>
           
-          {reportHtml && (
+          {showReportDialog && reportPayload && reportTemplate.data && !reportTemplate.isError && (
             <div className="flex-1 overflow-auto bg-gray-100 p-4">
               <iframe
-                srcDoc={generateReportHtml() || ""}
+                srcDoc={(generateReportHtml() || "").replace('<button class="print-button" onclick="window.print()">Print Report Card</button>', "")}
                 className="w-full bg-white shadow-lg mx-auto"
                 style={{ 
                   width: '100%',
                   height: 'calc(95vh - 80px)',
                   border: 'none'
                 }}
+                sandbox=""
                 title="Report Card Preview"
               />
             </div>

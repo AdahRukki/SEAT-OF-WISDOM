@@ -74,7 +74,6 @@ import {
   ChevronRight,
   UserX,
 } from "lucide-react";
-import { calculateGrade } from "@shared/schema";
 import { hasPermission } from "@shared/permissions";
 import { ReportCommentSelector } from "./report-comment-selector";
 import { generateReportCardHtml } from "@/lib/report-card-template";
@@ -705,7 +704,7 @@ export function ReportCardManagement({
 
   // Task #198: explicit "Promote & Advance" handler — the ONLY place promotion runs.
   const handlePromoteAndAdvance = async () => {
-    if (!promotionPeriod || promotionPeriod.schoolId !== activeSchoolId || promotionPeriod.term !== 'Third Term' || promotionPeriod.session !== selectedSession) return;
+    if (!promotionPeriod || promotionPeriod.schoolId !== activeSchoolId || promotionPeriod.term !== 'Third Term' || promotionPeriod.session !== selectedSession || selectedTerm !== 'Third Term') return;
     const period = promotionPeriod;
     setIsPromoting(true);
     try {
@@ -750,7 +749,7 @@ export function ReportCardManagement({
         console.error("Promote & advance failed:", error);
         toast({
           title: "Promotion Failed",
-          description: "Student promotion failed. The term was not advanced. You can retry safely.",
+          description: error?.message || "Student promotion or term advancement failed. You can retry safely.",
           variant: "destructive",
         });
       }
@@ -764,14 +763,22 @@ export function ReportCardManagement({
     console.log("Starting student promotion process...");
 
     try {
-      // SNAPSHOT: fetch all student lists BEFORE any DB writes to prevent cascade re-promotion.
-      // Phase 1: classes that went through school-wide validation (have assessed students)
+      const status = await apiRequest("/api/admin/promotion-status?" + new URLSearchParams({ schoolId: activeSchoolId, session: expectedSession }));
+      if (status.promoted) throw Object.assign(new Error("Students were already promoted for this session"), { alreadyPromoted: true });
+      const fresh = await schoolValidateMutation.mutateAsync({ schoolId: activeSchoolId, term: "Third Term", session: expectedSession });
+      const reports: GeneratedReportCard[] = await apiRequest("/api/admin/generated-reports?schoolId=" + encodeURIComponent(activeSchoolId));
+      const issued = reports.filter(report => report.term === "Third Term" && report.session === expectedSession);
+      if (!issued.length) throw new Error("Generate this session's Third Term reports before promoting.");
+      const issuedStudents = new Set(issued.map(report => report.classId + ":" + report.studentId));
+      const validatedClasses = fresh.classes as typeof schoolValidationResults;
+      const validatedStudents = fresh.studentResults as Record<string, ValidationResult>;
+      // Snapshot original classes before any writes; reloads use fresh validation.
       const snapshot: Record<string, string[]> = {};
-      for (const classId in schoolValidationResults) {
-        if (schoolValidationResults[classId].validatedStudents > 0) {
+      for (const classId in validatedClasses) {
+        if (validatedClasses[classId].validatedStudents > 0) {
           const classStudents = await apiRequest(`/api/admin/students/class/${classId}`);
           snapshot[classId] = classStudents
-            .filter((s: any) => !skippedIds.has(s.id))
+            .filter((s: any) => !skippedIds.has(s.id) && validatedStudents[s.id]?.hasAllScores && issuedStudents.has(classId + ':' + s.id))
             .map((s: any) => s.id);
         }
       }
@@ -779,8 +786,8 @@ export function ReportCardManagement({
       // Phase 2: classes that ARE in schoolValidationResults but have validatedStudents === 0
       // (finance-only / no subjects / SS3 with no scores). These are already in
       // schoolValidationResults so Phase 1 skipped them — fetch & include their students now.
-      for (const classId in schoolValidationResults) {
-        if (schoolValidationResults[classId].validatedStudents === 0 && !(classId in snapshot)) {
+      for (const classId in validatedClasses) {
+        if (validatedClasses[classId].validatedStudents === 0 && !(classId in snapshot)) {
           const classStudents = await apiRequest(`/api/admin/students/class/${classId}`);
           const ids = classStudents
             .filter((s: any) => !skippedIds.has(s.id))
@@ -805,10 +812,7 @@ export function ReportCardManagement({
         }
       }
 
-      if (promotions.length === 0) {
-        console.log("No classes eligible for promotion.");
-        return;
-      }
+      if (promotions.length === 0) throw new Error("No eligible students found. Verify report generation and promotion eligibility.");
 
       const result = await apiRequest("/api/admin/promote-students/bulk", {
         method: "POST",
@@ -820,7 +824,7 @@ export function ReportCardManagement({
       if (error?.alreadyPromoted || /already promoted/i.test(error?.message || "")) {
         throw Object.assign(new Error("Students were already promoted for this session"), { alreadyPromoted: true });
       }
-      throw new Error("Failed to promote students to next classes");
+      throw new Error(error?.message || "Failed to promote students to next classes");
     }
   };
 
@@ -1067,7 +1071,7 @@ export function ReportCardManagement({
       for (const student of readyStudents) {
         try {
           // Create report card record for each student
-          const issuedReport = await createReportMutation.mutateAsync({
+          await createReportMutation.mutateAsync({
             studentId: student.id,
             classId: selectedClass,
             term: selectedTerm,
@@ -1079,26 +1083,7 @@ export function ReportCardManagement({
             attendancePercentage: "0", // This would be calculated from attendance data
           });
 
-          // Generate and print individual report card
-          await handleViewReportCard(
-            {
-              id: issuedReport.id,
-              studentId: student.id,
-              classId: selectedClass,
-              term: selectedTerm,
-              session: selectedSession,
-              studentName: formatStudentName(student.user),
-              className:
-                classes.find((c) => c.id === selectedClass)?.name || "",
-              totalScore: "0",
-              averageScore: "0",
-              attendancePercentage: "0",
-              generatedAt: new Date().toISOString(),
-              generatedBy: user?.firstName + " " + user?.lastName || "Admin",
-            },
-            batchResumptionDate,
-          );
-
+          // Use the generated reports list for previews and A4 exports.
           successCount++;
         } catch (error) {
           console.error(
@@ -1274,11 +1259,8 @@ export function ReportCardManagement({
                     if (!historyReport || !reportTemplate.data || reportTemplate.isError) return;
                     try {
                       const result = await apiRequest(`/api/admin/report-versions/${historyReport.id}/history/${version.id}`);
-                      const win = window.open("", "_blank", "width=900,height=1100");
-                      if (!win) throw new Error("Allow pop-ups to open the report");
-                      win.document.open();
-                      win.document.write(generateReportCardHtml(result.version.snapshot.params, reportTemplate.data.template));
-                      win.document.close();
+                      setPreviewReport({ reportId: historyReport.id, studentName: historyReport.studentName, className: historyReport.className, term: historyReport.term, session: historyReport.session, version: result.version.version, params: result.version.snapshot.params });
+                      setHistoryReport(null);
                     } catch (error: any) {
                       toast({ title: "Unable to open archived version", description: error?.message || "Please try again", variant: "destructive" });
                     }
@@ -1638,16 +1620,16 @@ export function ReportCardManagement({
                 </div>
               </div>
             )}
-            {selectedTerm === "Third Term" && !showPromotionPrompt && !promotionStatus?.promoted && generatedReports.length > 0 && academicInfo?.currentTerm === "Third Term" && (
+            {selectedTerm === "Third Term" && !showPromotionPrompt && generatedReports.some(report => report.term === "Third Term" && report.session === selectedSession) && academicInfo?.currentTerm === "Third Term" && academicInfo?.currentSession === selectedSession && (
               <div className="flex items-center justify-between gap-2 text-xs text-blue-700 bg-blue-50 border border-blue-200 rounded px-2.5 py-1.5" data-testid="promotion-pending-reminder">
-                <span>Third-term reports exist but students have not been promoted yet for this session.</span>
+                <span>{promotionStatus?.promoted ? 'Promotion already completed. Finish advancing the academic calendar.' : 'Third-term reports exist. Confirm promotion for this session.'}</span>
                 <Button
                   size="sm"
                   variant="outline"
                   className="h-7 text-xs border-blue-300 text-blue-700"
                   onClick={() => { if (activeSchoolId && selectedSession && selectedTerm === "Third Term") { setPromotionPeriod({ schoolId: activeSchoolId, term: selectedTerm, session: selectedSession }); setShowPromotionPrompt(true); } }}
                 >
-                  Promote now
+                  {promotionStatus?.promoted ? 'Finish advancement' : 'Promote now'}
                 </Button>
               </div>
             )}

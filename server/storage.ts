@@ -1,3 +1,4 @@
+import { matchesReportPeriod } from "../shared/report-period";
 import { loadReportPeriodSubjects, loadPreservedSubjectReport } from "./report-subject-history";
 import { formatStudentName } from "../shared/student-name";
 import { mergeConfirmedZeroMask } from "../shared/score-completion";
@@ -2784,10 +2785,17 @@ export class DatabaseStorage implements IStorage {
           throw new Error("No active term or session found for this school");
         }
         // Recheck the requested source period under the school transaction lock.
-        if (expected && (currentTerm !== expected.term || currentSession !== expected.session)) {
+        if (expected && !matchesReportPeriod({ term: currentTerm, session: currentSession }, expected)) {
           return { newTerm: currentTerm, newSession: currentSession, unchanged: true };
         }
 
+        // The calendar cannot move to a new school session before its promotion.
+        if (expected && currentTerm === "Third Term") {
+          const [promotion] = await tx.select({ id: promotionRecords.id }).from(promotionRecords).where(and(
+            eq(promotionRecords.schoolId, schoolId), eq(promotionRecords.session, currentSession), eq(promotionRecords.isBulk, true)
+          )).limit(1);
+          if (!promotion) throw new Error("Complete the school's bulk promotion before advancing the session");
+        }
         let newTerm: string;
         let newSession: string;
 
