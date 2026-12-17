@@ -30,3 +30,21 @@ test("student list groups active students by class and sorts by student ID", asy
   assert.equal(result[1].students.length,0);
   assert.equal(groupStudentClassLists(students,classes,"a").length,1);
 });
+
+test("student class list creates real PDF and XLSX blobs for one and multiple classes", async () => {
+  const { createStudentClassListFile } = await import("../../client/src/lib/student-class-list");
+  const groups = [{classId:"a",className:"Basic 1",students:[{name:"Okeke Ada",studentId:"SOWA/26/2"}]},{classId:"b",className:"Basic 2",students:[]}];
+  for (const selected of [groups.slice(0,1),groups]) {
+    const pdf=createStudentClassListFile("School 1",selected,"pdf");
+    assert.ok(pdf.blob.size>100);
+    assert.equal((await pdf.blob.text()).slice(0,4),"%PDF");
+    const excel=createStudentClassListFile("School 1",selected,"excel");
+    const bytes=new Uint8Array(await excel.blob.arrayBuffer());
+    assert.equal(bytes[0],0x50);assert.equal(bytes[1],0x4b);
+    const XLSX=await import("xlsx");
+    const workbook=XLSX.read(bytes,{type:"array"});
+    assert.equal(workbook.SheetNames.length,selected.length);
+    const rows=XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]],{header:1});
+    assert.deepEqual(rows[6],[1,"Okeke Ada","SOWA/26/2"]);
+  }
+});

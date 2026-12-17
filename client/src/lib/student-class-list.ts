@@ -1,10 +1,12 @@
 import { formatStudentName } from "@shared/student-name";
+import { jsPDF } from "jspdf";
+import * as XLSX from "xlsx";
 
-type Student = { id: string; studentId: string; classId: string | null; user?: { firstName?: string | null; middleName?: string | null; lastName?: string | null; isActive?: boolean | null } | null; status?: string | null };
+export type ClassListStudent = { id: string; studentId: string; classId: string | null; user?: { firstName?: string | null; middleName?: string | null; lastName?: string | null; isActive?: boolean | null } | null; status?: string | null };
 type Class = { id: string; name: string; sortOrder?: number | null };
 export type ClassListGroup = { classId: string; className: string; students: { name: string; studentId: string }[] };
 
-export function groupStudentClassLists(students: Student[], classes: Class[], selectedClass: string): ClassListGroup[] {
+export function groupStudentClassLists(students: ClassListStudent[], classes: Class[], selectedClass: string): ClassListGroup[] {
   const selected = classes.filter(cls => selectedClass === "all" || cls.id === selectedClass)
     .sort((a,b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
   const unique = [...new Map(students.filter(student => student.user?.isActive !== false && (!student.status || student.status === "active")).map(student => [student.id,student])).values()];
@@ -20,10 +22,9 @@ function filename(school: string, groups: ClassListGroup[]) {
   return (school + "_" + (groups.length === 1 ? groups[0].className : "All_Classes") + "_Student_List").replace(/[^A-Za-z0-9_-]+/g, "_");
 }
 
-export async function downloadStudentClassLists(school: string, groups: ClassListGroup[], format: "pdf" | "excel") {
+export function createStudentClassListFile(school: string, groups: ClassListGroup[], format: "pdf" | "excel"): { blob: Blob; filename: string } {
   if (!groups.length) throw new Error("No classes available for this selection");
   if (format === "excel") {
-    const XLSX = await import("xlsx");
     const book = XLSX.utils.book_new();
     for (const group of groups) {
       const sheet = XLSX.utils.aoa_to_sheet([
@@ -37,10 +38,9 @@ export async function downloadStudentClassLists(school: string, groups: ClassLis
       while (book.SheetNames.includes(name)) { const tail = "_" + suffix++; name = base.slice(0,31-tail.length) + tail; }
       XLSX.utils.book_append_sheet(book,sheet,name);
     }
-    XLSX.writeFile(book,filename(school,groups)+".xlsx");
-    return;
+    const bytes = XLSX.write(book,{bookType:"xlsx",type:"array"}) as ArrayBuffer;
+    return {blob:new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),filename:filename(school,groups)+".xlsx"};
   }
-  const { jsPDF } = await import("jspdf");
   const doc = new jsPDF({orientation:"portrait",unit:"mm",format:"a4"});
   const left=12, right=198, bottom=282, cols=[left,left+12,right-48,right];
   let pages=0;
@@ -83,5 +83,5 @@ export async function downloadStudentClassLists(school: string, groups: ClassLis
   }
   const total=doc.getNumberOfPages();
   for(let i=1;i<=total;i++){doc.setPage(i);doc.setFont("helvetica","normal");doc.setFontSize(8);doc.text("Page "+i+" of "+total,105,290,{align:"center"});}
-  doc.save(filename(school,groups)+".pdf");
+  return {blob:doc.output("blob"),filename:filename(school,groups)+".pdf"};
 }

@@ -4492,7 +4492,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 )}
 
                 <div className="mb-4">
-                  <StudentClassListDownload key={selectedSchoolId || user?.schoolId} schoolId={selectedSchoolId || user?.schoolId || ""} schoolName={getSchoolName(selectedSchoolId || user?.schoolId || "")} classes={sortClassesByOrder(classes)} selectedClassId={selectedClassForStudents} />
+                  <StudentClassListDownload key={selectedSchoolId || user?.schoolId} schoolId={selectedSchoolId || user?.schoolId || ""} schoolName={getSchoolName(selectedSchoolId || user?.schoolId || "")} classes={sortClassesByOrder(classes)} selectedClassId={selectedClassForStudents} students={allStudents} ready={studentsLoaded && !studentsError && !classesError && !fetchingStudents && !fetchingClasses} loading={studentsPending || fetchingStudents || fetchingClasses} />
                 </div>
                 {/* Class Selection */}
                 <div className="mb-6">
