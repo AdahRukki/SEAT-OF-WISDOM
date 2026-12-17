@@ -3628,6 +3628,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Requires tab_scores OR tab_finance (finance bursars need this for historical class lookups).
   app.get('/api/admin/students/historical-by-class', authenticate, (req: Request, res: Response, next: NextFunction) => {
     const user = (req as any).user;
+    if (user?.role === 'bursar' && req.query.context === 'finance') return next();
     if (!user || (user.role !== 'admin' && user.role !== 'sub-admin')) {
       return res.status(403).json({ error: "Admin access required" });
     }
@@ -3644,6 +3645,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       };
       if (!classId || !term || !session) {
         return res.status(400).json({ error: "classId, term, and session are required" });
+      }
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role !== "admin" && cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Class is outside your school" });
       }
       // Use finance-aware method (with class-scoped fallback for finance-only classes)
       // when called from the finance tab; otherwise strict assessment-only for scores.
@@ -6103,6 +6109,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ==================== PAYMENT TRACKING & RECONCILIATION ====================
+
+  // Finance needs a minimal school-scoped roster even when student-management
+  // access is disabled. Never return credentials or parent/private profile data.
+  app.get("/api/payments/student-roster", authenticate, requireBursarOrAdmin, async (req, res) => {
+    try {
+      const actor = (req as any).user;
+      if (actor.role === "sub-admin" && !hasPermission(actor.role, actor.permissions, "tab_finance")) {
+        return res.status(403).json({ error: "Finance access required" });
+      }
+      const requested = typeof req.query.schoolId === "string" ? req.query.schoolId : "";
+      if (actor.role !== "admin" && requested && requested !== actor.schoolId) {
+        return res.status(403).json({ error: "School is outside your access" });
+      }
+      const schoolId = actor.role === "admin" ? requested : actor.schoolId;
+      if (!schoolId) return res.status(400).json({ error: "Select a school first" });
+      const [roster, classList] = await Promise.all([
+        db.select({
+          id: students.id, studentId: students.studentId, classId: students.classId,
+          className: classes.name, firstName: users.firstName, middleName: users.middleName, lastName: users.lastName,
+        }).from(students).innerJoin(users, eq(students.userId, users.id))
+          .innerJoin(classes, eq(students.classId, classes.id))
+          .where(and(eq(classes.schoolId, schoolId), eq(users.isActive, true), eq(students.status, "active"))),
+        db.select({ id: classes.id, name: classes.name, sortOrder: classes.sortOrder })
+          .from(classes).where(eq(classes.schoolId, schoolId)),
+      ]);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        students: roster.sort((a,b) => formatStudentName(a).localeCompare(formatStudentName(b)) || a.studentId.localeCompare(b.studentId)),
+        classes: classList.sort((a,b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name)),
+      });
+    } catch (error) {
+      console.error("Finance student roster failed", error);
+      res.status(500).json({ error: "Unable to load students for payment recording" });
+    }
+  });
 
   app.get("/api/payments/entry-balances", authenticate, requireBursarOrAdmin, async (req, res) => {
     try {

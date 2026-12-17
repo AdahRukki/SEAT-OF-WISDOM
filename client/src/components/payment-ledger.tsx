@@ -1,7 +1,7 @@
 import { matchesTotalPaymentStatus } from "@/lib/total-payment-balance";
 import { RequestError } from "@/components/request-error";
 import { ledgerQueryOptions } from "@/lib/ledger-query";
-import { formatStudentName } from "@shared/student-name";
+import { formatStudentName, matchesStudentNameOrId } from "@shared/student-name";
 import { FinanceDataDetails } from "./finance-data-details";
 import { BulkPaymentReceipts, receiptCandidates, type ReceiptCandidate } from "./bulk-payment-receipts";
 import { PaymentDateFilters } from "./payment-date-filters";
@@ -339,10 +339,7 @@ export function PaymentLedger({ schoolId, schoolName, currentTerm, currentSessio
   const filterEntries = (ledger: LedgerEntry[], forBalanceDownload = false) => {
     const searchedLedger = nameSearch.trim()
       ? (Array.isArray(ledger) ? ledger : []).filter((e) => {
-          const q = nameSearch.toLowerCase();
-          const name = formatStudentName(e).toLowerCase();
-          const sid = (e?.studentId ?? "").toLowerCase();
-          return name.includes(q) || sid.includes(q);
+          return matchesStudentNameOrId(e, e.studentId, nameSearch);
         })
       : (Array.isArray(ledger) ? ledger : []);
 

@@ -1,3 +1,4 @@
+import { StudentClassListDownload } from "@/components/student-class-list-download";
 import { ReportContactSettings } from "@/components/report-contact-settings";
 import { schoolQueryUrl } from "@/lib/school-query-url";
 import { RequestError } from "@/components/request-error";
@@ -4490,6 +4491,9 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </div>
                 )}
 
+                <div className="mb-4">
+                  <StudentClassListDownload key={selectedSchoolId || user?.schoolId} schoolId={selectedSchoolId || user?.schoolId || ""} schoolName={getSchoolName(selectedSchoolId || user?.schoolId || "")} classes={sortClassesByOrder(classes)} selectedClassId={selectedClassForStudents} />
+                </div>
                 {/* Class Selection */}
                 <div className="mb-6">
                   <Label htmlFor="class-select">Select Class to View Students</Label>

@@ -1,7 +1,6 @@
-import { schoolQueryUrl } from "@/lib/school-query-url";
 import { RequestError } from "@/components/request-error";
 import { PaymentPurposeCorrection } from '@/components/payment-purpose-correction';
-import { formatStudentName } from "@shared/student-name";
+import { formatStudentName, matchesStudentNameOrId } from "@shared/student-name";
 import "@/components/finance-mobile.css";
 
 function formatRecordedAt(value: string | Date | null | undefined): string {
@@ -349,37 +348,28 @@ export function PaymentRecording({
         return [`${base - 1}/${base}`, `${base}/${base + 1}`, `${base + 1}/${base + 2}`];
       })();
 
-  const { data: students = [], isLoading: studentsLoading, isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<Student[]>({
-    queryKey: ["/api/admin/students", schoolId],
-    queryFn: () => apiRequest(schoolQueryUrl('/api/admin/students', schoolId)),
+  const { data: financeRoster, isLoading: studentsLoading, isError: studentsError, refetch: retryStudents, isFetching: fetchingStudents } = useQuery<{students: Student[]; classes: SchoolClass[]}>({
+    queryKey: ["/api/payments/student-roster", schoolId],
+    queryFn: () => apiRequest("/api/payments/student-roster?" + new URLSearchParams({ schoolId: schoolId || "" })),
     enabled: !!schoolId && isRecordDialogOpen,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
+  const students = financeRoster?.students ?? [];
+  const schoolClasses = financeRoster?.classes ?? [];
 
   // Fetch historical class membership so the class filter works for past sessions
   // (after promotion students have a new classId, so s.classId !== classFilter would exclude them)
   const { data: historicalClassStudents = [] } = useQuery<Student[]>({
     queryKey: ['/api/admin/students/historical-by-class', classFilter, filterTerm, filterSession, 'finance'],
     queryFn: () => apiRequest(`/api/admin/students/historical-by-class?classId=${classFilter}&term=${encodeURIComponent(filterTerm)}&session=${encodeURIComponent(filterSession)}&context=finance`),
-    enabled: classFilter !== "all" && !!filterTerm && !!filterSession,
+    enabled: isRecordDialogOpen && !!schoolId && classFilter !== "all" && !!filterTerm && !!filterSession,
   });
   const historicalClassStudentIds = useMemo(
     () => new Set(historicalClassStudents.map((s: Student) => s.id)),
     [historicalClassStudents]
   );
-
-  const { data: schoolClasses = [] } = useQuery<SchoolClass[]>({
-    queryKey: ["/api/admin/classes", schoolId],
-    queryFn: async () => {
-      const token = localStorage.getItem('auth_token');
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      const url = schoolId ? `/api/admin/classes?schoolId=${schoolId}` : `/api/admin/classes`;
-      const res = await fetch(url, { credentials: "include", headers });
-      if (!res.ok) throw new Error("Failed to fetch classes");
-      return res.json();
-    },
-    enabled: !!schoolId,
-  });
 
   const { data: feeTypesData = [] } = useQuery<FeeType[]>({
     queryKey: ["/api/admin/fee-types", schoolId],
@@ -638,14 +628,9 @@ export function PaymentRecording({
   const selectedIds = new Set(selectedEntries.map((e) => e.student.id));
 
   const filteredStudents = students.filter((s) => {
-    if (!searchQuery.trim() && classFilter === "all") return false;
     if (selectedIds.has(s.id)) return false;
     if (classFilter !== "all" && s.classId !== classFilter && !historicalClassStudentIds.has(s.id)) return false;
-    if (!searchQuery.trim()) return true;
-    const query = searchQuery.toLowerCase();
-    const fullName = formatStudentName(s.user || s).toLowerCase();
-    const studentId = (s.studentId || '').toLowerCase();
-    return fullName.includes(query) || studentId.includes(query);
+    return matchesStudentNameOrId(s.user || s, s.studentId, searchQuery);
   });
 
   const toggleClassSort = () => {
@@ -663,16 +648,14 @@ export function PaymentRecording({
 
   const nameFilteredRecords = nameSearch.trim()
     ? sortedRecords.filter((r) => {
-        const q = nameSearch.toLowerCase();
+        const q = nameSearch.trim();
         if (
-          formatStudentName(r.student?.user).toLowerCase().includes(q) ||
-          r.student?.studentId?.toLowerCase().includes(q)
+          matchesStudentNameOrId(r.student?.user, r.student?.studentId, q)
         ) return true;
         // Multi-student records: match against any child split's student.
         for (const sp of r.splits ?? []) {
           if (
-            formatStudentName(sp.student?.user).toLowerCase().includes(q) ||
-            sp.student?.studentId?.toLowerCase().includes(q)
+            matchesStudentNameOrId(sp.student?.user, sp.student?.studentId, q)
           ) return true;
         }
         return false;
@@ -870,7 +853,7 @@ export function PaymentRecording({
                         />
                       </div>
                     </div>
-                    {(searchQuery.trim() || classFilter !== "all") && (
+                    {isRecordDialogOpen && (
                       <div className="max-h-[160px] overflow-y-auto border rounded-md">
                         {studentsLoading ? (
                           <div className="p-4 text-center text-muted-foreground">Loading students...</div>
@@ -880,13 +863,10 @@ export function PaymentRecording({
                           <div className="p-4 text-center text-muted-foreground">No students found</div>
                         ) : (
                           <>
-                            {/* UX #2: show hint when results are capped */}
-                            {filteredStudents.length > 10 && (
-                              <div className="px-3 py-1.5 text-xs text-muted-foreground border-b bg-muted/30 sticky top-0">
-                                Showing 10 of {filteredStudents.length} — type a name to narrow down
-                              </div>
-                            )}
-                            {filteredStudents.slice(0, 10).map((student) => (
+                            <div className="px-3 py-1.5 text-xs text-muted-foreground border-b bg-muted/30 sticky top-0">
+                              {filteredStudents.length} students — search to narrow down
+                            </div>
+                            {filteredStudents.map((student) => (
                               <div
                                 key={student.id}
                                 className="p-3 hover:bg-muted cursor-pointer border-b last:border-b-0 flex items-center justify-between"
