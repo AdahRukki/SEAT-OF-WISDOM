@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { draftPrintKey, type DraftPrintEntry } from "@shared/report-print-queue";
+import { ReportPrintQueue } from "./report-print-queue";
 import { compareStudentIdNumbers } from "@shared/student-id-order";
 import { matchesStudentDisplayNameOrId } from "@shared/student-name";
 import { Input } from "@/components/ui/input";
@@ -16,15 +18,19 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { Button } from "@/components/ui/button";
 import type { Broadsheet } from "./academic-broadsheet";
 
-export function DraftReportPreview({ classId, term, session, initialStudentId }: {
+export function DraftReportPreview({ classId, term, session, initialStudentId, selectedRows, updateQueue, clearQueue, onBusyChange }: {
   classId: string; term: string; session: string; initialStudentId?: string;
+  selectedRows: DraftPrintEntry[];
+  updateQueue: (entries: DraftPrintEntry[], checked: boolean) => void;
+  clearQueue: () => void;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const { toast } = useToast();
   const [focused, setFocused] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(selectedRows.length > 0);
   const [batchSearch, setBatchSearch] = useState("");
-  const [batchSelection, setBatchSelection] = useState<Set<string>>(new Set());
+  const batchSelection = new Set(selectedRows.map(draftPrintKey));
   const [batchProgress, setBatchProgress] = useState("");
   const exportLock = useRef(false);
   const enabled = !!classId && !!term && !!session;
@@ -35,11 +41,14 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
     enabled, staleTime: 0, refetchOnMount: "always",
   });
   const rows = [...(roster.data?.rows ?? [])].sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.name.localeCompare(b.name) || a.studentId.localeCompare(b.studentId));
-  const eligibleRows = rows.filter(row => row.total !== null);
   const visibleRows = rows.filter(row => matchesStudentDisplayNameOrId(row.name, row.displayId, batchSearch));
   const visibleReadyRows = visibleRows.filter(row => row.total !== null);
-  const selectedRows = eligibleRows.filter(row => batchSelection.has(row.studentId));
-  const toggleBatch = (id: string, checked: boolean) => setBatchSelection(previous => { const next = new Set(previous); if (checked) next.add(id); else next.delete(id); return next; });
+  const toEntry = (row: Broadsheet["rows"][number]): DraftPrintEntry => ({
+    studentId:row.studentId, displayId:row.displayId, name:row.name, classId,
+    className:roster.data?.className || classId,
+  });
+  const toggleBatch = (row: Broadsheet["rows"][number], checked:boolean) => updateQueue([toEntry(row)],checked);
+  const currentClassCount = selectedRows.filter(row => row.classId === classId).length;
   const student = rows.find(row => row.studentId === chosenId) ?? rows[0];
   const studentId = student?.studentId || "";
   const preview = useQuery<{ params: ReportCardParams }>({
@@ -65,9 +74,10 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
   };
 
   const downloadSelectedDrafts = async (print = false) => {
-    if (!enabled || roster.isError || roster.isFetching || !selectedRows.length || exportLock.current) return;
+    if (!term || !session || !selectedRows.length || exportLock.current) return;
     exportLock.current = true;
     setDownloading(true);
+    onBusyChange(true);
     setBatchProgress("Preparing selected reports…");
     let printWindow: Window | undefined;
     try {
@@ -75,21 +85,39 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
       const reports: OfficialReportExport[] = [];
       for (const row of selectedRows) {
         setBatchProgress(`Loading ${reports.length + 1} of ${selectedRows.length}…`);
-        const result: { params: ReportCardParams } = await apiRequest("/api/admin/report-card-preview?" + new URLSearchParams({ classId, term, session, studentId: row.studentId }));
+        const result: { params: ReportCardParams } = await apiRequest("/api/admin/report-card-preview?" + new URLSearchParams({ classId:row.classId, term, session, studentId: row.studentId }));
         if (!result?.params || !Array.isArray(result.params.subjects)) throw new Error("Report is unavailable for " + row.name);
         const params = result.params;
-        reports.push({ reportId: row.studentId, studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: 0, params });
+        reports.push({ reportId: draftPrintKey(row), studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: 0, params });
       }
-      const result = await saveOfficialReportsAsA4Pdf(reports, "Draft_Reports_" + (roster.data?.className || classId) + "_" + term + "_" + session,
+      const result = await saveOfficialReportsAsA4Pdf(reports, "Draft_Reports_" + (new Set(selectedRows.map(row=>row.classId)).size===1 ? selectedRows[0].className : "Multiple_Classes") + "_" + term + "_" + session,
         (completed,total) => setBatchProgress(`Rendering ${completed} of ${total}…`), undefined, true, printWindow);
       toast({ title: print ? "Selected reports ready to print" : "Selected reports downloaded", description: `${reports.length} A4 pages. ${print ? "Use the browser print dialog or the Print reports button in the new window." : "Open the PDF and print all pages together."}${result.smallPrint.length ? " Review small text on " + result.smallPrint.length + " report(s)." : ""}` });
     } catch (error: any) {
       if (printWindow && !printWindow.closed) printWindow.close();
       toast({ title: print ? "Batch printing failed" : "Batch download failed", description: (error?.message || "Try again") + ". No partial batch was prepared.", variant: "destructive" });
-    } finally { exportLock.current = false; setDownloading(false); setBatchProgress(""); }
+    } finally { exportLock.current = false; setDownloading(false); setBatchProgress(""); onBusyChange(false); }
   };
 
+  const batchPanel = (
+      <div className="shrink-0 rounded-md border p-2 space-y-2" data-testid="draft-batch-print">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={downloading} onClick={() => setBatchOpen(!batchOpen)} aria-expanded={batchOpen}>{batchOpen ? "Hide selection" : "Select reports for batch printing"}</Button>
+          <span className="text-xs text-muted-foreground" aria-live="polite">{selectedRows.length} queued · {currentClassCount} in this class</span>
+          <Button type="button" size="sm" variant="outline" disabled={downloading || !selectedRows.length} onClick={() => void downloadSelectedDrafts()}>{batchProgress || `Download selected A4 PDF (${selectedRows.length})`}</Button>
+          <Button type="button" size="sm" data-testid="draft-print-selected" disabled={downloading || !selectedRows.length} onClick={() => void downloadSelectedDrafts(true)}><Printer className="mr-1.5 h-4 w-4" />Print Selected ({selectedRows.length})</Button>
+        </div>
+        <ReportPrintQueue items={selectedRows.map(row=>({id:draftPrintKey(row),name:row.name,displayId:row.displayId,classId:row.classId,className:row.className}))} disabled={downloading} onRemove={id=>updateQueue(selectedRows.filter(row=>draftPrintKey(row)===id),false)} />
+        {batchOpen && <>
+          <div className="flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input type="search" className="pl-9 min-h-10" placeholder="Search by name or student ID…" aria-label="Search students for batch printing" data-testid="draft-batch-search" value={batchSearch} onChange={event => setBatchSearch(event.target.value)} disabled={downloading} /></div>{batchSearch && <Button type="button" size="sm" variant="ghost" disabled={downloading} onClick={() => setBatchSearch("")}>Clear search</Button>}</div>
+          <div className="flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={downloading || roster.isFetching || roster.isError || !visibleReadyRows.length} onClick={() => updateQueue(visibleReadyRows.map(toEntry),true)}>{batchSearch.trim() ? "Select all matching ready" : "Select all ready"}</Button><Button type="button" size="sm" variant="ghost" disabled={downloading || !batchSelection.size} onClick={clearQueue}>Clear selection</Button><span className="text-xs text-muted-foreground" aria-live="polite">{visibleRows.length} of {rows.length} students</span></div>
+          <div className="max-h-[25vh] overflow-y-auto divide-y" aria-label="Choose reports to print">{!enabled ? <p className="py-3 text-sm text-muted-foreground">Choose a class to add students.</p> : roster.isFetching ? <p className="py-3 text-sm text-muted-foreground">Loading class students…</p> : roster.isError ? <p className="py-3 text-sm text-destructive">Class roster unavailable.</p> : visibleRows.length === 0 && <p className="py-3 text-sm text-muted-foreground">No students match your search.</p>}{visibleRows.map(row => <label key={row.studentId} className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 shrink-0" checked={batchSelection.has(draftPrintKey(toEntry(row)))} disabled={downloading || roster.isFetching || roster.isError || (row.total === null && !batchSelection.has(draftPrintKey(toEntry(row))))} onChange={event => toggleBatch(row,event.target.checked)} /><span className="min-w-0 flex-1 break-words">{row.displayId} — {row.name}</span>{row.total === null && <span className="text-xs text-amber-600">Incomplete</span>}</label>)}</div>
+          <p className="text-xs text-muted-foreground">Switch classes or search again to add to this queue. One A4 page per selected report, in ID order. Incomplete reports cannot be added. No reports are generated or published.</p>
+        </>}
+      </div>
+  );
   const previewBody = <div className={focused ? "flex h-full min-h-0 flex-col gap-3" : "space-y-3"}>
+    {batchPanel}
     {!enabled ? <p>Choose a class, term and session.</p> : roster.isError ? <div>Could not load class roster. <Button onClick={() => void roster.refetch()} variant="outline">Retry</Button></div> : roster.isLoading ? <p>Loading students…</p> : !student ? <p>No students found for this period.</p> : <>
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <ReportPreviewNavigator students={rows.map(row => ({id: row.studentId, label: row.displayId + " — " + row.name}))} selectedId={studentId} onSelect={setChosenId} disabled={downloading} />
@@ -98,20 +126,6 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-muted-foreground">Draft preview only — downloading does not publish or generate an official report. {preview.data?.params.templateId && "Template: " + REPORT_TEMPLATES.find(t => t.id === preview.data?.params.templateId)?.name}</span>
         <Button variant="outline" size="sm" disabled={preview.isFetching || downloading || student.total === null} onClick={() => void preview.refetch()}>Refresh</Button>
-      </div>
-      <div className="shrink-0 rounded-md border p-2 space-y-2" data-testid="draft-batch-print">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={downloading} onClick={() => setBatchOpen(!batchOpen)} aria-expanded={batchOpen}>{batchOpen ? "Hide selection" : "Select reports for batch printing"}</Button>
-          <span className="text-xs text-muted-foreground" aria-live="polite">{selectedRows.length} selected · {eligibleRows.length} ready</span>
-          <Button type="button" size="sm" variant="outline" disabled={downloading || roster.isFetching || !selectedRows.length} onClick={() => void downloadSelectedDrafts()}>{batchProgress || `Download selected A4 PDF (${selectedRows.length})`}</Button>
-          <Button type="button" size="sm" data-testid="draft-print-selected" disabled={downloading || roster.isFetching || !selectedRows.length} onClick={() => void downloadSelectedDrafts(true)}><Printer className="mr-1.5 h-4 w-4" />Print Selected ({selectedRows.length})</Button>
-        </div>
-        {batchOpen && <>
-          <div className="flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input type="search" className="pl-9 min-h-10" placeholder="Search by name or student ID…" aria-label="Search students for batch printing" data-testid="draft-batch-search" value={batchSearch} onChange={event => setBatchSearch(event.target.value)} disabled={downloading} /></div>{batchSearch && <Button type="button" size="sm" variant="ghost" disabled={downloading} onClick={() => setBatchSearch("")}>Clear search</Button>}</div>
-          <div className="flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={downloading || !visibleReadyRows.length} onClick={() => setBatchSelection(previous => new Set([...previous, ...visibleReadyRows.map(row => row.studentId)]))}>{batchSearch.trim() ? "Select all matching ready" : "Select all ready"}</Button><Button type="button" size="sm" variant="ghost" disabled={downloading || !batchSelection.size} onClick={() => setBatchSelection(new Set())}>Clear selection</Button><span className="text-xs text-muted-foreground" aria-live="polite">{visibleRows.length} of {rows.length} students</span></div>
-          <div className="max-h-[25vh] overflow-y-auto divide-y" aria-label="Choose reports to print">{visibleRows.length === 0 && <p className="py-3 text-sm text-muted-foreground">No students match your search.</p>}{visibleRows.map(row => <label key={row.studentId} className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 shrink-0" checked={row.total !== null && batchSelection.has(row.studentId)} disabled={downloading || row.total === null} onChange={event => toggleBatch(row.studentId,event.target.checked)} /><span className="min-w-0 flex-1 break-words">{row.displayId} — {row.name}</span>{row.total === null && <span className="text-xs text-amber-600">Incomplete</span>}</label>)}</div>
-          <p className="text-xs text-muted-foreground">Selections are kept when you search again. One A4 page per selected student, in ID order. Incomplete reports cannot be selected. No reports are generated or published.</p>
-        </>}
       </div>
       {student.total === null ? <p className="text-sm text-amber-600">Complete or reconcile the missing subject scores in the broadsheet before viewing this draft.</p> :
         preview.isError ? <div role="alert" className="text-sm">{preview.error instanceof Error ? preview.error.message : "Could not load report preview"} <Button variant="outline" onClick={() => void preview.refetch()}>Retry</Button></div> :

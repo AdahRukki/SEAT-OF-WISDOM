@@ -80,6 +80,8 @@ import { ReportPreviewFrame } from "./report-preview-frame";
 import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-controls";
 import { AcademicBroadsheet } from "./academic-broadsheet";
 import { DraftReportPreview } from "./draft-report-preview";
+import { ReportPrintQueue } from "./report-print-queue";
+import { updateDraftPrintQueue, type DraftPrintEntry } from "@shared/report-print-queue";
 import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 
 interface ReportCardManagementProps {
@@ -357,9 +359,26 @@ export function ReportCardManagement({
 
   // Filter state for generated reports list
   const [filterSearch, setFilterSearch] = useState("");
-  const [selectedPrintIds, setSelectedPrintIds] = useState<Set<string>>(new Set());
+  // Scope queues to the selected school and reporting period, never the class filter.
+  const printScope = JSON.stringify([user?.id,activeSchoolId,selectedTerm,selectedSession]);
+  const [officialQueue,setOfficialQueue] = useState<{scope:string;ids:Set<string>}>({scope:"",ids:new Set()});
+  const selectedPrintIds = officialQueue.scope === printScope ? officialQueue.ids : new Set<string>();
+  const setSelectedPrintIds = (next: Set<string> | ((previous:Set<string>)=>Set<string>)) => setOfficialQueue(previous=>({
+    scope:printScope, ids:typeof next === "function" ? next(previous.scope===printScope?previous.ids:new Set()) : next,
+  }));
+  const [draftQueue,setDraftQueue] = useState<{scope:string;entries:DraftPrintEntry[]}>({scope:"",entries:[]});
+  const draftSelectedRows = draftQueue.scope === printScope ? draftQueue.entries : [];
+  const updateDraftQueue = (entries:DraftPrintEntry[],checked:boolean) => setDraftQueue(previous=>({
+    scope:printScope, entries:updateDraftPrintQueue(previous.scope===printScope?previous.entries:[],entries,checked),
+  }));
+  const clearDraftQueue = () => setDraftQueue({scope:printScope,entries:[]});
+  const [isDraftPrinting,setIsDraftPrinting] = useState(false);
   const batchPrintLock = useRef(false);
-  useEffect(() => setSelectedPrintIds(new Set()), [activeSchoolId, selectedClass, selectedTerm, selectedSession]);
+  // Do not restore previous selections if the user returns to a former period.
+  useEffect(() => {
+    setOfficialQueue({scope:printScope,ids:new Set()});
+    setDraftQueue({scope:printScope,entries:[]});
+  },[printScope]);
   const [isDownloadingA4, setIsDownloadingA4] = useState(false);
   const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
 
@@ -1016,14 +1035,13 @@ export function ReportCardManagement({
   });
 
   // Apply filters ("__all__" is the sentinel for "no filter")
-  const contextReports = generatedReports.filter((report) => {
-    const matchClass = !selectedClass || report.classId === selectedClass;
-    const matchTermSession = !!selectedTerm && !!selectedSession && report.term === selectedTerm && report.session === selectedSession;
-    return matchClass && matchTermSession;
-  }).sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
+  const periodReports = generatedReports.filter(report => !!selectedTerm && !!selectedSession && report.term === selectedTerm && report.session === selectedSession)
+    .sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
+  const contextReports = periodReports.filter(report => !selectedClass || report.classId === selectedClass);
   const filteredReports = contextReports.filter(report => matchesStudentDisplayNameOrId(report.studentName, report.displayId, filterSearch));
   const printableReports = filteredReports.filter(report => !!report.issuedVersion);
-  const selectedPrintReports = contextReports.filter(report => !!report.issuedVersion && selectedPrintIds.has(report.id));
+  const selectedPrintReports = periodReports.filter(report => !!report.issuedVersion && selectedPrintIds.has(report.id));
+  const missingQueuedReports = selectedPrintIds.size - selectedPrintReports.length;
   const togglePrintReport = (id: string, checked: boolean) => setSelectedPrintIds(previous => { const next = new Set(previous); if (checked) next.add(id); else next.delete(id); return next; });
 
   const previewNavigationRows = previewHistoricalVersion ? [] : filteredReports.map(report => ({id: report.id, label: [report.displayId, report.studentName, report.className].filter(Boolean).join(" · ")}));
@@ -1282,7 +1300,7 @@ export function ReportCardManagement({
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">School</Label>
               <Select
                 value={activeSchoolId || "__all__"}
-                disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
+                disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4 || isDraftPrinting}
                 onValueChange={(v) => {
                   setActiveSchoolId(v === "__all__" ? "" : v);
                   setSelectedClass("");
@@ -1307,7 +1325,7 @@ export function ReportCardManagement({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
-              <Select value={selectedClass || "__all__"} disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4} onValueChange={(value) => setSelectedClass(value === "__all__" ? "" : value)}>
+              <Select value={selectedClass || "__all__"} disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4 || isDraftPrinting} onValueChange={(value) => setSelectedClass(value === "__all__" ? "" : value)}>
                 <SelectTrigger className="h-9 text-sm">
                   <SelectValue placeholder="Choose a class" />
                 </SelectTrigger>
@@ -1328,7 +1346,7 @@ export function ReportCardManagement({
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term & Session</Label>
               <Select
                 value={`${selectedTerm}|${selectedSession}`}
-                disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
+                disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4 || isDraftPrinting}
                 onValueChange={(value) => {
                   const [term, session] = value.split("|");
                   setSelectedTerm(term);
@@ -1360,7 +1378,7 @@ export function ReportCardManagement({
 
         </CardContent>
       </Card>
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
+      <Tabs value={activeTab} onValueChange={value => { if (!isDraftPrinting && !isDownloadingA4) setActiveTab(value); }}>
         <TabsList className="w-full sm:w-auto h-auto flex-wrap justify-start">
           <TabsTrigger value="validate" className="flex-1 sm:flex-none text-xs sm:text-sm">
             Validation &amp; Generate
@@ -1382,7 +1400,8 @@ export function ReportCardManagement({
         </TabsContent>
         <TabsContent value="preview" className="mt-4">
           <DraftReportPreview key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
-            classId={selectedClass} term={selectedTerm} session={selectedSession} initialStudentId={draftStudentId} />
+            classId={selectedClass} term={selectedTerm} session={selectedSession} initialStudentId={draftStudentId}
+            selectedRows={draftSelectedRows} updateQueue={updateDraftQueue} clearQueue={clearDraftQueue} onBusyChange={setIsDraftPrinting} />
         </TabsContent>
 
         {/* ── Tab 1: Validate & Generate ── */}
@@ -1970,7 +1989,7 @@ export function ReportCardManagement({
             <CardContent className="space-y-3">
               {/* Bulk PDF uses the current school / class / term filters and
                   requires an immutable issued snapshot for every selected report. */}
-              {generatedReports.length > 0 && (
+              {(generatedReports.length > 0 || selectedPrintIds.size > 0) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/50 dark:bg-green-950/10 px-3 py-2">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold">Print or download generated reports</p>
@@ -1988,9 +2007,11 @@ export function ReportCardManagement({
                   <div className="flex flex-wrap items-center gap-2 w-full" data-testid="generated-report-batch-selection">
                     <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !printableReports.length} onClick={() => setSelectedPrintIds(previous => new Set([...previous, ...printableReports.map(report => report.id)]))}>{filterSearch.trim() ? "Select matching official" : "Select all official"}</Button>
                     <Button type="button" size="sm" variant="ghost" disabled={isDownloadingA4 || !selectedPrintIds.size} onClick={() => setSelectedPrintIds(new Set())}>Clear selection</Button>
-                    <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports)}>Download selected A4 PDF ({selectedPrintReports.length})</Button>
-                    <Button type="button" size="sm" data-testid="generated-print-selected" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports, true)}><Printer className="mr-1.5 h-4 w-4" />Print Selected ({selectedPrintReports.length})</Button>
-                    <span className="text-xs text-muted-foreground">{selectedPrintReports.length} selected across searches · Legacy reports must be archived first.</span>
+                    <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !selectedPrintReports.length || missingQueuedReports > 0} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports)}>Download selected A4 PDF ({selectedPrintReports.length})</Button>
+                    <Button type="button" size="sm" data-testid="generated-print-selected" disabled={isDownloadingA4 || !selectedPrintReports.length || missingQueuedReports > 0} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports, true)}><Printer className="mr-1.5 h-4 w-4" />Print Selected ({selectedPrintReports.length})</Button>
+                    <span className="text-xs text-muted-foreground">{selectedPrintReports.length} queued across classes and searches · Legacy reports must be archived first.</span>
+                    {missingQueuedReports > 0 && <p role="alert" className="w-full text-xs text-destructive">{missingQueuedReports} queued report(s) are no longer available. Clear the queue and reselect before printing.</p>}
+                    <ReportPrintQueue items={selectedPrintReports.map(report=>({id:report.id,name:report.studentName,displayId:report.displayId,classId:report.classId,className:report.className}))} disabled={isDownloadingA4} onRemove={id=>togglePrintReport(id,false)} />
                   </div>
                 </div>
               )}
