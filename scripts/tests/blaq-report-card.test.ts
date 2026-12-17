@@ -204,3 +204,16 @@ test("short principal remarks cover every score band without modifying saved leg
   assert.ok(!getReportCommentOptions("B1","principal").some(x=>x.id==="B1-P01"));
   assert.ok(new Set(Array.from({length:50},(_,i)=>getSuggestedPrincipalOption("J1",85,"student-"+i)?.id)).size > 1);
 });
+
+test("all report templates display the common academy contact and five-point behavioural rating key", () => {
+  for (const template of ["bloom", "crest", "blaq", "classic"] as const) {
+    const html = generateReportCardHtml({ ...params, schoolAddress: "Old branch address" }, template);
+    assert.ok(html.includes("Asaba, Delta State"), template);
+    assert.ok(html.includes("07062492861, 07030029151"), template);
+    assert.ok(!html.includes("Old branch address"), template);
+    assert.ok(html.includes("BEHAVIOURAL RATING KEY"), template);
+    for (const [value,label] of [[5,"Excellent"],[4,"Very Good"],[3,"Good"],[2,"Fair"],[1,"Poor"]] as const) {
+      assert.ok(html.includes("<b>" + value + "</b> – " + label), template);
+    }
+  }
+});
