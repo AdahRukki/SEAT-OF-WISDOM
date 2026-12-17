@@ -1,8 +1,13 @@
+import { TEACHER_PERMISSIONS, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS, validatePermissions, validateTeacherPermissions } from "@shared/permissions";
+import { fetchWithTimeout } from "@/lib/request";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { teacherClassIds as assignedIds } from "@shared/teacher-class-assignment";
 import { formatStudentName } from "@shared/student-name";
 import { AdminMenuButton } from "@/components/admin-sidebar";
 import { useMemo, useState } from "react";
 import { useQuery, useQueries, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { EnableAllTeacherReportAccessButton } from "@/components/enable-all-teacher-report-access-button";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
 import {
@@ -56,13 +61,36 @@ import {
   ArrowLeft,
   User as UserIcon,
   LogOut,
-  LayoutDashboard
+  LayoutDashboard,
+  Shield,
+  ChevronDown
 } from "lucide-react";
 import logoImage from "@assets/4oWHptM_1754171230437.gif";
 import type { User, School as SchoolType } from "@shared/schema";
 
-type TeacherDraft = { firstName: string; lastName: string; email: string; password: string; schoolId: string; assignedClassId: string };
-const emptyTeacherDraft = (schoolId = ""): TeacherDraft => ({ firstName: "", lastName: "", email: "", password: "", schoolId, assignedClassId: "" });
+type TeacherDraft = { firstName: string; lastName: string; email: string; password: string; schoolId: string; assignedClassIds: string[] };
+const emptyTeacherDraft = (schoolId = ""): TeacherDraft => ({ firstName: "", lastName: "", email: "", password: "", schoolId, assignedClassIds: [] });
+
+const teacherDraftReady = (draft: TeacherDraft) => [draft.firstName, draft.lastName, draft.email, draft.password, draft.schoolId].every(value => value.trim()) && draft.assignedClassIds.length > 0;
+
+function TeacherClassPicker({ classes, value, onChange, disabled, compact = false }: {
+  classes: Array<{ id: string; name: string }>; value: string[]; onChange: (ids: string[]) => void; disabled?: boolean; compact?: boolean;
+}) {
+  const options = <fieldset disabled={disabled} className="min-w-0 space-y-1">
+    <legend className="sr-only">Assigned classes</legend>
+    {disabled ? <p className="text-xs text-muted-foreground">Select a school first.</p> : classes.length === 0 ? <p className="text-xs text-muted-foreground">No classes available.</p> : classes.map(cls => (
+      <label key={cls.id} className="flex min-h-10 items-center gap-2 rounded px-2 text-sm hover:bg-muted">
+        <input type="checkbox" className="h-4 w-4 shrink-0" checked={value.includes(cls.id)} onChange={e => onChange(e.target.checked ? [...value, cls.id] : value.filter(id => id !== cls.id))} />
+        <span className="break-words">{cls.name}</span>
+      </label>
+    ))}
+    {value.filter(id => !classes.some(cls => cls.id === id)).map(id => <label key={id} className="flex min-h-10 items-center gap-2 px-2 text-xs"><input type="checkbox" checked onChange={() => onChange(value.filter(v => v !== id))} />Unavailable class (remove if deleted)</label>)}
+  </fieldset>;
+  return compact ? <details className="min-w-0 rounded border p-2 lg:min-w-36">
+    <summary className="cursor-pointer text-sm">{value.length ? value.length + " selected" : "Select classes"}</summary>
+    <div className="mt-2 max-h-48 overflow-y-auto">{options}</div>
+  </details> : <div className="rounded border p-2"><p className="mb-1 text-xs text-muted-foreground">{value.length} selected</p><div className="max-h-56 overflow-y-auto">{options}</div></div>;
+}
 
 export default function UserManagement() {
   const { user, logout } = useAuth();
@@ -81,6 +109,7 @@ export default function UserManagement() {
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false);
   const [isEditUserDialogOpen, setIsEditUserDialogOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [pendingPermissions, setPendingPermissions] = useState<string[]>([]);
   const [selectedUserForDeletion, setSelectedUserForDeletion] = useState<User | null>(null);
   const [isDeleteUserDialogOpen, setIsDeleteUserDialogOpen] = useState(false);
   
@@ -90,7 +119,7 @@ export default function UserManagement() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [selectedSchoolId, setSelectedSchoolId] = useState("");
-  const [teacherForm, setTeacherForm] = useState({ firstName: "", lastName: "", email: "", password: "", schoolId: "", assignedClassId: "" });
+  const [teacherForm, setTeacherForm] = useState<TeacherDraft>(emptyTeacherDraft());
   const [isCreateTeacherOpen, setIsCreateTeacherOpen] = useState(false);
   const [batchTeacherRows, setBatchTeacherRows] = useState<TeacherDraft[]>([emptyTeacherDraft()]);
   const [isBatchCreateOpen, setIsBatchCreateOpen] = useState(false);
@@ -109,7 +138,7 @@ export default function UserManagement() {
     lastName: "",
     email: "",
     schoolId: "",
-    assignedClassId: "",
+    assignedClassIds: [] as string[],
     isActive: true,
     password: "",
     confirmPassword: "",
@@ -156,7 +185,7 @@ export default function UserManagement() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/admin/users?adminOnly=true'] });
       setIsCreateTeacherOpen(false);
-      setTeacherForm({ firstName: "", lastName: "", email: "", password: "", schoolId: "", assignedClassId: "" });
+      setTeacherForm(emptyTeacherDraft());
       toast({ title: 'Teacher account created' });
     },
     onError: (error: any) => toast({ title: 'Unable to create teacher', description: error.message, variant: 'destructive' }),
@@ -259,6 +288,37 @@ export default function UserManagement() {
     }
   });
 
+  const editablePermissions = (account: User | null): string[] => account?.role === 'teacher'
+    ? (account.permissions ?? []).filter(key => TEACHER_PERMISSIONS.some(permission => permission.key === key))
+    : account?.role === 'sub-admin' ? account.permissions ?? DEFAULT_SUB_ADMIN_PERMISSIONS : [];
+  const canEditAccess = selectedUser?.role === 'teacher' || selectedUser?.role === 'sub-admin';
+  const originalPermissions = editablePermissions(selectedUser);
+  const permissionsDirty = !!canEditAccess && (originalPermissions.length !== pendingPermissions.length || originalPermissions.some(key => !pendingPermissions.includes(key)));
+
+  const saveAccess = useMutation({
+    mutationFn: async ({ account, permissions }: { account: User; permissions: string[] }) => {
+      const validated = account.role === 'teacher' ? validateTeacherPermissions(permissions) : validatePermissions(permissions);
+      const token = localStorage.getItem('auth_token');
+      if (!navigator.onLine || !token) throw new Error('Connect to the internet and sign in to change access.');
+      const response = await fetchWithTimeout(`/api/admin/users/${encodeURIComponent(account.id)}/permissions`, {
+        method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permissions: validated }),
+      }, 30000);
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || 'Permission update failed.');
+      }
+    },
+    onSuccess: (_, { account, permissions }) => {
+      const validated = account.role === 'teacher' ? validateTeacherPermissions(permissions) : validatePermissions(permissions);
+      setSelectedUser(previous => previous?.id === account.id ? { ...previous, permissions: validated } : previous);
+      setPendingPermissions(validated);
+      toast({ title: 'Permissions saved', description: 'Access updated. Account details can be saved separately.' });
+    },
+    onError: (error: Error) => toast({ title: 'Access update not confirmed', description: error.message, variant: 'destructive' }),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['/api/admin/users?adminOnly=true'] }); },
+  });
+
   // Edit user mutation
   const editUserMutation = useMutation({
     mutationFn: async (data: any) => {
@@ -336,7 +396,7 @@ export default function UserManagement() {
     return (!term || term.split(/\s+/).every(word => name.includes(word))) &&
       (schoolFilter === "all" || (schoolFilter === "global" ? !account.schoolId : account.schoolId === schoolFilter)) &&
       (roleFilter === "all" || account.role === roleFilter) &&
-      (classFilter === "all" || account.assignedClassId === classFilter) &&
+      (classFilter === "all" || assignedIds(account).includes(classFilter)) &&
       (statusFilter === "all" || !!account.isActive === (statusFilter === "active"));
   });
   const filterClasses = schools.filter(s => schoolFilter === "all" || s.id === schoolFilter)
@@ -344,7 +404,7 @@ export default function UserManagement() {
   const openBatchEdit = () => {
     setBatchEditRows(teacherUsers.map(account => ({
       id: account.id, firstName: account.firstName, lastName: account.lastName, email: account.email,
-      password: '', schoolId: account.schoolId || '', assignedClassId: account.assignedClassId || '', isActive: account.isActive ?? true,
+      password: '', schoolId: account.schoolId || '', assignedClassIds: assignedIds(account), isActive: account.isActive ?? true,
     })));
     setSelectedBatchEditIds(new Set());
     setIsBatchEditOpen(true);
@@ -352,12 +412,13 @@ export default function UserManagement() {
 
   const openEditUser = (userData: User) => {
     setSelectedUser(userData);
+    setPendingPermissions(editablePermissions(userData));
     setEditUserForm({
       firstName: userData.firstName,
       lastName: userData.lastName,
       email: userData.email,
       schoolId: userData.schoolId || "",
-      assignedClassId: userData.assignedClassId || "",
+      assignedClassIds: assignedIds(userData),
       isActive: userData.isActive ?? true,
       password: "",
       confirmPassword: "",
@@ -455,7 +516,7 @@ export default function UserManagement() {
           <div className="mb-4 sm:mb-8">
             <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">User Management</h1>
             <p className="mt-2 text-gray-600 dark:text-gray-400">
-              Manage admin accounts and create sub-administrators for schools
+              Manage staff accounts, class assignments and access across all schools
             </p>
           </div>
 
@@ -469,13 +530,17 @@ export default function UserManagement() {
                 </span>
               </div>
               <div className="grid w-full min-w-0 grid-cols-1 min-[400px]:grid-cols-2 gap-2 md:flex md:flex-wrap xl:w-auto [&>button]:min-h-11 [&>button]:whitespace-normal [&>button]:h-auto [&>button]:px-2 sm:[&>button]:px-4">
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button data-testid="add-user"><UserPlus className="w-4 h-4 mr-2" />Add User<ChevronDown className="w-4 h-4 ml-2" /></Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem onSelect={() => setIsCreateTeacherOpen(true)}>Teacher</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setIsCreateSubAdminDialogOpen(true)}>Sub-Administrator</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setIsCreateMainAdminDialogOpen(true)}>Main Administrator</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Dialog open={isCreateMainAdminDialogOpen} onOpenChange={setIsCreateMainAdminDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button variant="outline">
-                      <UserPlus className="w-4 h-4 mr-2" />
-                      Add Main Admin
-                    </Button>
-                  </DialogTrigger>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader>
                       <DialogTitle>Create Main Administrator</DialogTitle>
@@ -554,7 +619,6 @@ export default function UserManagement() {
                 </Dialog>
 
                 <Dialog open={isCreateTeacherOpen} onOpenChange={setIsCreateTeacherOpen}>
-                  <DialogTrigger asChild><Button variant="outline"><UserPlus className="w-4 h-4 mr-2" />Add Teacher</Button></DialogTrigger>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader><DialogTitle>Create Teacher</DialogTitle><DialogDescription>Teachers can view their assigned class and enter scores. They cannot add students or edit names.</DialogDescription></DialogHeader>
                     <div className="grid gap-3 py-4">
@@ -563,17 +627,14 @@ export default function UserManagement() {
                         <Input id={`teacher-${field}`} type={field === 'password' ? 'password' : field === 'email' ? 'email' : 'text'} value={teacherForm[field]} onChange={e => setTeacherForm(prev => ({ ...prev, [field]: e.target.value }))} />
                       </div>)}
                       <Label htmlFor="teacher-school">School</Label>
-                      <select id="teacher-school" className="border rounded p-2" value={teacherForm.schoolId} onChange={e => setTeacherForm(prev => ({ ...prev, schoolId: e.target.value, assignedClassId: '' }))}>
+                      <select id="teacher-school" className="border rounded p-2" value={teacherForm.schoolId} onChange={e => setTeacherForm(prev => ({ ...prev, schoolId: e.target.value, assignedClassIds: [] }))}>
                         <option value="">Select school</option>
                         {schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}
                       </select>
-                      <Label htmlFor="teacher-class">Assigned class</Label>
-                      <select id="teacher-class" className="border rounded p-2" value={teacherForm.assignedClassId} disabled={!teacherForm.schoolId} onChange={e => setTeacherForm(prev => ({ ...prev, assignedClassId: e.target.value }))}>
-                        <option value="">Select class</option>
-                        {teacherClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
-                      </select>
+                      <Label>Assigned classes</Label>
+                       <TeacherClassPicker classes={teacherClasses} value={teacherForm.assignedClassIds} disabled={!teacherForm.schoolId} onChange={ids => setTeacherForm(prev => ({ ...prev, assignedClassIds: ids }))} />
                     </div>
-                    <Button disabled={createTeacherMutation.isPending || Object.values(teacherForm).some(value => !value.trim())} onClick={() => createTeacherMutation.mutate()}>{createTeacherMutation.isPending ? 'Creating...' : 'Create Teacher'}</Button>
+                    <Button disabled={createTeacherMutation.isPending || !teacherDraftReady(teacherForm)} onClick={() => createTeacherMutation.mutate()}>{createTeacherMutation.isPending ? 'Creating...' : 'Create Teacher'}</Button>
                   </DialogContent>
                 </Dialog>
 
@@ -582,46 +643,42 @@ export default function UserManagement() {
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-6xl">
                     <DialogHeader><DialogTitle>Batch Create Teacher Accounts</DialogTitle><DialogDescription>Add several teachers at once. Each row needs its own login, school, class, and password. Failed rows will be listed so you can correct and resubmit them.</DialogDescription></DialogHeader>
                     <div className="overflow-x-auto">
-                      <Table className="max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tbody_tr]:block max-lg:[&_tbody_tr]:rounded-md max-lg:[&_tbody_tr]:border max-lg:[&_tbody_tr]:mb-3 max-lg:[&_tbody_tr]:p-2 max-lg:[&_tbody_tr:last-child]:border max-lg:[&_td]:block max-lg:[&_td]:p-2 max-lg:[&_td]:min-w-0"><TableHeader><TableRow><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>Password</TableHead><TableHead>School</TableHead><TableHead>Assigned class</TableHead><TableHead /></TableRow></TableHeader>
+                      <Table className="max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tbody_tr]:block max-lg:[&_tbody_tr]:rounded-md max-lg:[&_tbody_tr]:border max-lg:[&_tbody_tr]:mb-3 max-lg:[&_tbody_tr]:p-2 max-lg:[&_tbody_tr:last-child]:border max-lg:[&_td]:block max-lg:[&_td]:p-2 max-lg:[&_td]:min-w-0"><TableHeader><TableRow><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>Password</TableHead><TableHead>School</TableHead><TableHead>Assigned classes</TableHead><TableHead /></TableRow></TableHeader>
                         <TableBody>{batchTeacherRows.map((row, index) => <TableRow key={index}>
                           <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">First name</span><Input aria-label="First name" value={row.firstName} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, firstName: e.target.value } : item))} /></TableCell>
                           <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Last name</span><Input aria-label="Last name" value={row.lastName} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, lastName: e.target.value } : item))} /></TableCell>
                           <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Email / username</span><Input aria-label="Email / username" type="email" value={row.email} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, email: e.target.value } : item))} /></TableCell>
                           <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Password</span><Input aria-label="Password" type="password" value={row.password} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, password: e.target.value } : item))} /></TableCell>
-                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">School</span><select aria-label="School" className="w-full min-w-0 lg:min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassId: '' } : item))}><option value="">Select school</option>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
-                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Assigned class</span><select aria-label="Assigned class" className="w-full min-w-0 lg:min-w-36 border rounded p-2 bg-background" value={row.assignedClassId} disabled={!row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassId: e.target.value } : item))}><option value="">Select class</option>{(classesBySchool[row.schoolId] || []).map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">School</span><select aria-label="School" className="w-full min-w-0 lg:min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassIds: [] } : item))}><option value="">Select school</option>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
+                          <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Assigned classes</span><TeacherClassPicker compact classes={classesBySchool[row.schoolId] || []} value={row.assignedClassIds} disabled={!row.schoolId} onChange={ids => setBatchTeacherRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassIds: ids } : item))} /></TableCell>
                           <TableCell><Button variant="ghost" size="sm" disabled={batchTeacherRows.length === 1} onClick={() => setBatchTeacherRows(prev => prev.filter((_, i) => i !== index))}>Remove</Button></TableCell>
                         </TableRow>)}</TableBody>
                       </Table>
                     </div>
                     <div className="flex flex-col sm:flex-row justify-between gap-2 [&>button]:min-h-11"><Button variant="outline" disabled={batchTeacherRows.length >= 100} onClick={() => setBatchTeacherRows(prev => [...prev, emptyTeacherDraft()])}>Add row</Button>
-                      <Button disabled={batchTeacherMutation.isPending || batchTeacherRows.some(row => Object.values(row).some(value => !value.trim()))} onClick={() => batchTeacherMutation.mutate({ mode: 'create', rows: batchTeacherRows })}>{batchTeacherMutation.isPending ? 'Saving…' : `Create ${batchTeacherRows.length} account(s)`}</Button></div>
+                      <Button disabled={batchTeacherMutation.isPending || batchTeacherRows.some(row => !teacherDraftReady(row))} onClick={() => batchTeacherMutation.mutate({ mode: 'create', rows: batchTeacherRows })}>{batchTeacherMutation.isPending ? 'Saving…' : `Create ${batchTeacherRows.length} account(s)`}</Button></div>
                   </DialogContent>
                 </Dialog>
+
+                <EnableAllTeacherReportAccessButton disabled={!teacherUsers.length} />
 
                 <Dialog open={isBatchEditOpen} onOpenChange={setIsBatchEditOpen}>
                   <Button variant="outline" disabled={!teacherUsers.length} onClick={openBatchEdit}>Batch Edit Teachers</Button>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-6xl">
                     <DialogHeader><DialogTitle>Batch Edit Teacher Accounts</DialogTitle><DialogDescription>Select the teachers to save. Leave a password blank to keep it unchanged. Changes are saved row by row, with any failures reported.</DialogDescription></DialogHeader>
-                    <div className="overflow-x-auto"><Table className="max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tbody_tr]:block max-lg:[&_tbody_tr]:rounded-md max-lg:[&_tbody_tr]:border max-lg:[&_tbody_tr]:mb-3 max-lg:[&_tbody_tr]:p-2 max-lg:[&_tbody_tr:last-child]:border max-lg:[&_td]:block max-lg:[&_td]:p-2 max-lg:[&_td]:min-w-0"><TableHeader><TableRow><TableHead>Select</TableHead><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>New password</TableHead><TableHead>School</TableHead><TableHead>Class</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+                    <div className="overflow-x-auto"><Table className="max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tbody_tr]:block max-lg:[&_tbody_tr]:rounded-md max-lg:[&_tbody_tr]:border max-lg:[&_tbody_tr]:mb-3 max-lg:[&_tbody_tr]:p-2 max-lg:[&_tbody_tr:last-child]:border max-lg:[&_td]:block max-lg:[&_td]:p-2 max-lg:[&_td]:min-w-0"><TableHeader><TableRow><TableHead>Select</TableHead><TableHead>First name</TableHead><TableHead>Last name</TableHead><TableHead>Email / username</TableHead><TableHead>New password</TableHead><TableHead>School</TableHead><TableHead>Classes</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
                       <TableBody>{batchEditRows.map((row, index) => <TableRow key={row.id}><TableCell><label className="flex items-center gap-2"><input aria-label={`Select ${row.firstName} ${row.lastName}`} type="checkbox" checked={selectedBatchEditIds.has(row.id)} onChange={e => setSelectedBatchEditIds(prev => { const next = new Set(prev); e.target.checked ? next.add(row.id) : next.delete(row.id); return next; })} /><span className="lg:hidden">Select teacher</span></label></TableCell>
                         {(['firstName', 'lastName', 'email', 'password'] as const).map(field => <TableCell key={field}><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">{({ firstName: 'First name', lastName: 'Last name', email: 'Email / username', password: 'New password' })[field]}</span><Input aria-label={({ firstName: 'First name', lastName: 'Last name', email: 'Email / username', password: 'New password' })[field]} type={field === 'password' ? 'password' : field === 'email' ? 'email' : 'text'} value={row[field]} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, [field]: e.target.value } : item))} /></TableCell>)}
-                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">School</span><select aria-label="School" className="w-full min-w-0 lg:min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassId: '' } : item))}>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
-                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Assigned class</span><select aria-label="Assigned class" className="w-full min-w-0 lg:min-w-36 border rounded p-2 bg-background" value={row.assignedClassId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassId: e.target.value } : item))}>{(classesBySchool[row.schoolId] || []).map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}</select></TableCell>
+                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">School</span><select aria-label="School" className="w-full min-w-0 lg:min-w-40 border rounded p-2 bg-background" value={row.schoolId} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, schoolId: e.target.value, assignedClassIds: [] } : item))}>{schools.map(school => <option key={school.id} value={school.id}>{school.name}</option>)}</select></TableCell>
+                        <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Assigned classes</span><TeacherClassPicker compact classes={classesBySchool[row.schoolId] || []} value={row.assignedClassIds} disabled={!row.schoolId} onChange={ids => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, assignedClassIds: ids } : item))} /></TableCell>
                         <TableCell><span className="mb-1 block text-xs font-medium text-muted-foreground lg:hidden">Status</span><select aria-label="Status" className="w-full lg:w-auto border rounded p-2 bg-background" value={row.isActive ? 'active' : 'inactive'} onChange={e => setBatchEditRows(prev => prev.map((item, i) => i === index ? { ...item, isActive: e.target.value === 'active' } : item))}><option value="active">Active</option><option value="inactive">Inactive</option></select></TableCell>
                       </TableRow>)}</TableBody></Table></div>
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 [&>button]:min-h-11"><label className="text-sm"><input type="checkbox" checked={batchEditRows.length > 0 && selectedBatchEditIds.size === batchEditRows.length} onChange={e => setSelectedBatchEditIds(e.target.checked ? new Set(batchEditRows.map(row => row.id)) : new Set())} /> Select all ({selectedBatchEditIds.size} selected)</label>
-                      <Button disabled={!selectedBatchEditIds.size || batchTeacherMutation.isPending} onClick={() => batchTeacherMutation.mutate({ mode: 'edit', rows: batchEditRows.filter(row => selectedBatchEditIds.has(row.id)) })}>{batchTeacherMutation.isPending ? 'Saving…' : `Save selected (${selectedBatchEditIds.size})`}</Button></div>
+                      <Button disabled={!selectedBatchEditIds.size || batchTeacherMutation.isPending || batchEditRows.some(row => selectedBatchEditIds.has(row.id) && (!row.schoolId || !row.assignedClassIds.length))} onClick={() => batchTeacherMutation.mutate({ mode: 'edit', rows: batchEditRows.filter(row => selectedBatchEditIds.has(row.id)) })}>{batchTeacherMutation.isPending ? 'Saving…' : `Save selected (${selectedBatchEditIds.size})`}</Button></div>
                   </DialogContent>
                 </Dialog>
 
                 <Dialog open={isCreateSubAdminDialogOpen} onOpenChange={setIsCreateSubAdminDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button>
-                      <UserPlus className="w-4 h-4 mr-2" />
-                      Add Sub-Admin
-                    </Button>
-                  </DialogTrigger>
                   <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0">
                     <DialogHeader>
                       <DialogTitle>Create Sub-Administrator</DialogTitle>
@@ -743,7 +800,7 @@ export default function UserManagement() {
                     </div>
                     <dl className="grid grid-cols-2 gap-2 text-sm">
                       <div className="min-w-0"><dt className="text-muted-foreground">School</dt><dd className="break-words">{account.schoolId ? getSchoolName(account.schoolId) : 'All Schools'}</dd></div>
-                      <div className="min-w-0"><dt className="text-muted-foreground">Class</dt><dd className="break-words">{account.role === 'teacher' ? (classesBySchool[account.schoolId || ''] || []).find(cls => cls.id === account.assignedClassId)?.name || '—' : '—'}</dd></div>
+                      <div className="min-w-0"><dt className="text-muted-foreground">Classes</dt><dd className="break-words">{account.role === 'teacher' ? (classesBySchool[account.schoolId || ''] || []).filter(cls => assignedIds(account).includes(cls.id)).map(cls => cls.name).join(', ') || '—' : '—'}</dd></div>
                       <div><dt className="text-muted-foreground">Status</dt><dd><Badge variant={account.isActive ? 'default' : 'secondary'}>{account.isActive ? 'Active' : 'Inactive'}</Badge></dd></div>
                     </dl>
                     <div className="flex flex-wrap gap-2 border-t pt-3 [&>button]:min-h-11 [&>button]:flex-1">
@@ -765,7 +822,7 @@ export default function UserManagement() {
                       <TableHead>Email</TableHead>
                       <TableHead>Role</TableHead>
                       <TableHead>School</TableHead>
-                      <TableHead>Class</TableHead>
+                      <TableHead>Classes</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Actions</TableHead>
                     </TableRow>
@@ -786,7 +843,7 @@ export default function UserManagement() {
                         <TableCell>
                           {user.schoolId ? getSchoolName(user.schoolId) : 'All Schools'}
                         </TableCell>
-                        <TableCell>{user.role === 'teacher' ? (classesBySchool[user.schoolId || ''] || []).find(cls => cls.id === user.assignedClassId)?.name || '—' : '—'}</TableCell>
+                        <TableCell>{user.role === 'teacher' ? (classesBySchool[user.schoolId || ''] || []).filter(cls => assignedIds(user).includes(cls.id)).map(cls => cls.name).join(', ') || '—' : '—'}</TableCell>
                         <TableCell>
                           <Badge variant={user.isActive ? 'default' : 'secondary'}>
                             {user.isActive ? 'Active' : 'Inactive'}
@@ -817,7 +874,7 @@ export default function UserManagement() {
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => openEditUser(user)}
+                                  onClick={() => openEditUser(user)} aria-label={`Edit user ${user.firstName} ${user.lastName}`}
                                 >
                                   <Edit className="w-4 h-4" />
                                 </Button>
@@ -915,15 +972,46 @@ export default function UserManagement() {
         </Dialog>
 
         {/* Edit User Dialog */}
-        <Dialog open={isEditUserDialogOpen} onOpenChange={setIsEditUserDialogOpen}>
+        <Dialog open={isEditUserDialogOpen} onOpenChange={open => {
+          if (open) { setIsEditUserDialogOpen(true); return; }
+          if (saveAccess.isPending || editUserMutation.isPending) return;
+          if (permissionsDirty && !window.confirm("Discard unsaved permission changes?")) return;
+          setIsEditUserDialogOpen(false); setSelectedUser(null); setPendingPermissions([]);
+        }}>
           <DialogContent className="w-[94vw] sm:w-full max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-lg p-4 sm:p-6 grid-cols-1 min-w-0 max-w-2xl">
             <DialogHeader>
               <DialogTitle>Edit User</DialogTitle>
               <DialogDescription>
-                Update user account information and settings
+                Update user details, assigned school and permissions
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-6 py-4">
+              {canEditAccess && selectedUser && <section className="rounded-lg border p-3 sm:p-4 space-y-3" aria-labelledby="edit-permissions-heading" data-testid="edit-user-permissions">
+                <h3 id="edit-permissions-heading" className="flex items-center gap-2 font-semibold"><Shield className="h-4 w-4"/>Permissions &amp; Access</h3>
+                <p className="text-xs text-muted-foreground">Choose what this account can access. Saving permissions does not change account details.</p>
+                {(() => {
+                  const definitions = selectedUser.role === 'teacher' ? TEACHER_PERMISSIONS : [...TAB_PERMISSIONS, ...FEATURE_PERMISSIONS];
+                  return [...new Set(definitions.map(permission => permission.group))].map(group => <fieldset key={group} className="space-y-2 border-t pt-3" disabled={saveAccess.isPending || editUserMutation.isPending}>
+                    <legend className="pr-2 text-xs font-semibold text-muted-foreground">{group === 'Tabs' ? 'Main sections' : group}</legend>
+                    {definitions.filter(permission => permission.group === group).map(permission => <div key={permission.key} className="flex min-h-10 items-center justify-between gap-3">
+                      <Label htmlFor={`access-${permission.key}`} className="min-w-0 flex-1 break-words">{permission.label}</Label>
+                      <Switch id={`access-${permission.key}`} data-testid={`edit-permission-${permission.key}`} disabled={saveAccess.isPending || editUserMutation.isPending}
+                        checked={pendingPermissions.includes(permission.key)}
+                        onCheckedChange={checked => setPendingPermissions(previous => checked ? Array.from(new Set([...previous, permission.key])) : previous.filter(key => key !== permission.key))}/>
+                    </div>)}
+                  </fieldset>);
+                })()}
+                {selectedUser.role === 'teacher' && <p className="text-xs text-muted-foreground">Assigned classes and current term only. Principal remarks remain main-administrator only.</p>}
+                {selectedUser.role === 'sub-admin' && <p className="text-xs text-muted-foreground">Attendance uses Ratings/Grading. Teacher comments also require Scores. At least one main section must remain enabled.</p>}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground" role="status">{permissionsDirty ? 'Unsaved permissions' : 'Current access'}</span>
+                  <div className="flex gap-2">
+                    {permissionsDirty && <Button type="button" variant="ghost" size="sm" disabled={saveAccess.isPending} onClick={() => setPendingPermissions(originalPermissions)}>Reset</Button>}
+                    <Button type="button" size="sm" data-testid="button-save-access" disabled={!permissionsDirty || saveAccess.isPending || editUserMutation.isPending || (selectedUser.role === 'sub-admin' && !TAB_PERMISSIONS.some(permission => pendingPermissions.includes(permission.key)))}
+                      onClick={() => saveAccess.mutate({ account: selectedUser, permissions: pendingPermissions })}>{saveAccess.isPending ? 'Saving…' : 'Save Permissions'}</Button>
+                  </div>
+                </div>
+              </section>}
               {/* Basic Information */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -965,7 +1053,7 @@ export default function UserManagement() {
                   <Label htmlFor="edit-school">School Assignment</Label>
                   <Select
                     value={editUserForm.schoolId || "all"}
-                    onValueChange={(value) => setEditUserForm(prev => ({ ...prev, schoolId: value === "all" ? "" : value, assignedClassId: prev.schoolId === value ? prev.assignedClassId : "" }))}
+                    onValueChange={(value) => setEditUserForm(prev => ({ ...prev, schoolId: value === "all" ? "" : value, assignedClassIds: prev.schoolId === value ? prev.assignedClassIds : [] }))}
                   >
                     <SelectTrigger data-testid="select-edit-school">
                       <SelectValue placeholder="Select school" />
@@ -984,14 +1072,8 @@ export default function UserManagement() {
 
               {selectedUser?.role === 'teacher' && (
                 <div>
-                  <Label htmlFor="edit-teacher-class">Assigned Class</Label>
-                  <select id="edit-teacher-class" className="w-full border rounded p-2" value={editUserForm.assignedClassId}
-                    disabled={!editUserForm.schoolId}
-                    onChange={e => setEditUserForm(prev => ({ ...prev, assignedClassId: e.target.value }))}>
-                    <option value="">Select class</option>
-                    {editTeacherClasses.map(cls => <option key={cls.id} value={cls.id}>{cls.name}</option>)}
-                  </select>
-                  <p className="text-xs text-muted-foreground mt-1">Teachers can view students and edit scores only. They cannot add students or change names.</p>
+                  <Label>Assigned Classes</Label>
+                   <TeacherClassPicker classes={editTeacherClasses} value={editUserForm.assignedClassIds} disabled={!editUserForm.schoolId} onChange={ids => setEditUserForm(prev => ({ ...prev, assignedClassIds: ids }))} />
                 </div>
               )}
 
@@ -1082,9 +1164,12 @@ export default function UserManagement() {
               <Button 
                 variant="outline"
                 onClick={() => {
+                  if (permissionsDirty && !window.confirm("Discard unsaved permission changes?")) return;
                   setIsEditUserDialogOpen(false);
                   setSelectedUser(null);
+                  setPendingPermissions([]);
                 }}
+                disabled={saveAccess.isPending || editUserMutation.isPending}
                 data-testid="button-cancel-edit"
               >
                 Cancel
@@ -1106,7 +1191,7 @@ export default function UserManagement() {
                     lastName: editUserForm.lastName,
                     email: editUserForm.email,
                     schoolId: editUserForm.schoolId || null,
-                    ...(selectedUser?.role === 'teacher' ? { assignedClassId: editUserForm.assignedClassId || null } : {}),
+                    ...(selectedUser?.role === 'teacher' ? { assignedClassIds: editUserForm.assignedClassIds } : {}),
                     isActive: editUserForm.isActive,
                     ...(editUserForm.changePassword && editUserForm.password && {
                       password: editUserForm.password
@@ -1115,10 +1200,10 @@ export default function UserManagement() {
                   
                   editUserMutation.mutate(updateData);
                 }}
-                disabled={editUserMutation.isPending || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassId))}
+                disabled={editUserMutation.isPending || saveAccess.isPending || permissionsDirty || (selectedUser?.role === "teacher" && (!editUserForm.schoolId || !editUserForm.assignedClassIds.length))}
                 data-testid="button-save-edit"
               >
-                {editUserMutation.isPending ? "Saving..." : "Save Changes"}
+                {editUserMutation.isPending ? "Saving..." : "Save Account Details"}
               </Button>
             </div>
           </DialogContent>

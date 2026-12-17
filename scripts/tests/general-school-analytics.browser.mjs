@@ -43,7 +43,7 @@ for (const width of [1440, 390]) {
   test(`all management sections, registers, zero attendance and class breakdowns at ${width}px`, async () => {
     const { context, page, requests, errors } = await setup(width);
     try {
-      await page.goto(`${baseURL}/portal/admin/general`);
+      await page.goto(`${baseURL}/portal/admin/general?view=reports`);
       await page.getByRole('heading', { name: 'Executive Overview', exact: true }).waitFor();
       assert.match(await page.getByRole('region', { name: 'School comparison overview', exact: true }).innerText(), /Ikpoto/);
       await page.screenshot({ path: `/tmp/phase4-general-${width}.png`, fullPage: true });
@@ -84,7 +84,7 @@ for (const width of [1440, 390]) {
 test('applied filters use real branches, archived classes, academic periods and receipt dates', async () => {
   const { context, page, requests, errors } = await setup();
   try {
-    await page.goto(`${baseURL}/portal/admin/general`);
+    await page.goto(`${baseURL}/portal/admin/general?view=reports`);
     await page.getByRole('heading', { name: 'Executive Overview', exact: true }).waitFor();
     for (const s of schools.slice(2)) await page.getByRole('checkbox', { name: s.name, exact: true }).uncheck();
     await page.getByLabel('Academic session', { exact: true }).selectOption('2026/2027');
@@ -113,7 +113,7 @@ test('applied filters use real branches, archived classes, academic periods and 
 test('term/session comparisons retain N/A baselines and share the applied school scope', async () => {
   const { context, page, requests, errors } = await setup(390);
   try {
-    await page.goto(`${baseURL}/portal/admin/general`);
+    await page.goto(`${baseURL}/portal/admin/general?view=reports`);
     await page.getByRole('heading', { name: 'Executive Overview', exact: true }).waitFor();
     await page.getByRole('checkbox', { name: 'Akwuose', exact: true }).uncheck();
     await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
@@ -145,7 +145,7 @@ test('term/session comparisons retain N/A baselines and share the applied school
 test('missing historical population stays N/A and service failures allow retry', async () => {
   const { context, page, requests, state, errors } = await setup(1440, true);
   try {
-    await page.goto(`${baseURL}/portal/admin/general`);
+    await page.goto(`${baseURL}/portal/admin/general?view=reports`);
     await page.getByRole('alert').filter({ hasText: 'Management reports could not be loaded' }).waitFor();
     assert.equal(await page.getByRole('heading', { name: 'Executive Overview', exact: true }).count(), 0);
     state.fail = false;
@@ -167,7 +167,7 @@ for (const width of [1440, 390]) {
   test(`Excel/PDF downloads for all six management reports match the displayed snapshot at ${width}px`, async () => {
     const { context, page, requests, errors } = await setup(width);
     try {
-      await page.goto(`${baseURL}/portal/admin/general`);
+      await page.goto(`${baseURL}/portal/admin/general?view=reports`);
       await page.getByRole('heading', { name: 'Executive Overview', exact: true }).waitFor();
       await section(page, 'New Enrolment');
       await page.getByRole('textbox', { name: 'Search Admission register' }).fill('Student Ada Grace 28');
@@ -226,7 +226,7 @@ for (const width of [1440, 390]) {
 test('export failures create no empty download and can be retried; unapplied filters disable exports', async () => {
   const { context, page, state, errors } = await setup();
   try {
-    await page.goto(`${baseURL}/portal/admin/general`);
+    await page.goto(`${baseURL}/portal/admin/general?view=reports`);
     await page.getByRole('heading', { name: 'Executive Overview', exact: true }).waitFor();
     await page.getByRole('checkbox', { name: 'Ikpoto', exact: true }).uncheck();
     assert.equal(await page.getByRole('button', { name: 'Download PDF', exact: true }).isDisabled(), true);

@@ -80,6 +80,7 @@ export default function Login() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setIsLoading(true);
 
     // Auto-prepend SOWA/ if user entered just numbers (student ID)

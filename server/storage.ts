@@ -112,6 +112,7 @@ import {
   calculateGrade
 } from "@shared/schema";
 import { db } from "./db";
+import { attendanceTotalKey, readAttendanceTotal, validAttendancePeriod, validTotalSchoolDays } from "../shared/attendance-total";
 import { resolveReportCommentClassCode, validateReportCommentId } from "@shared/report-comment-policy";
 import { eq, and, or, asc, desc, sql, inArray, ne, isNotNull, isNull, gte, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -119,6 +120,8 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 
 export type TuitionRateAudit = { userId: string; schoolId: string; reason: string; actorRole?: string; actorName?: string };
+
+export class AttendanceTotalConflict extends Error {}
 
 export interface IStorage {
   buildTuitionResolver(allRows: any[], term?: string | null, session?: string | null): (classId: string, studentType: string | null) => number;
@@ -379,7 +382,8 @@ export interface IStorage {
   // Attendance tracking
   getStudentAttendance(studentId: string, term?: string, session?: string): Promise<Attendance[]>;
   getClassAttendance(classId: string, term: string, session: string): Promise<(Attendance & { student: StudentWithDetails })[]>;
-  upsertAttendance(attendanceData: InsertAttendance): Promise<Attendance>;
+  setAcademyAttendanceTotal(term: string, session: string, totalDays: number): Promise<{ totalDays: number; updatedCount: number }>;
+  upsertAttendance(attendanceData: InsertAttendance, requireAcademyTotal?: boolean): Promise<Attendance>;
   getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined>;
 
   // Report Card operations
@@ -916,6 +920,7 @@ export class DatabaseStorage implements IStorage {
         role: users.role,
         schoolId: users.schoolId,
         assignedClassId: users.assignedClassId,
+        assignedClassIds: users.assignedClassIds,
         isActive: users.isActive,
         permissions: users.permissions,
         createdAt: users.createdAt,
@@ -2947,30 +2952,49 @@ export class DatabaseStorage implements IStorage {
     return result as (Attendance & { student: StudentWithDetails })[];
   }
 
-  async upsertAttendance(attendanceData: InsertAttendance): Promise<Attendance> {
-    const existing = await db.select().from(attendance)
-      .where(and(
-        eq(attendance.studentId, attendanceData.studentId),
-        eq(attendance.term, attendanceData.term),
-        eq(attendance.session, attendanceData.session)
-      ))
-      .limit(1);
+  async setAcademyAttendanceTotal(term: string, session: string, totalDays: number): Promise<{ totalDays: number; updatedCount: number }> {
+    if (!validAttendancePeriod(term, session) || !validTotalSchoolDays(totalDays)) throw new Error("Invalid attendance period or total");
+    const key = attendanceTotalKey(term, session);
+    return db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
+      const period = and(eq(attendance.term, term), eq(attendance.session, session));
+      const [conflict] = await tx.select({ presentDays: attendance.presentDays }).from(attendance)
+        .where(and(period, sql`${attendance.presentDays} > ${totalDays}`)).limit(1);
+      if (conflict) throw new AttendanceTotalConflict(`Cannot set ${totalDays} days: an existing attendance record has ${conflict.presentDays} present days. Review recorded attendance first.`);
+      await tx.insert(settings).values({ key, value: String(totalDays) })
+        .onConflictDoUpdate({ target: settings.key, set: { value: String(totalDays), updatedAt: new Date() } });
+      const updated = await tx.update(attendance)
+        .set({ totalDays, absentDays: sql`${totalDays} - ${attendance.presentDays}`, updatedAt: new Date() })
+        .where(and(period, sql`(${attendance.totalDays} <> ${totalDays} OR ${attendance.absentDays} <> ${totalDays} - ${attendance.presentDays})`))
+        .returning({ id: attendance.id });
+      return { totalDays, updatedCount: updated.length };
+    });
+  }
 
-    if (existing.length > 0) {
-      const [updated] = await db.update(attendance)
-        .set({
-          totalDays: attendanceData.totalDays,
-          presentDays: attendanceData.presentDays,
-          absentDays: attendanceData.absentDays,
-          updatedAt: new Date()
-        })
-        .where(eq(attendance.id, existing[0].id))
-        .returning();
-      return updated;
-    } else {
-      const [created] = await db.insert(attendance).values(attendanceData).returning();
+  async upsertAttendance(attendanceData: InsertAttendance, requireAcademyTotal = true): Promise<Attendance> {
+    const key = attendanceTotalKey(attendanceData.term, attendanceData.session);
+    return db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
+      const [setting] = await tx.select({ value: settings.value }).from(settings).where(eq(settings.key, key));
+      const total = readAttendanceTotal(setting?.value);
+      if (requireAcademyTotal && total === null) throw new AttendanceTotalConflict("The main administrator must set total school days for this term first.");
+      if (total !== null && attendanceData.totalDays !== total) throw new AttendanceTotalConflict("Total school days have changed. Refresh attendance before saving.");
+      const existing = await tx.select().from(attendance)
+        .where(and(
+          eq(attendance.studentId, attendanceData.studentId),
+          eq(attendance.term, attendanceData.term),
+          eq(attendance.session, attendanceData.session)
+        )).limit(1);
+      if (existing.length > 0) {
+        const [updated] = await tx.update(attendance).set({
+          totalDays: attendanceData.totalDays, presentDays: attendanceData.presentDays,
+          absentDays: attendanceData.absentDays, updatedAt: new Date(),
+        }).where(eq(attendance.id, existing[0].id)).returning();
+        return updated;
+      }
+      const [created] = await tx.insert(attendance).values(attendanceData).returning();
       return created;
-    }
+    });
   }
 
   async getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined> {

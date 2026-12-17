@@ -118,7 +118,8 @@ export const users = pgTable("users", {
   middleName: varchar("middle_name", { length: 100 }),
   role: varchar("role", { length: 20 }).notNull().default("student"), // admin, sub-admin, student
   schoolId: uuid("school_id").references(() => schools.id), // sub-admins, teachers and students are tied to schools
-  assignedClassId: varchar("assigned_class_id", { length: 50 }).references(() => classes.id), // teacher class restriction
+  assignedClassId: varchar("assigned_class_id", { length: 50 }).references(() => classes.id), // legacy primary class
+  assignedClassIds: text("assigned_class_ids").array(), // null falls back to legacy assignment
   isActive: boolean("is_active").default(true),
   passwordUpdatedAt: timestamp("password_updated_at").defaultNow(), // For session invalidation after password changes
   // Per-sub-admin tab/feature permission toggles. NULL means "use legacy default permissions"
@@ -1188,11 +1189,11 @@ export const updateNonAcademicRatingSchema = z.object({
   classId: z.string(),
   term: z.string(),
   session: z.string(),
-  attendancePunctuality: z.number().min(1).max(5),
-  neatnessOrganization: z.number().min(1).max(5),
-  respectPoliteness: z.number().min(1).max(5),
-  participationTeamwork: z.number().min(1).max(5),
-  responsibility: z.number().min(1).max(5),
+  attendancePunctuality: z.number().int().min(2).max(5),
+  neatnessOrganization: z.number().int().min(2).max(5),
+  respectPoliteness: z.number().int().min(2).max(5),
+  participationTeamwork: z.number().int().min(2).max(5),
+  responsibility: z.number().int().min(2).max(5),
 });
 
 // Calendar event validation

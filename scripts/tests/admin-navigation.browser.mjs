@@ -67,10 +67,9 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       assert.equal(await page.getByRole('link', { name: /^Manage / }).count(), 4);
       assert.equal(await page.getByText('Not recorded', { exact: true }).count(), 2);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
-      if (viewport.width < 1024) {
-        await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
-        await page.getByRole('dialog').getByRole('link', { name: 'Choose a school', exact: true }).click();
-      } else await page.locator('aside').getByRole('link', { name: 'Choose a school', exact: true }).click();
+      const navigation = viewport.width < 1024 ? page.getByTestId('mobile-navigation') : page.locator('aside');
+      await navigation.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('dialog').getByRole('link', { name: 'Choose a school', exact: true }).click();
       await page.getByRole('heading', { name: 'Choose your school', exact: true }).waitFor();
       assert.equal(await page.getByRole('link', { name: 'Open General School', exact: true }).count(), 1);
       assert.equal(await page.getByRole('link', { name: /^Manage / }).count(), 4);
@@ -177,10 +176,12 @@ test('existing Users and Profile routes remain reachable from General School', a
   const { context, page, errors } = await setup();
   try {
     await page.goto(`${baseURL}/portal`);
-    await page.locator('aside').getByRole('link', { name: 'Users', exact: true }).click();
+    await page.locator('aside').getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('dialog').getByRole('link', { name: 'Users', exact: true }).click();
     await page.getByRole('heading', { name: 'User Management', exact: true }).waitFor();
     await page.goBack();
-    await page.getByRole('link', { name: 'Test', exact: true }).click();
+    await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'My profile', exact: true }).click();
     await page.getByRole('button', { name: 'Back to Dashboard', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Back to Dashboard', exact: true }).click();
     await page.getByRole('heading', { name: 'General School', exact: true }).waitFor();
@@ -200,4 +201,16 @@ test('empty and unavailable branch data is displayed without invented records', 
       assert.equal(await page.getByRole('link', { name: /^Manage / }).count(), 0);
     } finally { await context.close(); }
   }
+});
+
+test('Home is safe for sub-admins without overview permission', async () => {
+  const { context, page, requests, errors } = await setup('sub-admin', undefined, schools, 'sub-admin', ['tab_scores']);
+  try {
+    await page.goto(`${baseURL}/portal`);
+    await page.locator('aside').getByRole('link', { name: 'Home', exact: true }).click();
+    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor();
+    await page.getByText(/School summary access can be enabled/).waitFor();
+    assert.equal(requests.some(req => req.pathname.startsWith('/api/admin/analytics/')), false);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 });

@@ -1,5 +1,6 @@
 import { REPORT_CONTACT_SETTING_KEY, readReportContact, reportContactSchema } from "@shared/report-contact";
 import { isSectionReportTemplates, readSectionReportTemplates, SECTION_REPORT_TEMPLATE_KEY, reportTemplateId } from "@shared/report-templates";
+import { teacherClassIds, selectTeacherClassId, validateTeacherClassAssignment as validateAssignment } from "../shared/teacher-class-assignment";
 import { loadPreservedSubjectReport } from "./report-subject-history";
 import { registerSubjectManagementRoutes } from "./subject-management-routes";
 import { summarizeTuition, summarizeTuitionByClass } from "../shared/tuition-summary";
@@ -13,13 +14,15 @@ import { registerAnalyticsRoutes } from './analytics-routes';
 import { studentStatusEvents, studentPopulationSnapshots } from '@shared/schema';
 import { formatStudentName } from "../shared/student-name";
 import { SCORE_FIELDS, isRecordedScore, completionPercent } from "../shared/score-completion";
+import { progressCount, countRecordedStudents, validRecordedAttendance, validRecordedRating, type AssessmentProgressReport } from "../shared/assessment-progress";
 import { issueStudentReceipts, ReceiptError } from "./payment-receipts";
 import { recordPaymentBatch, PaymentBatchError } from "./payment-batch";
 import { getLedgerPayments } from "./ledger-payments";
 import { firstPaymentStudents, inConfirmationRange } from "@shared/ledger-payments";
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage";
+import { storage, AttendanceTotalConflict } from "./storage";
+import { attendanceTotalKey, readAttendanceTotal, validAttendancePeriod, validTotalSchoolDays } from "../shared/attendance-total";
 import { emailService } from "./email";
 import multer from "multer";
 import * as XLSX from "xlsx";
@@ -70,6 +73,9 @@ import {
   reportCardVersions,
   studentSubjectRegistrations,
   studentReportComments,
+  attendance as attendanceProgressTable,
+  nonAcademicRatings as ratingProgressTable,
+  updateNonAcademicRatingSchema,
   classSubjects,
   classSubjectSessionSettings,
   calculateGrade,
@@ -85,7 +91,7 @@ import { eq, and, desc, sql, inArray } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { Request, Response, NextFunction } from "express";
 import { z } from "zod";
-import { hasPermission, validatePermissions, getEffectivePermissions } from "@shared/permissions";
+import { hasPermission, validatePermissions, validateTeacherPermissions, getEffectivePermissions } from "@shared/permissions";
 
 function studentHistoryContext(req: Request, action: HistoryContext['action'] = 'edit'): HistoryContext {
   const actor = (req as any).user;
@@ -304,6 +310,9 @@ const requirePermission = (permissionKey: string) => (req: Request, res: Respons
   }
   next();
 };
+
+const validateTeacherClassAssignment = (schoolId: unknown, input: { assignedClassIds?: unknown; assignedClassId?: unknown }, existing?: Parameters<typeof validateAssignment>[3]) =>
+  validateAssignment(schoolId, input, id => storage.getClassById(id), existing);
 
 export async function registerRoutes(app: Express): Promise<Server> {
   registerSubjectManagementRoutes(app, authenticate, requireMainAdmin);
@@ -641,10 +650,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const userData = insertUserSchema.parse(req.body);
       if (userData.role === 'teacher') {
-        if (!userData.schoolId || !userData.assignedClassId) return res.status(400).json({ error: 'Teacher requires a school and assigned class' });
-        const assignedClass = await storage.getClassById(userData.assignedClassId);
-        if (!assignedClass || assignedClass.schoolId !== userData.schoolId) return res.status(400).json({ error: 'Assigned class must belong to the selected school' });
-      } else if (userData.assignedClassId) {
+        try {
+          Object.assign(userData, await validateTeacherClassAssignment(userData.schoolId, userData));
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+      } else if (userData.assignedClassId || userData.assignedClassIds != null) {
         return res.status(400).json({ error: 'Class assignment is only available for teachers' });
       }
       const user = await storage.createUser(userData);
@@ -677,9 +688,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       try {
         if (mode === 'create') {
           const data = insertUserSchema.parse({ ...row, role: 'teacher' });
-          if (!data.schoolId || !data.assignedClassId) throw new Error('School and assigned class are required');
-          const assignedClass = await storage.getClassById(data.assignedClassId);
-          if (!assignedClass || assignedClass.schoolId !== data.schoolId) throw new Error('Class does not belong to the selected school');
+          Object.assign(data, await validateTeacherClassAssignment(data.schoolId, data));
           const created = await storage.createUser(data);
           await logActivity(req, { action: 'create_user', entityType: 'user', entityId: created.id, schoolId: created.schoolId, newData: sanitizeUserForAudit(created) });
           results.push({ index, ok: true, id: created.id, name: [created.firstName, created.lastName].filter(Boolean).join(' ') });
@@ -688,13 +697,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (!existing || existing.role !== 'teacher') throw new Error('Teacher account not found');
           const { id: _id, password, ...fields } = row;
           const update = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
-            ['firstName', 'middleName', 'lastName', 'email', 'schoolId', 'assignedClassId', 'isActive'].includes(key) && value !== undefined
+            ['firstName', 'middleName', 'lastName', 'email', 'schoolId', 'assignedClassId', 'assignedClassIds', 'isActive'].includes(key) && value !== undefined
           ));
-          const schoolId = (update.schoolId as string | undefined) ?? existing.schoolId;
-          const assignedClassId = (update.assignedClassId as string | undefined) ?? existing.assignedClassId;
-          if (!schoolId || !assignedClassId) throw new Error('School and assigned class are required');
-          const assignedClass = await storage.getClassById(assignedClassId);
-          if (!assignedClass || assignedClass.schoolId !== schoolId) throw new Error('Class does not belong to the selected school');
+          const schoolId = update.schoolId !== undefined ? update.schoolId : existing.schoolId;
+          if ('schoolId' in update || 'assignedClassId' in update || 'assignedClassIds' in update) {
+            Object.assign(update, await validateTeacherClassAssignment(schoolId, update, existing));
+          }
           if (!Object.keys(update).length && !password) throw new Error('No changes provided');
           const updated = Object.keys(update).length ? await storage.updateUserProfile(existing.id, update) : existing;
           if (typeof password === 'string' && password.length) await storage.updateUserPassword(existing.id, password);
@@ -865,6 +873,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const user = (req as any).user;
       const { currentClassId, nextClassId, studentIds } = req.body;
+      if (user.role !== 'admin' && nextClassId === 'graduated') return res.status(403).json({ error: 'Only the Main Admin can graduate students.' });
 
       const result = await promoteWithHistory(db, req.body, studentHistoryContext(req, 'promotion'));
 
@@ -901,6 +910,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "promotions array is required" });
       }
 
+      if (user.role !== 'admin' && promotions.some(p => p?.nextClassId === 'graduated')) return res.status(403).json({ error: 'Only the Main Admin can graduate students.' });
       const currentInfo = await storage.getCurrentAcademicInfo(schoolId);
       const session = currentInfo?.currentSession;
       if (!session) return res.status(400).json({ error: "School has no current session set" });
@@ -1023,7 +1033,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/admin/students/deactivate-batch', authenticate, requirePermission('tab_students'), async (req, res) => {
+  app.post('/api/admin/students/deactivate-batch', authenticate, requireMainAdmin, async (req, res) => {
     try {
       res.json(await deactivateStudents(db, (req as any).user, req.body));
     } catch (error) {
@@ -1031,8 +1041,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Withdraw students (stopped/withdrew) — main admin, or sub-admin with permission
-  app.post('/api/admin/withdraw-students', authenticate, requirePermission('students_view_withdrawn'), async (req, res) => {
+  // Withdraw students (stopped/withdrew) — main admin only
+  app.post('/api/admin/withdraw-students', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const actor = (req as any).user;
       const { studentIds } = req.body;
@@ -1143,6 +1153,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Create class error:", error);
       res.status(400).json({ error: "Failed to create class" });
+    }
+  });
+
+  // Rename the display name only; class IDs, registrations and issued snapshots stay intact.
+  app.patch('/api/admin/classes/:classId/name', authenticate, requireMainAdmin, async (req, res) => {
+    try {
+      const { classId } = req.params;
+      const input = z.object({ name: z.string().trim().min(1).max(100) }).strict().safeParse(req.body);
+      if (!input.success) return res.status(400).json({ error: "Enter a class name between 1 and 100 characters" });
+      const before = await storage.getClassById(classId);
+      if (!before) return res.status(404).json({ error: "Class not found" });
+      const name = input.data.name;
+      const existingLevel = resolveReportCommentClassCode(before.id, before.name);
+      const newLevel = resolveReportCommentClassCode(before.id, name);
+      const explicitLevel = resolveReportCommentClassCode("", name);
+      if (existingLevel && (newLevel !== existingLevel || (explicitLevel && explicitLevel !== existingLevel))) {
+        return res.status(400).json({ error: "Rename the class without changing its academic level" });
+      }
+      const siblings = await storage.getAllClasses(before.schoolId ?? undefined);
+      if (siblings.some(cls => cls.id !== classId && cls.schoolId === before.schoolId && cls.name.trim().toLowerCase() === name.toLowerCase())) {
+        return res.status(409).json({ error: "A class with this name already exists in this school" });
+      }
+      if (before.name === name) return res.json(before);
+      const [updated] = await db.update(classes).set({ name, updatedAt: new Date() }).where(eq(classes.id, classId)).returning();
+      if (!updated) return res.status(404).json({ error: "Class not found" });
+      await logActivity(req, { action: 'rename_class', entityType: 'class', schoolId: before.schoolId ?? null, previousData: { classId, name: before.name }, newData: { classId, name: updated.name } });
+      res.json(updated);
+    } catch (error) {
+      console.error("Rename class error:", error);
+      res.status(500).json({ error: "Failed to rename class" });
     }
   });
 
@@ -1447,6 +1487,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: 'User not found' });
       }
 
+      if (actor.role !== 'admin' && existingUser.role === 'student' && req.body.isActive !== undefined && req.body.isActive !== existingUser.isActive) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account status.' });
+      }
+
       if (actor.role === 'sub-admin' && existingUser.role === 'admin') {
         return res.status(403).json({ error: 'Access denied' });
       }
@@ -1470,6 +1514,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         updateData.schoolId = schoolId;
       }
       
+      // Teacher assignments may only be changed by the main admin.
+      if ('assignedClassId' in req.body || 'assignedClassIds' in req.body || (existingUser.role === 'teacher' && schoolId !== undefined && schoolId !== existingUser.schoolId)) {
+        if (actor.role !== 'admin' || existingUser.role !== 'teacher') return res.status(403).json({ error: 'Only main admins can assign teacher classes' });
+        const nextSchoolId = schoolId !== undefined ? schoolId : existingUser.schoolId;
+        try {
+          Object.assign(updateData, await validateTeacherClassAssignment(nextSchoolId, req.body, existingUser), { schoolId: nextSchoolId });
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+      }
+
       // Update user profile
       const updatedUser = await storage.updateUserProfile(id, updateData);
       
@@ -1507,6 +1562,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: 'User not found' });
       }
 
+      if (actor.role !== 'admin' && existingUser.role === 'student' && req.body.isActive !== undefined && req.body.isActive !== existingUser.isActive) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account status.' });
+      }
+
       if (actor.role === 'sub-admin' && existingUser.role === 'admin') {
         return res.status(403).json({ error: 'Access denied' });
       }
@@ -1534,17 +1593,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
         );
       }
       
-      if (actor.role === 'admin' && existingUser.role === 'teacher' && ('assignedClassId' in updatePayload || 'schoolId' in updatePayload)) {
-        const nextSchoolId = updatePayload.schoolId ?? existingUser.schoolId;
-        const nextClassId = updatePayload.assignedClassId ?? existingUser.assignedClassId;
-        if (!nextSchoolId || !nextClassId) return res.status(400).json({ error: 'Teacher requires a school and class' });
-        const nextClass = await storage.getClassById(nextClassId);
-        if (!nextClass || nextClass.schoolId !== nextSchoolId) return res.status(400).json({ error: 'Teacher class must belong to assigned school' });
+      if (actor.role === 'admin' && existingUser.role === 'teacher' && ('assignedClassId' in updatePayload || 'assignedClassIds' in updatePayload || 'schoolId' in updatePayload)) {
+        const nextSchoolId = updatePayload.schoolId !== undefined ? updatePayload.schoolId : existingUser.schoolId;
+        try {
+          Object.assign(updatePayload, await validateTeacherClassAssignment(nextSchoolId, updatePayload, existingUser));
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
       }
-      if (actor.role === 'admin' && existingUser.role !== 'teacher' && 'assignedClassId' in updatePayload && updatePayload.assignedClassId != null) return res.status(400).json({ error: 'Class assignment is only for teachers' });
+      if (actor.role === 'admin' && existingUser.role !== 'teacher' && (updatePayload.assignedClassId != null || updatePayload.assignedClassIds != null)) return res.status(400).json({ error: 'Class assignment is only for teachers' });
 
-      // Update password if provided
-      if (password) {
+      if (actor.role === 'admin' && existingUser.role === 'teacher' && 'permissions' in updatePayload) {
+        try { updatePayload.permissions = validateTeacherPermissions(updatePayload.permissions); }
+        catch (error: any) { return res.status(400).json({ error: error.message }); }
+      }
+
+      // Apply profile and assignment changes even when a new password is supplied.
+      if (Object.keys(updatePayload).length > 0) {
+        const updatedUser = await storage.updateUserProfile(id, updatePayload);
+        if (password) await storage.updateUserPassword(id, password);
+        await logActivity(req, {
+          action: 'update_user',
+          entityType: 'user',
+          entityId: id,
+          schoolId: updatedUser.schoolId,
+          previousData: sanitizeUserForAudit(existingUser),
+          newData: { ...sanitizeUserForAudit(updatedUser), ...(password ? { passwordChanged: true } : {}) },
+        });
+        res.json(sanitizeUserForAudit(updatedUser));
+      } else if (password) {
         await storage.updateUserPassword(id, password);
         await logActivity(req, {
           action: 'change_user_password',
@@ -1554,18 +1631,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
           newData: { passwordChanged: true },
         });
         res.json({ message: 'Password updated successfully' });
-      } else if (Object.keys(updatePayload).length > 0) {
-        // Handle other profile updates
-        const updatedUser = await storage.updateUserProfile(id, updatePayload);
-        await logActivity(req, {
-          action: 'update_user',
-          entityType: 'user',
-          entityId: id,
-          schoolId: existingUser.schoolId,
-          previousData: sanitizeUserForAudit(existingUser),
-          newData: sanitizeUserForAudit(updatedUser),
-        });
-        res.json(updatedUser);
       } else {
         res.status(400).json({ error: 'No data provided for update' });
       }
@@ -1594,6 +1659,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: 'Cannot manage users outside your school' });
       }
 
+      if (user.role === 'student' && actor.role !== 'admin') {
+        return res.status(403).json({ error: 'Only the Main Admin can delete students.' });
+      }
       const requiredPermission = user.role === 'student' ? 'students_delete' : 'tab_users';
       if (!hasPermission(actor.role, actor.permissions, requiredPermission)) {
         return res.status(403).json({ error: 'You do not have permission to delete this user' });
@@ -1648,11 +1716,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!targetUser) {
         return res.status(404).json({ error: 'User not found' });
       }
-      if (targetUser.role !== 'sub-admin') {
-        return res.status(400).json({ error: 'Permissions can only be set for sub-admin accounts' });
+      if (!['sub-admin', 'teacher'].includes(targetUser.role)) {
+        return res.status(400).json({ error: 'Permissions can only be set for sub-admin or teacher accounts' });
       }
 
-      const permissions = validatePermissions(req.body.permissions);
+      const permissions = targetUser.role === 'teacher'
+        ? validateTeacherPermissions(req.body.permissions)
+        : validatePermissions(req.body.permissions);
       const updated = await storage.updateUserPermissions(id, permissions);
       await logActivity(req, {
         action: 'update_user_permissions',
@@ -1667,6 +1737,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error('Error updating user permissions:', error);
       res.status(400).json({ error: error.message || 'Failed to update permissions' });
+    }
+  });
+
+  // One explicit main-admin action grants the two existing reporting permissions
+  // to every teacher, regardless of school or client-side account filters.
+  app.post('/api/admin/teachers/enable-report-access', authenticate, requireMainAdmin, async (req, res) => {
+    try {
+      const permissions = validateTeacherPermissions(["report_comments_teacher_access", "teacher_attendance_access"]);
+      // One atomic SQL update. Preserve all other account fields and roles.
+      const affected = await db.update(users)
+        .set({ permissions })
+        .where(eq(users.role, 'teacher'))
+        .returning({ id: users.id });
+      await logActivity(req, {
+        action: 'update_user_permissions',
+        entityType: 'user',
+        newData: { operation: 'enable_report_access_all_teachers', permissions, count: affected.length, teacherIds: affected.map(row => row.id) },
+      });
+      res.json({ count: affected.length });
+    } catch (error) {
+      console.error("Error enabling report access for teachers:", error);
+      res.status(500).json({ error: "Could not confirm the bulk permission update. Refresh and retry." });
     }
   });
 
@@ -2120,6 +2212,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const updateData = req.body;
+      if ((req as any).user.role !== 'admin' && (updateData.isActive !== undefined || updateData.status !== undefined)) {
+        return res.status(403).json({ error: 'Only the Main Admin can change student account or enrolment status.' });
+      }
       const mutationHistory = studentHistoryContext(req);
       if (Object.prototype.hasOwnProperty.call(updateData, 'studentType')) {
         if ((req as any).user.role !== 'admin') return res.status(403).json({ error: 'Only the Main Admin can change student type.' });
@@ -2711,15 +2806,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     session: string,
     schoolId: string | null,
     academicOverride?: { currentSession: string | null; currentTerm: string | null },
+    rosterOverride?: Awaited<ReturnType<typeof storage.getStudentsByClass>>,
   ) => {
       const academicInfo = academicOverride ?? await storage.getCurrentAcademicInfo(schoolId || undefined);
       const historical = !!academicInfo.currentSession &&
         (academicInfo.currentSession !== session || academicInfo.currentTerm !== term);
       const [assignedSubjects, roster, storedScores, registrations] = await Promise.all([
         storage.getClassSubjects(classId, session),
-        historical
+        rosterOverride ?? (historical
           ? storage.getStudentsByClassTermSession(classId, term, session)
-          : storage.getStudentsByClass(classId),
+          : storage.getStudentsByClass(classId)),
         db.select({
           studentId: assessments.studentId,
           subjectId: assessments.subjectId,
@@ -2789,6 +2885,57 @@ export async function registerRoutes(app: Express): Promise<Server> {
         subjects: subjectsProgress,
       };
   };
+
+  // Main-admin-only, read-only completion report for all branches.
+  app.get('/api/admin/assessment-progress', authenticate, requireMainAdmin, async (req, res) => {
+    const { term, session } = req.query;
+    if (typeof term !== 'string' || typeof session !== 'string' || !validAttendancePeriod(term, session)) {
+      return res.status(400).json({ error: 'Select a valid term and session' });
+    }
+    try {
+      const [schoolRows, classRows, setting, attendanceRows, commentRows, ratingRows] = await Promise.all([
+        storage.getAllSchools(),
+        db.select({ id: classes.id, name: classes.name, schoolId: classes.schoolId, sortOrder: classes.sortOrder, ignoreAttendance: classes.ignoreAttendance }).from(classes),
+        storage.getSetting(attendanceTotalKey(term, session)),
+        db.select({ classId: attendanceProgressTable.classId, studentId: attendanceProgressTable.studentId, totalDays: attendanceProgressTable.totalDays, presentDays: attendanceProgressTable.presentDays, absentDays: attendanceProgressTable.absentDays }).from(attendanceProgressTable).where(and(eq(attendanceProgressTable.term, term), eq(attendanceProgressTable.session, session))),
+        db.select({ classId: studentReportComments.classId, studentId: studentReportComments.studentId, teacherCommentId: studentReportComments.teacherCommentId }).from(studentReportComments).where(and(eq(studentReportComments.term, term), eq(studentReportComments.session, session))),
+        db.select({ classId: ratingProgressTable.classId, studentId: ratingProgressTable.studentId, attendancePunctuality: ratingProgressTable.attendancePunctuality, neatnessOrganization: ratingProgressTable.neatnessOrganization, respectPoliteness: ratingProgressTable.respectPoliteness, participationTeamwork: ratingProgressTable.participationTeamwork, responsibility: ratingProgressTable.responsibility }).from(ratingProgressTable).where(and(eq(ratingProgressTable.term, term), eq(ratingProgressTable.session, session))),
+      ]);
+      const totalSchoolDays = readAttendanceTotal(setting?.value);
+      const report: AssessmentProgressReport = { term, session, totalSchoolDays, generatedAt: '', schools: [] };
+      for (const school of schoolRows) {
+        const academic = await storage.getCurrentAcademicInfo(school.id);
+        const historical = !!academic.currentSession && (academic.currentSession !== session || academic.currentTerm !== term);
+        const schoolClasses = classRows.filter(cls => cls.schoolId === school.id)
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
+        const branch: AssessmentProgressReport['schools'][number] = { schoolId: school.id, schoolName: school.name, classes: [] };
+        // Keep DB load bounded and reuse exactly the same roster for all four metrics.
+        for (let i = 0; i < schoolClasses.length; i += 3) {
+          const batch = await Promise.all(schoolClasses.slice(i, i + 3).map(async cls => {
+            const roster = historical ? await storage.getStudentsByClassTermSession(cls.id, term, session) : await storage.getStudentsByClass(cls.id);
+            const ids = new Set(roster.map(student => student.id));
+            const score = await calculateClassScoreEntryProgress(cls.id, term, session, school.id, academic, roster);
+            const classCode = resolveReportCommentClassCode(cls.id, cls.name);
+            return { classId: cls.id, className: cls.name, studentCount: ids.size, historical,
+              scores: progressCount(score.savedRecords, score.expectedRecords),
+              attendance: cls.ignoreAttendance ? null : countRecordedStudents(ids, attendanceRows.filter(row => row.classId === cls.id), row => validRecordedAttendance(row, totalSchoolDays)),
+              comments: countRecordedStudents(ids, commentRows.filter(row => row.classId === cls.id), row => !!row.teacherCommentId && !!validateReportCommentId(row.teacherCommentId, classCode, 'teacher')),
+              ratings: countRecordedStudents(ids, ratingRows.filter(row => row.classId === cls.id), validRecordedRating),
+              commentLibraryAvailable: getReportCommentOptions(classCode, 'teacher').length > 0,
+            };
+          }));
+          branch.classes.push(...batch);
+        }
+        report.schools.push(branch);
+      }
+      report.generatedAt = new Date().toISOString();
+      res.set('Cache-Control', 'no-store');
+      res.json(report);
+    } catch (error) {
+      console.error('Assessment completion report failed:', error);
+      res.status(500).json({ error: 'Unable to load assessment progress' });
+    }
+  });
 
   // One request for the class picker, rather than a browser request per class.
   // School isolation is checked before any progress data is queried.
@@ -3459,10 +3606,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const requireAssignedTeacherClass = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actor = (req as any).user;
-      if (!actor || actor.role !== 'teacher' || !actor.schoolId || !actor.assignedClassId) {
+      if (!actor || actor.role !== 'teacher' || !actor.schoolId) {
         return res.status(403).json({ error: 'Assigned teacher access required' });
       }
-      const assignedClass = await storage.getClassById(actor.assignedClassId);
+      const allowed = teacherClassIds(actor);
+      const requestedClassId = selectTeacherClassId(actor, req.method === 'POST' ? req.body?.classId : (req.query.classId ?? allowed[0]));
+      if (!requestedClassId) {
+        return res.status(403).json({ error: 'You are not assigned to this class' });
+      }
+      const assignedClass = await storage.getClassById(requestedClassId);
       if (!assignedClass || assignedClass.schoolId !== actor.schoolId) {
         return res.status(403).json({ error: 'Invalid teacher class assignment' });
       }
@@ -3498,6 +3650,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error('Teacher report view:', error);
       res.status(500).json({ error: 'Unable to load report' });
+    }
+  });
+
+  app.get('/api/teacher/classes', authenticate, async (req, res) => {
+    try {
+      const actor = (req as any).user;
+      if (actor?.role !== 'teacher' || !actor.schoolId) return res.status(403).json({ error: 'Assigned teacher access required' });
+      const assigned = await Promise.all(teacherClassIds(actor).map(id => storage.getClassById(id)));
+      res.json(assigned.filter(cls => cls && cls.schoolId === actor.schoolId));
+    } catch (error) {
+      console.error('Teacher classes error:', error);
+      res.status(500).json({ error: 'Failed to fetch assigned classes' });
     }
   });
 
@@ -3564,8 +3728,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Teacher score writes use the class assignment from the authenticated user,
-  // never a class ID supplied by the browser.
+  // Validate the requested class against the current authenticated teacher's assignments.
+  // Student membership and subject membership are checked again before writing.
   app.post('/api/teacher/assessments', authenticate, requireAssignedTeacherClass, async (req, res) => {
     try {
       const actor = (req as any).user;
@@ -3608,7 +3772,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get students by class (for teacher interface)
-  app.get('/api/admin/students/by-class/:classId', authenticate, requirePermission('tab_scores'), async (req, res) => {
+  app.get('/api/admin/students/by-class/:classId', authenticate, (req: Request, res: Response, next: NextFunction) => {
+    const actor = (req as any).user;
+    if (!actor || !['admin', 'sub-admin'].includes(actor.role) || !['tab_scores', 'tab_grading'].some(permission => hasPermission(actor.role, actor.permissions, permission))) return res.status(403).json({ error: 'Assessment access required' });
+    next();
+  }, async (req, res) => {
     try {
       const { classId } = req.params;
       const actor = (req as any).user;
@@ -3683,11 +3851,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Teachers use the existing comments grant for ratings as well; admin grading grants are unchanged.
+  const requireRatingsAccess = (req: Request, res: Response, next: NextFunction) => {
+    const actor = (req as any).user;
+    if (actor?.role === 'teacher') {
+      if (!hasPermission(actor.role, actor.permissions, 'report_comments_teacher_access')) return res.status(403).json({ error: 'Ratings and comments access is disabled' });
+      return next();
+    }
+    return requirePermission('tab_grading')(req, res, next);
+  };
   // Non-academic ratings endpoints
-  app.get('/api/admin/non-academic-ratings/:classId/:term/:session', authenticate, requirePermission('tab_grading'), async (req, res) => {
+  app.get('/api/admin/non-academic-ratings/:classId/:term/:session', authenticate, requireRatingsAccess, async (req, res) => {
     try {
       const { classId, term, session } = req.params;
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(classId);
+      if (!cls || (actor.role === 'sub-admin' && cls.schoolId !== actor.schoolId)) return res.status(403).json({ error: 'Class is outside your school' });
+      if (actor.role === 'teacher' && !(await canTeacherAccessClassPeriod(actor, classId, term, session, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
       const ratings = await storage.getNonAcademicRatingsByClass(classId, term, session);
+      res.setHeader('Cache-Control', 'no-store');
       res.json(ratings);
     } catch (error) {
       console.error("Get non-academic ratings error:", error);
@@ -3695,10 +3877,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/admin/non-academic-ratings', authenticate, requirePermission('tab_grading'), async (req, res) => {
+  app.post('/api/admin/non-academic-ratings', authenticate, requireRatingsAccess, async (req, res) => {
     try {
       const user = (req as any).user;
-      const ratingData = req.body;
+      const input = updateNonAcademicRatingSchema.extend({
+        studentId: z.string().uuid(),
+        classId: z.string().min(1).max(50),
+        term: z.enum(['First Term', 'Second Term', 'Third Term']),
+        session: z.string().regex(/^\d{4}\/\d{4}$/),
+      }).safeParse(req.body);
+      if (!input.success) return res.status(400).json({ error: 'Provide all five ratings as whole numbers between 2 and 5 and a valid academic period' });
+      const ratingData = input.data;
+      if (user.role === 'teacher') {
+        if (!(await canTeacherAccessClassPeriod(user, ratingData.classId, ratingData.term, ratingData.session, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
+        const roster = await storage.getStudentsByClass(ratingData.classId);
+        if (!roster.some(student => student.id === ratingData.studentId)) return res.status(403).json({ error: 'Student is not in your assigned class' });
+      }
+      if (user.role === 'sub-admin') {
+        const cls = await storage.getClassById(ratingData.classId);
+        if (!cls || cls.schoolId !== user.schoolId) return res.status(403).json({ error: 'Class is outside your school' });
+        const roster = await storage.getStudentsByClass(ratingData.classId);
+        if (!roster.some(student => student.id === ratingData.studentId)) return res.status(403).json({ error: 'Student is not in this class' });
+      }
       const rating = await storage.createOrUpdateNonAcademicRating({
         ...ratingData,
         ratedBy: user.id
@@ -4873,6 +5073,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Reuse the existing attendance and comment APIs without granting admin access.
+  const canTeacherAccessClassPeriod = async (actor: any, classId: string, term: string, session: string, permission: string) => {
+    if (actor?.role !== 'teacher' || !actor.schoolId || !teacherClassIds(actor).includes(classId) ||
+        !hasPermission(actor.role, actor.permissions, permission)) return false;
+    const cls = await storage.getClassById(classId);
+    if (!cls || cls.schoolId !== actor.schoolId) return false;
+    const academic = await storage.getCurrentAcademicInfo(actor.schoolId);
+    return !!term && !!session && academic.currentTerm === term && academic.currentSession === session;
+  };
+
+  // Academy-wide total school days, stored by academic period in existing settings.
+  app.get("/api/admin/attendance/total-days", authenticate, async (req, res) => {
+    const actor = (req as any).user;
+    if (actor.role !== "admin" && actor.role !== "sub-admin" &&
+        !(actor.role === "teacher" && hasPermission(actor.role, actor.permissions, "teacher_attendance_access"))) {
+      return res.status(403).json({ error: "Attendance access denied" });
+    }
+    const { term, session } = req.query;
+    if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term, session)) return res.status(400).json({ error: "Select a valid academic term and session" });
+    try {
+      const setting = await storage.getSetting(attendanceTotalKey(term, session));
+      res.set("Cache-Control", "no-store");
+      return res.json({ totalDays: readAttendanceTotal(setting?.value) });
+    } catch (error) {
+      console.error("Error reading academy attendance total", error);
+      return res.status(500).json({ error: "Could not load total school days" });
+    }
+  });
+  app.put("/api/admin/attendance/total-days", authenticate, requireMainAdmin, async (req, res) => {
+    const { term, session, totalDays } = req.body ?? {};
+    if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term, session) || !validTotalSchoolDays(totalDays)) {
+      return res.status(400).json({ error: "Select a valid term, session and 1–200 whole school days" });
+    }
+    try {
+      const result = await storage.setAcademyAttendanceTotal(term, session, totalDays);
+      await logActivity(req, { action: "set_academy_attendance_total", entityType: "school", schoolId: null, newData: { term, session, ...result } });
+      return res.json(result);
+    } catch (error) {
+      if (error instanceof AttendanceTotalConflict) return res.status(409).json({ error: error.message });
+      console.error("Error saving academy attendance total", error);
+      return res.status(500).json({ error: "Could not confirm total school days update" });
+    }
+  });
+
   // Attendance tracking routes
   app.get("/api/admin/attendance/class/:classId", authenticate, async (req: Request, res: Response) => {
     const { classId } = req.params;
@@ -4880,8 +5124,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const user = (req as any).user;
 
     try {
-      if (user.role !== "admin" && user.role !== "sub-admin") {
-        return res.status(403).json({ error: "Only admins and sub-admins can view attendance" });
+      if (user.role === "teacher") {
+        if (typeof term !== "string" || typeof session !== "string" ||
+            !(await canTeacherAccessClassPeriod(user, classId, term, session, "teacher_attendance_access"))) {
+          return res.status(403).json({ error: "Attendance access is limited to approved teachers, assigned classes and the current term" });
+        }
+      } else if (user.role !== "admin" && user.role !== "sub-admin") {
+        return res.status(403).json({ error: "Attendance access denied" });
+      }
+      if (user.role === "sub-admin") {
+        const cls = await storage.getClassById(classId);
+        if (!cls || !user.schoolId || cls.schoolId !== user.schoolId) return res.status(403).json({ error: "Class is outside your school" });
       }
 
       if (!term || !session) {
@@ -4889,6 +5142,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const attendanceRecords = await storage.getClassAttendance(classId, term as string, session as string);
+      if (user.role === "teacher") {
+        const roster = new Set((await storage.getStudentsByClass(classId)).map(student => student.id));
+        return res.json(attendanceRecords.filter(record => roster.has(record.studentId)).map(({studentId, classId, term, session, totalDays, presentDays, absentDays}) => ({studentId, classId, term, session, totalDays, presentDays, absentDays})));
+      }
       res.json(attendanceRecords);
     } catch (error) {
       console.error("Error fetching class attendance:", error);
@@ -4899,18 +5156,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/admin/attendance", authenticate, async (req: Request, res: Response) => {
     try {
       const user = (req as any).user;
-      if (user.role !== "admin" && user.role !== "sub-admin") {
-        return res.status(403).json({ error: "Only admins and sub-admins can record attendance" });
+      if (!["admin", "sub-admin", "teacher"].includes(user.role)) {
+        return res.status(403).json({ error: "Attendance access denied" });
       }
 
       const validatedData = addAttendanceSchema.parse(req.body);
-      const attendance = await storage.upsertAttendance(validatedData);
+      if (!validAttendancePeriod(validatedData.term, validatedData.session) ||
+          !validTotalSchoolDays(validatedData.totalDays) ||
+          ![validatedData.presentDays, validatedData.absentDays].every(Number.isInteger)) {
+        return res.status(400).json({ error: "Enter valid whole attendance days for a valid term and session" });
+      }
+      if (user.role === "teacher") {
+        const { classId, term, session, studentId } = validatedData;
+        if (!(await canTeacherAccessClassPeriod(user, classId, term, session, "teacher_attendance_access"))) {
+          return res.status(403).json({ error: "Attendance access is limited to approved teachers, assigned classes and the current term" });
+        }
+        const roster = await storage.getStudentsByClass(classId);
+        if (!roster.some(student => student.id === studentId)) return res.status(403).json({ error: "Student is not in your assigned class" });
+        const existing = await storage.getAttendanceByStudent(studentId, term, session);
+        if (existing && existing.classId !== classId) return res.status(409).json({ error: "Attendance exists under another class. Contact the administrator." });
+      }
+      if (user.role === "sub-admin") {
+        const cls = await storage.getClassById(validatedData.classId);
+        if (!cls || !user.schoolId || cls.schoolId !== user.schoolId) return res.status(403).json({ error: "Class is outside your school" });
+        const roster = await storage.getStudentsByClass(validatedData.classId);
+        if (!roster.some(student => student.id === validatedData.studentId)) return res.status(403).json({ error: "Student is not in this class" });
+      }
+      const attendance = await storage.upsertAttendance(validatedData, true);
       
       res.json(attendance);
     } catch (error: any) {
       if (error.name === "ZodError") {
         return res.status(400).json({ error: "Invalid attendance data", details: error.errors });
       }
+      if (error instanceof AttendanceTotalConflict) return res.status(409).json({ error: error.message });
       console.error("Error recording attendance:", error);
       res.status(500).json({ error: "Failed to record attendance" });
     }
@@ -4950,9 +5229,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // revocation takes effect on the server immediately.
   const canAccessReportComments = (req: Request, res: Response, next: NextFunction) => {
     const actor = (req as any).user;
-    if (!actor || !["admin", "sub-admin"].includes(actor.role) ||
+    if (!actor || !["admin", "sub-admin", "teacher"].includes(actor.role) ||
         !hasPermission(actor.role, actor.permissions, "report_comments_teacher_access") ||
-        (!hasPermission(actor.role, actor.permissions, "tab_scores") &&
+        (actor.role !== "teacher" && !hasPermission(actor.role, actor.permissions, "tab_scores") &&
          !hasPermission(actor.role, actor.permissions, "tab_reports"))) {
       return res.status(403).json({ error: "Report comments are disabled for this account. Only the main administrator can enable access." });
     }
@@ -4963,12 +5242,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const actor = (req as any).user;
       const { classId, term, session } = req.params;
+      if (actor.role === "teacher" && !(await canTeacherAccessClassPeriod(actor, classId, term, session, "report_comments_teacher_access"))) {
+        return res.status(403).json({ error: "Comments are limited to your assigned classes and the current term" });
+      }
       const cls = await storage.getClassById(classId);
       if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
         return res.status(403).json({ error: "Class is outside your school" });
       }
       const classCode = resolveReportCommentClassCode(classId, cls.name);
-      if (!classCode) return res.status(400).json({ error: "Class needs a recognised Playgroup, Nursery, KG, Basic, JSS or SS level before comments can be assigned" });
+      if (!classCode) return res.status(400).json({ error: "Class needs a recognised Play, Pre-Nursery, Nursery, KG, Basic, JSS or SS level before comments can be assigned" });
       const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
       const historical = !!academic.currentSession &&
         (academic.currentSession !== session || academic.currentTerm !== term);
@@ -5040,6 +5322,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (input.data.role === "principal" && actor.role !== "admin") {
         return res.status(403).json({ error: "Only the main administrator can approve principal remarks" });
       }
+      if (actor.role === "teacher" && !(await canTeacherAccessClassPeriod(actor, classId, term, session, "report_comments_teacher_access"))) {
+        return res.status(403).json({ error: "Comments are limited to your assigned classes and the current term" });
+      }
       const cls = await storage.getClassById(classId);
       if (!cls || (actor.role === "sub-admin" && cls.schoolId !== actor.schoolId)) {
         return res.status(403).json({ error: "Class is outside your school" });
@@ -5052,6 +5337,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const [student] = await db.select({ id: students.id, classId: students.classId })
         .from(students).where(eq(students.id, studentId)).limit(1);
       if (!student) return res.status(404).json({ error: "Student not found" });
+      if (actor.role === "teacher") {
+        const roster = await storage.getStudentsByClass(classId);
+        if (!roster.some(student => student.id === studentId)) return res.status(403).json({ error: "Student is not in your assigned class" });
+      }
       if (student.classId !== classId) {
         // Allow a previous year's class only when academic evidence exists for
         // that student. Avoid assigning comments to unrelated classes.

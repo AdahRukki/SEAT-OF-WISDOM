@@ -13,10 +13,9 @@ import { PaymentDateFilters } from "@/components/payment-date-filters";
 import { confirmationRangeLabel } from "@/components/confirmation-date-filter";
 import { useState, useEffect, useRef, Fragment } from "react";
 import { useLocation, useSearch } from "wouter";
-import { AdminMenuButton } from "@/components/admin-sidebar";
 import { AdminPagePanel } from "@/components/admin-page-panel";
 import { useAdminPage } from "@/hooks/use-admin-page";
-import { ADMIN_PAGES, preserveAdminPage } from "@/lib/admin-pages";
+import { ADMIN_PAGES, preserveAdminPage, permittedAssessmentTabs } from "@/lib/admin-pages";
 import { SchoolSelection } from "@/pages/general-school";
 import { GENERAL_SCHOOL_OPTION, schoolSelectionPath } from "@/lib/admin-navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -28,7 +27,7 @@ import type { OfflineStudent } from "@/lib/offline-queue";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPrintableScoreSheet } from "@/lib/printable-score-sheet";
 import { useAuth } from "@/hooks/use-auth";
-import { hasPermission as checkPermission, TAB_PERMISSIONS, FEATURE_PERMISSIONS, DEFAULT_SUB_ADMIN_PERMISSIONS } from "@shared/permissions";
+import { hasPermission as checkPermission } from "@shared/permissions";
 import { useLogo } from "@/hooks/use-logo";
 
 import { 
@@ -809,8 +808,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // URL-backed pages preserve direct links, refresh and browser history.
   const pageSearch = useSearch();
   const { activePage: activeTab, selectPage: setActiveTab } = useAdminPage();
-  const activePageLabel = ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
+  const activePageLabel = user?.role === 'sub-admin' && (activeTab === 'overview' || !activeTab && new URLSearchParams(pageSearch).get('tab') === 'home') ? 'Home' : ADMIN_PAGES.find(page => page.id === activeTab)?.label || 'Dashboard';
   const financePageActive = activeTab === 'finance' && perm('tab_finance');
+  const assessmentTabs = permittedAssessmentTabs(user?.role, user?.permissions);
+  const assessmentSearch = useSearch();
+  const [selectedAssessmentTab, setSelectedAssessmentTab] = useState<string>(() => new URLSearchParams(assessmentSearch).get('tab') === 'grading' ? 'ratings' : 'scores');
+  const assessmentTab = assessmentTabs.find(tab => tab.id === selectedAssessmentTab)?.id ?? assessmentTabs[0]?.id;
   const scoresPageActive = activeTab === 'scores' && perm('tab_scores');
   const needsSchoolStudents = activeTab === 'overview' || activeTab === 'students'
     || activeTab === 'users' || activeTab === 'reports';
@@ -819,6 +822,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const [isEditStudentDialogOpen, setIsEditStudentDialogOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentWithDetails | null>(null);
   const [markStudentReturning, setMarkStudentReturning] = useState(false);
+  const [studentEditSection, setStudentEditSection] = useState<"Personal" | "Academic" | "Contact" | "Finance" | "Account">("Personal");
+  const studentEditBaseline = useRef<string>("");
   
   // Class deletion states
   const [isDeleteClassDialogOpen, setIsDeleteClassDialogOpen] = useState(false);
@@ -1387,7 +1392,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // User Management queries
   const { data: adminUsers = [] } = useQuery<User[]>({
     queryKey: ['/api/admin/users?adminOnly=true'],
-    enabled: activeTab === 'users' && perm('tab_users')
+    enabled: activeTab === 'users' && perm('tab_users') && user?.role === 'sub-admin'
   });
 
   const { data: inactiveStudents = [], isLoading: inactiveStudentsLoading } = useQuery<StudentWithDetails[]>({
@@ -1529,7 +1534,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     useQuery<ClassScoreProgress>({
       queryKey: ['/api/admin/score-entry/class-progress', scoresClassId, scoresTerm, scoresSession],
       queryFn: () => apiRequest(`/api/admin/score-entry/class-progress?classId=${encodeURIComponent(scoresClassId)}&term=${encodeURIComponent(scoresTerm)}&session=${encodeURIComponent(scoresSession)}`),
-      enabled: !!scoresClassId && !!scoresTerm && !!scoresSession && activeTab === 'scores',
+      enabled: !!scoresClassId && !!scoresTerm && !!scoresSession && scoresPageActive,
       refetchInterval: 15000, // Include records saved by another teacher/admin.
       refetchOnWindowFocus: true,
     });
@@ -1560,7 +1565,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         });
         return apiRequest(`/api/admin/score-entry/classes-progress?${params}`);
       },
-      enabled: !!scoresTerm && !!scoresSession && !!(selectedSchoolId || user?.schoolId) && activeTab === 'scores',
+      enabled: !!scoresTerm && !!scoresSession && !!(selectedSchoolId || user?.schoolId) && scoresPageActive,
       refetchInterval: 60000,
       refetchOnWindowFocus: true,
     });
@@ -2413,6 +2418,16 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     }
   });
 
+  const renameClassMutation = useMutation({
+    mutationFn: ({ classId, name }: { classId: string; name: string }) => apiRequest(`/api/admin/classes/${encodeURIComponent(classId)}/name`, { method: 'PATCH', body: { name } }),
+    onSuccess: (updated: Class) => {
+      setSelectedClassForDetails(previous => previous?.id === updated.id ? { ...previous, name: updated.name } : previous);
+      queryClient.invalidateQueries({ predicate: query => typeof query.queryKey[0] === 'string' && /class|student|report-comments|assessment-progress/i.test(query.queryKey[0]) });
+      toast({ title: 'Class name updated', description: updated.name });
+    },
+    onError: (error: Error) => toast({ title: 'Unable to rename class', description: error.message, variant: 'destructive' }),
+  });
+
   // Update class ignore-attendance flag
   const updateClassSettingsMutation = useMutation({
     mutationFn: async ({ classId, ignoreAttendance }: { classId: string; ignoreAttendance: boolean }) => {
@@ -2889,7 +2904,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const updateStudentMutation = useMutation({
     mutationFn: async (studentData: { id: string; [key: string]: any }) => {
       // Convert date string to Date object if provided
-      const processedData = { ...studentData };
+      const { newPassword, ...processedData } = studentData;
+      if (user?.role !== 'admin') { delete processedData.isActive; delete processedData.status; }
       if (processedData.dateOfBirth && typeof processedData.dateOfBirth === 'string') {
         processedData.dateOfBirth = new Date(processedData.dateOfBirth);
       }
@@ -2907,11 +2923,11 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       });
       
       // If new password is provided, update the user's password
-      if (processedData.newPassword && processedData.newPassword.trim() !== '') {
+      if (typeof newPassword === 'string' && newPassword.trim() !== '') {
         const student = response; // The response contains the updated student
         await apiRequest(`/api/admin/users/${student.userId}`, {
           method: 'PATCH',
-          body: { password: processedData.newPassword }
+          body: { password: newPassword }
         });
       }
       
@@ -3002,14 +3018,13 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const openEditStudent = (student: StudentWithDetails) => {
     setEditingStudent(student);
     setMarkStudentReturning(false);
-    setStudentEditForm({
+    const form = {
       firstName: student.user?.firstName || "",
       lastName: student.user?.lastName || "",
       middleName: student.user?.middleName || "",
       email: student.user?.email || "",
       classId: student.classId || "",
       dateOfBirth: student.dateOfBirth ? new Date(student.dateOfBirth).toISOString().split('T')[0] : "",
-      age: student.age?.toString() || "",
       gender: student.gender || "",
       profileImage: student.profileImage || "",
       parentWhatsApp: student.parentWhatsapp || "",
@@ -3017,9 +3032,68 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       newPassword: "",
       isActive: student.user?.isActive ?? true,
       discount: student.discount != null ? String(student.discount) : ""
-    });
+    };
+    studentEditBaseline.current = JSON.stringify({ ...form, profileImage: undefined });
+    setStudentEditForm(form);
+    setStudentEditSection("Personal");
+    setProfileImagePreview("");
+    setShowNewPassword(false);
     setIsEditStudentDialogOpen(true);
   };
+  // Profile images are persisted by their own upload endpoint and are not draft edits.
+  const studentEditorDirty = isEditStudentDialogOpen && (markStudentReturning ||
+    JSON.stringify({ ...studentEditForm, profileImage: undefined }) !== studentEditBaseline.current);
+  const closeStudentEditor = () => {
+    if (updateStudentMutation.isPending || isUploadingProfileImage) return;
+    if (studentEditorDirty && !window.confirm("Discard unsaved student changes?")) return;
+    setIsEditStudentDialogOpen(false);
+    setProfileImagePreview("");
+    setShowNewPassword(false);
+    setStudentEditForm(prev => ({ ...prev, newPassword: "" }));
+    setEditingStudent(null);
+    setMarkStudentReturning(false);
+  };
+  const saveStudentEditor = () => {
+    if (!editingStudent || updateStudentMutation.isPending || isUploadingProfileImage || !studentEditorDirty) return;
+    if (!studentEditForm.firstName.trim() || !studentEditForm.lastName.trim()) {
+      setStudentEditSection("Personal");
+      toast({ title: "Name required", description: "Enter the surname and first name.", variant: "destructive" });
+      return;
+    }
+    if (!studentEditForm.classId) {
+      setStudentEditSection("Academic");
+      toast({ title: "Class required", description: "Select a class.", variant: "destructive" });
+      return;
+    }
+    const discount = studentEditForm.discount.trim() === "" ? 0 : Number(studentEditForm.discount);
+    if (!Number.isFinite(discount) || discount < 0) {
+      setStudentEditSection("Finance");
+      toast({ title: "Invalid discount", description: "Enter a non-negative amount.", variant: "destructive" });
+      return;
+    }
+    if (studentEditForm.newPassword.trim() && user?.role !== 'admin' && !perm('tab_users')) {
+      setStudentEditSection("Account");
+      toast({ title: "Password change requires Users access", variant: "destructive" });
+      return;
+    }
+    if (studentEditForm.newPassword.trim() && studentEditForm.newPassword.length < 6) {
+      setStudentEditSection("Account");
+      toast({ title: "Invalid password", description: "Password must be at least six characters.", variant: "destructive" });
+      return;
+    }
+    const baseline = JSON.parse(studentEditBaseline.current) as Partial<typeof studentEditForm>;
+    const changedFields = Object.fromEntries(Object.entries(studentEditForm).filter(([key, value]) =>
+      key !== "profileImage" && key !== "discount" && value !== baseline[key as keyof typeof studentEditForm]
+    ));
+    updateStudentMutation.mutate({
+      id: editingStudent.id,
+      ...changedFields,
+      ...(user?.role === 'admin' && markStudentReturning && editingStudent.studentType === 'new'
+        ? { studentType: 'returning', reason: 'Main Admin changed New Student to Returning (Old Student)' } : {}),
+      ...(studentEditForm.discount !== baseline.discount ? { discount } : {}),
+    });
+  };
+
 
   // Assign subject to class (from Overview tab)
   const assignSubjectToClassMutation = useMutation({
@@ -3964,7 +4038,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           <div className="flex justify-between items-center h-16">
             {/* Left side - Page title and school info */}
             <div className="flex items-center space-x-2 sm:space-x-4 min-w-0 flex-1">
-              <AdminMenuButton />
               <div className="flex items-center space-x-2 min-w-0">
                 <div className="min-w-0">
                   <div className="flex items-center space-x-2">
@@ -4037,64 +4110,14 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   {legacyRetrying ? "Retrying…" : `Legacy sync (${legacyPending})`}
                 </Button>
               )}
-              {/* User Info - Clickable Profile Link */}
-              <a 
-                href="/portal/profile"
-                className="flex min-h-11 items-center space-x-1 sm:space-x-2 text-sm text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
-              >
-                <User className="h-4 w-4" />
-                <span className="hidden md:inline">{user.firstName} {user.lastName}</span>
-                <span className="md:hidden text-xs">{user.firstName}</span>
-              </a>
-              
-              {/* PWA Install Button */}
-              {canInstall && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button 
-                      variant="default" 
-                      size="sm"
-                      onClick={async () => {
-                        const success = await installApp();
-                        if (success) {
-                          toast({
-                            title: "App Installed!",
-                            description: "You can now access SOWA Academy from your desktop or home screen."
-                          });
-                        }
-                      }}
-                      className="px-2 sm:px-4"
-                      aria-label="Install app"
-                      data-testid="button-install-app"
-                    >
-                      <Download className="h-4 w-4" />
-                      <span className="hidden sm:inline sm:ml-2">Install App</span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    <p>Install as desktop or mobile app</p>
-                  </TooltipContent>
-                </Tooltip>
-              )}
-
-              {/* Logout Button - Icon only on mobile */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button 
-                    variant="outline" 
-                    size="sm"
-                    onClick={logout}
-                    aria-label="Logout"
-                    className="min-h-11 px-2 sm:px-4"
-                  >
-                    <LogOut className="h-4 w-4" />
-                    <span className="hidden sm:inline sm:ml-2">Logout</span>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  <p>Sign out of your administrator account</p>
-                </TooltipContent>
-              </Tooltip>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="min-h-11 gap-2" aria-label="Account menu"><User className="h-4 w-4" /><span className="max-w-24 truncate">{user.firstName}</span><ChevronDown className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem asChild><a href="/portal/profile">My profile</a></DropdownMenuItem>
+                  {canInstall && <DropdownMenuItem data-testid="button-install-app" onSelect={async () => { if (await installApp()) toast({ title: "App Installed!", description: "You can now access SOWA Academy from your home screen." }); }}><Download className="mr-2 h-4 w-4" />Install app</DropdownMenuItem>}
+                  <DropdownMenuItem onSelect={logout}><LogOut className="mr-2 h-4 w-4" />Logout</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </div>
           
@@ -4135,6 +4158,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           {needsSchoolStudents && studentsPending && <div role="status" className="flex gap-1.5 py-3" aria-label="Loading students"><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/><span className="h-2 w-2 rounded-full bg-primary animate-pulse"/></div>}
           {needsSchoolStudents && studentsError && <RequestError message="Students could not be refreshed. The list and counts may be incomplete." retry={() => void retryStudents()} busy={fetchingStudents} />}
 
+          {user.role === 'sub-admin' && !activeTab && new URLSearchParams(pageSearch).get('tab') === 'home' && <Card><CardContent className="space-y-2 p-5"><h2 className="text-lg font-semibold">Welcome, {user.firstName}</h2><p className="text-sm text-muted-foreground">{getSchoolName(user.schoolId || '')}{academicInfo?.currentTerm ? ` · ${academicInfo.currentTerm}` : ''}{academicInfo?.currentSession ? ` · ${academicInfo.currentSession}` : ''}</p><p className="text-sm text-muted-foreground">Use the navigation to open the areas assigned to your account. School summary access can be enabled by the main administrator.</p></CardContent></Card>}
           {/* Overview Tab */}
           {user.role === "admin" && activeTab === "subjects" && <SubjectManagementDashboard />}
           {perm('tab_overview') && <AdminPagePanel activePage={activeTab} value="overview" className="space-y-4 sm:space-y-6">
@@ -4473,16 +4497,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </CardDescription>
                 </div>
                 <div className="flex gap-2 flex-col sm:flex-row">
-                  <Button 
-                    onClick={() => setIsBatchUploadDialogOpen(true)}
-                    variant="outline"
-                    className="w-full sm:w-auto"
-                    data-testid="button-batch-upload"
-                  >
-                    <Upload className="h-4 w-4 mr-2" />
-                    <span className="hidden sm:inline">Batch Upload</span>
-                    <span className="sm:hidden">Batch</span>
-                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild><Button variant="outline" className="w-full sm:w-auto">More actions<ChevronDown className="ml-2 h-4 w-4" /></Button></DropdownMenuTrigger>
+                    <DropdownMenuContent align="end"><DropdownMenuItem data-testid="button-batch-upload" onSelect={() => setIsBatchUploadDialogOpen(true)}><Upload className="mr-2 h-4 w-4" />Batch upload students</DropdownMenuItem></DropdownMenuContent>
+                  </DropdownMenu>
                   
                   <Button 
                     onClick={() => setIsStudentDialogOpen(true)}
@@ -4624,7 +4642,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                             Change Class ({selectedStudentsForClassChange.size})
                           </Button>
                         )}
-                        {perm('tab_students') && selectedStudentsForClassChange.size > 0 && (
+                        {user?.role === 'admin' && selectedStudentsForClassChange.size > 0 && (
                           <Button variant="destructive" size="sm" className="min-h-11" data-testid="button-batch-deactivate"
                             disabled={deactivateStudentsMutation.isPending || !selectedClassStudents.some(s => selectedStudentsForClassChange.has(s.id) && s.user?.isActive !== false)}
                             onClick={() => setDeactivationSelection({ classId: selectedClassForStudents, students: selectedClassStudents.filter(s => selectedStudentsForClassChange.has(s.id) && s.user?.isActive !== false) })}>
@@ -4676,6 +4694,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               <Edit className="h-3 w-3 sm:mr-1" />
                               <span className="hidden sm:inline">Edit</span>
                             </Button>
+                            {user?.role === 'admin' && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -4687,7 +4706,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               {isActive ? <UserX className="h-3 w-3 sm:mr-1" /> : <UserCheck className="h-3 w-3 sm:mr-1" />}
                               <span className="hidden sm:inline">{isActive ? 'Deactivate' : 'Activate'}</span>
                             </Button>
-                            {perm('students_delete') && (
+                            )}
+                            {user?.role === 'admin' && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -5173,6 +5193,69 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
           {/* Scores Management Tab */}
           <AdminPagePanel activePage={activeTab} value="scores" className="space-y-4 table-container">
+            <nav aria-label="Student assessment navigation" className="flex flex-wrap gap-1 rounded-lg border bg-card p-1" data-testid="admin-assessment-navigation">
+              {assessmentTabs.map(tab => <Button key={tab.id} type="button" variant={assessmentTab === tab.id ? "default" : "ghost"}
+                className="min-h-11 flex-1 px-2 text-sm" aria-current={assessmentTab === tab.id ? "page" : undefined}
+                data-testid={`assessment-tab-${tab.id}`} onClick={() => setSelectedAssessmentTab(tab.id)}>{tab.label}</Button>)}
+            </nav>
+            <Card><CardContent className="p-3 sm:p-4">
+                {/* Filters */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term</Label>
+                    <Select value={scoresTerm} onValueChange={(term) => { setScoresTerm(term); setScoreInputs({}); }}>
+                      <SelectTrigger className="h-9 text-sm" data-testid="select-scores-term">
+                        <SelectValue placeholder="Select term" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="First Term">First Term</SelectItem>
+                        <SelectItem value="Second Term">Second Term</SelectItem>
+                        <SelectItem value="Third Term">Third Term</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Session</Label>
+                    <Select value={scoresSession} onValueChange={(session) => { setScoresSession(session); setScoreInputs({}); }}>
+                      <SelectTrigger className="h-9 text-sm" data-testid="select-academic-session">
+                        <SelectValue placeholder="Session" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {academicSessions.map((session) => (
+                          <SelectItem key={session.id} value={session.sessionYear}>
+                            {session.sessionYear}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
+                    <Select value={scoresClassId} onValueChange={(classId) => { setScoresClassId(classId); setScoresSubjectId(""); setScoreInputs({}); }}>
+                      <SelectTrigger className="h-9 text-sm">
+                        <SelectValue placeholder="Select class" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {sortClassesByOrder(classes).map((classItem) => (
+                          <SelectItem key={classItem.id} value={classItem.id}>
+                            <span className="flex w-full min-w-[150px] items-center justify-between gap-4 pr-5">
+                              <span className="truncate">{classItem.name}</span>
+                              {perm('tab_scores') && scoresTerm && scoresSession && (
+                                <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400">
+                                  {classPickerPercentages.has(classItem.id)
+                                    ? `${classPickerPercentages.get(classItem.id)}%`
+                                    : classPickerProgressLoading ? "…" : "—"}
+                                </span>
+                              )}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+            </CardContent></Card>
+            {perm('tab_scores') && <section hidden={assessmentTab !== 'scores'} className="space-y-4" aria-label="Score entry">
             {classSubjectsError && <RequestError message="Subjects for this class could not be loaded." retry={() => void retryClassSubjects()} busy={fetchingClassSubjects} />}
             {scoresClassId && scoreStudentsError && <RequestError message="Student list for this class could not be loaded." retry={() => { if (isHistoricalScores) void retryHistoricalStudents(); else void currentScoreRoster.refetch(); }} />}
             <Card>
@@ -5286,60 +5369,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </span>
                 </div>
 
-                {/* Filters */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 mb-4">
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term</Label>
-                    <Select value={scoresTerm} onValueChange={(term) => { setScoresTerm(term); setScoreInputs({}); }}>
-                      <SelectTrigger className="h-9 text-sm" data-testid="select-scores-term">
-                        <SelectValue placeholder="Select term" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="First Term">First Term</SelectItem>
-                        <SelectItem value="Second Term">Second Term</SelectItem>
-                        <SelectItem value="Third Term">Third Term</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Session</Label>
-                    <Select value={scoresSession} onValueChange={(session) => { setScoresSession(session); setScoreInputs({}); }}>
-                      <SelectTrigger className="h-9 text-sm" data-testid="select-academic-session">
-                        <SelectValue placeholder="Session" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {academicSessions.map((session) => (
-                          <SelectItem key={session.id} value={session.sessionYear}>
-                            {session.sessionYear}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
-                    <Select value={scoresClassId} onValueChange={(classId) => { setScoresClassId(classId); setScoresSubjectId(""); setScoreInputs({}); }}>
-                      <SelectTrigger className="h-9 text-sm">
-                        <SelectValue placeholder="Select class" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {sortClassesByOrder(classes).map((classItem) => (
-                          <SelectItem key={classItem.id} value={classItem.id}>
-                            <span className="flex w-full min-w-[150px] items-center justify-between gap-4 pr-5">
-                              <span className="truncate">{classItem.name}</span>
-                              {scoresTerm && scoresSession && (
-                                <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400">
-                                  {classPickerPercentages.has(classItem.id)
-                                    ? `${classPickerPercentages.get(classItem.id)}%`
-                                    : classPickerProgressLoading ? "…" : "—"}
-                                </span>
-                              )}
-                            </span>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                <div className="mb-4 max-w-md">
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground uppercase tracking-wide">Subject</Label>
                     <Select value={scoresSubjectId} onValueChange={(subjectId) => {
@@ -5374,20 +5404,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                     </Select>
                   </div>
                 </div>
-
-                {/* Class teacher remarks are selected once per student/term,
-                    independent of the subject currently open in Score Entry. */}
-                {scoresClassId && scoresTerm && scoresSession && perm('report_comments_teacher_access') && (
-                  <div className="mb-4">
-                    <ReportCommentSelector
-                      key={`${scoresClassId}-${scoresTerm}-${scoresSession}`}
-                      classId={scoresClassId}
-                      term={scoresTerm}
-                      session={scoresSession}
-                      mode="teacher"
-                    />
-                  </div>
-                )}
 
                 <input
                   type="file"
@@ -5503,30 +5519,28 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 )}
               </CardContent>
             </Card>
-          </AdminPagePanel>
-
-          {/* Teacher Grading Interface Tab */}
-          <AdminPagePanel activePage={activeTab} value="grading" className="space-y-6 table-container">
-            <TeacherGradesInterface 
-              currentTerm="First Term"
-              currentSession="2024/2025"
-              userSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
-            />
-            <Separator className="my-6" />
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <ClipboardCheck className="h-5 w-5" />
-                  Attendance Management
-                </CardTitle>
-                <CardDescription>
-                  Record and track student attendance by entering total attendance scores for each term and session
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <AttendanceManagement selectedSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId} />
-              </CardContent>
-            </Card>
+            </section>}
+            {assessmentTabs.some(tab => tab.id === 'ratings') && <section hidden={assessmentTab !== 'ratings'} aria-label="Student ratings">
+              {scoresClassId && scoresTerm && scoresSession ? <TeacherGradesInterface
+                key={`ratings-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                currentTerm={scoresTerm} currentSession={scoresSession}
+                sharedClassId={scoresClassId}
+                userSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
+              /> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter ratings.</CardContent></Card>}
+            </section>}
+            {assessmentTabs.some(tab => tab.id === 'attendance') && <section hidden={assessmentTab !== 'attendance'} aria-label="Student attendance">
+              {scoresClassId && scoresTerm && scoresSession ? <Card><CardHeader><CardTitle>Attendance Management</CardTitle></CardHeader><CardContent>
+                <AttendanceManagement key={`attendance-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                  selectedSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
+                  adminContext={{ classId: scoresClassId, className: classes.find(cls => cls.id === scoresClassId)?.name ?? '', term: scoresTerm, session: scoresSession }} />
+              </CardContent></Card> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter attendance.</CardContent></Card>}
+            </section>}
+            {assessmentTabs.some(tab => tab.id === 'comments') && <section hidden={assessmentTab !== 'comments'} aria-label="Teacher comments">
+              {scoresClassId && scoresTerm && scoresSession ? <ReportCommentSelector
+                key={`comments-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                classId={scoresClassId} term={scoresTerm} session={scoresSession} mode="teacher" defaultExpanded
+              /> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter teacher comments.</CardContent></Card>}
+            </section>}
           </AdminPagePanel>
 
           {/* Finance Tab */}
@@ -5932,28 +5946,27 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
             </AdminPagePanel>
           )}
 
-          {/* User Management Tab - Admin Only */}
+          {/* Academy settings; main-admin accounts have one canonical Users page. */}
           {perm('tab_users') && <AdminPagePanel activePage={activeTab} value="users" className="space-y-6 table-container">
+            {user?.role === 'admin' && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>User Management</CardTitle>
+                  <CardDescription>Manage all staff accounts, assigned classes and permissions in one place.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button onClick={() => navigate('/users')} data-testid="open-central-user-management"><Users className="w-4 h-4 mr-2" />Open User Management</Button>
+                </CardContent>
+              </Card>
+            )}
+            {user?.role === 'sub-admin' && <>
             <Card>
               <CardHeader className="flex flex-row items-center justify-between">
                 <div>
                   <CardTitle>User Management</CardTitle>
                   <CardDescription>
-                    Manage admin accounts and create sub-administrators for schools
+                    View and manage permitted accounts at your school
                   </CardDescription>
-                </div>
-                <div className="flex gap-2">
-                  <Button 
-                    variant="outline"
-                    onClick={() => setIsCreateMainAdminDialogOpen(true)}
-                  >
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Add Main Admin
-                  </Button>
-                  <Button onClick={() => setIsCreateSubAdminDialogOpen(true)}>
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Add Sub-Admin
-                  </Button>
                 </div>
               </CardHeader>
               <CardContent>
@@ -6029,25 +6042,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                               >
                                 <Edit className="w-4 h-4" />
                               </Button>
-                              {user?.role === 'admin' && adminUser.role === 'sub-admin' && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => {
-                                    setSelectedUserForAccess(adminUser);
-                                    setPendingPermissions(
-                                      adminUser.permissions && adminUser.permissions.length > 0
-                                        ? adminUser.permissions
-                                        : DEFAULT_SUB_ADMIN_PERMISSIONS
-                                    );
-                                    setIsManageAccessDialogOpen(true);
-                                  }}
-                                  data-testid={`button-manage-access-${adminUser.id}`}
-                                >
-                                  <Shield className="w-4 h-4 sm:mr-1" />
-                                  <span className="hidden sm:inline">Manage Access</span>
-                                </Button>
-                              )}
+
                             </div>
                           </TableCell>
                         </TableRow>
@@ -6059,196 +6054,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 {adminUsers.length === 0 && (
                   <div className="text-center py-8 text-muted-foreground">
                     <p className="text-sm">
-                      No admin users found. Click "Add Main Admin" or "Add Sub-Admin" to create administrators.
+                      No permitted accounts found.
                     </p>
                   </div>
                 )}
               </CardContent>
             </Card>
-
-            {/* Create Main Admin Dialog */}
-            <Dialog open={isCreateMainAdminDialogOpen} onOpenChange={setIsCreateMainAdminDialogOpen}>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Create Main Administrator</DialogTitle>
-                  <DialogDescription>
-                    Create a new main admin with full system access
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="grid gap-4 py-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="main-firstName">First Name</Label>
-                      <Input
-                        id="main-firstName"
-                        value={adminFirstName}
-                        onChange={(e) => setAdminFirstName(e.target.value)}
-                        placeholder="Enter first name"
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="main-lastName">Last Name</Label>
-                      <Input
-                        id="main-lastName"
-                        value={adminLastName}
-                        onChange={(e) => setAdminLastName(e.target.value)}
-                        placeholder="Enter last name"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="main-email">Email</Label>
-                    <Input
-                      id="main-email"
-                      type="email"
-                      value={adminEmail}
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="Enter email address"
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="main-password">Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="main-password"
-                        type={showAdminPassword ? "text" : "password"}
-                        value={adminPassword}
-                        onChange={(e) => setAdminPassword(e.target.value)}
-                        placeholder="Enter password"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                        onClick={() => setShowAdminPassword(!showAdminPassword)}
-                      >
-                        {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex justify-end gap-3">
-                  <Button 
-                    variant="outline"
-                    onClick={() => setIsCreateMainAdminDialogOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => createMainAdminMutation.mutate({ 
-                      firstName: adminFirstName, 
-                      lastName: adminLastName, 
-                      email: adminEmail, 
-                      password: adminPassword 
-                    })}
-                    disabled={!adminFirstName || !adminLastName || !adminEmail || !adminPassword || createMainAdminMutation.isPending}
-                  >
-                    {createMainAdminMutation.isPending ? "Creating..." : "Create Main Admin"}
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-
-            {/* Create Sub-Admin Dialog */}
-            <Dialog open={isCreateSubAdminDialogOpen} onOpenChange={setIsCreateSubAdminDialogOpen}>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Create Sub-Administrator</DialogTitle>
-                  <DialogDescription>
-                    Create a new sub-admin who will manage a specific school branch
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="grid gap-4 py-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div>
-                      <Label htmlFor="sub-firstName">First Name</Label>
-                      <Input
-                        id="sub-firstName"
-                        value={adminFirstName}
-                        onChange={(e) => setAdminFirstName(e.target.value)}
-                        placeholder="Enter first name"
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="sub-lastName">Last Name</Label>
-                      <Input
-                        id="sub-lastName"
-                        value={adminLastName}
-                        onChange={(e) => setAdminLastName(e.target.value)}
-                        placeholder="Enter last name"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="sub-email">Email</Label>
-                    <Input
-                      id="sub-email"
-                      type="email"
-                      value={adminEmail}
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="Enter email address"
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="sub-password">Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="sub-password"
-                        type={showAdminPassword ? "text" : "password"}
-                        value={adminPassword}
-                        onChange={(e) => setAdminPassword(e.target.value)}
-                        placeholder="Enter password"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                        onClick={() => setShowAdminPassword(!showAdminPassword)}
-                      >
-                        {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="sub-school">Assign to School</Label>
-                    <Select value={selectedSchoolForAdmin} onValueChange={setSelectedSchoolForAdmin}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select a school" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {schools.map(school => (
-                          <SelectItem key={school.id} value={school.id}>
-                            {school.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="flex justify-end gap-3">
-                  <Button 
-                    variant="outline"
-                    onClick={() => setIsCreateSubAdminDialogOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => createSubAdminMutation.mutate({ 
-                      firstName: adminFirstName, 
-                      lastName: adminLastName, 
-                      email: adminEmail, 
-                      password: adminPassword, 
-                      schoolId: selectedSchoolForAdmin 
-                    })}
-                    disabled={!adminFirstName || !adminLastName || !adminEmail || !adminPassword || !selectedSchoolForAdmin || createSubAdminMutation.isPending}
-                  >
-                    {createSubAdminMutation.isPending ? "Creating..." : "Create Sub-Admin"}
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
 
             {/* User Profile Dialog */}
             <Dialog open={isUserProfileDialogOpen} onOpenChange={setIsUserProfileDialogOpen}>
@@ -6300,109 +6111,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 <div className="flex justify-end">
                   <Button variant="outline" onClick={() => setIsUserProfileDialogOpen(false)}>
                     Close
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-
-            {/* Manage Access (Permissions) Dialog */}
-            <Dialog open={isManageAccessDialogOpen} onOpenChange={setIsManageAccessDialogOpen}>
-              <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-                <DialogHeader>
-                  <DialogTitle>Manage Access</DialogTitle>
-                  <DialogDescription>
-                    {selectedUserForAccess ? `Choose which tabs and features ${selectedUserForAccess.firstName} ${selectedUserForAccess.lastName} can access.` : ''}
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="space-y-6 py-2">
-                  <div className="rounded-md border p-3 space-y-1">
-                    <p className="text-sm font-semibold">Teacher Report Card Comments</p>
-                    <p className="text-xs text-muted-foreground">
-                      Hidden from staff by default. Tick “Allow Teacher Report Card Comments”
-                      below only for the specific user you want to approve.
-                      This permission controls access separately from Scores and Reports.
-                      Principal remarks remain main-administrator only.
-                    </p>
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-semibold mb-2">Tabs</h4>
-                    <div className="grid grid-cols-2 gap-2">
-                      {TAB_PERMISSIONS.map((p) => (
-                        <div key={p.key} className="flex items-center space-x-2">
-                          <input
-                            type="checkbox"
-                            id={`perm-${p.key}`}
-                            checked={pendingPermissions.includes(p.key)}
-                            onChange={(e) => {
-                              setPendingPermissions((prev) =>
-                                e.target.checked
-                                  ? Array.from(new Set([...prev, p.key]))
-                                  : prev.filter((k) => k !== p.key)
-                              );
-                            }}
-                            className="rounded border-gray-300"
-                            data-testid={`checkbox-${p.key}`}
-                          />
-                          <Label htmlFor={`perm-${p.key}`} className="text-sm font-normal">{p.label}</Label>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-semibold mb-2">Granular Features</h4>
-                    <div className="grid grid-cols-2 gap-2">
-                      {FEATURE_PERMISSIONS.map((p) => (
-                        <div key={p.key} className="flex items-center space-x-2">
-                          <input
-                            type="checkbox"
-                            id={`perm-${p.key}`}
-                            checked={pendingPermissions.includes(p.key)}
-                            onChange={(e) => {
-                              setPendingPermissions((prev) =>
-                                e.target.checked
-                                  ? Array.from(new Set([...prev, p.key]))
-                                  : prev.filter((k) => k !== p.key)
-                              );
-                            }}
-                            className="rounded border-gray-300"
-                            data-testid={`checkbox-${p.key}`}
-                          />
-                          <Label htmlFor={`perm-${p.key}`} className="text-sm font-normal">{p.label}</Label>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  {pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0 && (
-                    <p className="text-xs text-red-600">At least one tab must remain enabled.</p>
-                  )}
-                </div>
-                <div className="flex justify-end gap-3">
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setIsManageAccessDialogOpen(false);
-                      setSelectedUserForAccess(null);
-                      setPendingPermissions([]);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      if (!selectedUserForAccess) return;
-                      updateUserPermissionsMutation.mutate({
-                        id: selectedUserForAccess.id,
-                        permissions: pendingPermissions,
-                      });
-                    }}
-                    disabled={
-                      !selectedUserForAccess ||
-                      pendingPermissions.filter((k) => TAB_PERMISSIONS.some((t) => t.key === k)).length === 0 ||
-                      updateUserPermissionsMutation.isPending
-                    }
-                    data-testid="button-save-access"
-                  >
-                    {updateUserPermissionsMutation.isPending ? "Saving..." : "Save Access"}
                   </Button>
                 </div>
               </DialogContent>
@@ -6483,6 +6191,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       <input
                         type="checkbox"
                         id="edit-isActive"
+                        disabled={user?.role !== "admin" && selectedUserForEdit?.role === "student"}
                         checked={editIsActive}
                         onChange={(e) => setEditIsActive(e.target.checked)}
                         className="rounded border-gray-300"
@@ -6490,78 +6199,6 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       <Label htmlFor="edit-isActive">User is active</Label>
                     </div>
 
-                    {/* Password Change Section - Only for main admins */}
-                    {user?.role === 'admin' && (
-                      <div className="border rounded-lg p-4 bg-gray-50 dark:bg-gray-800">
-                        <div className="flex items-center space-x-2 mb-3">
-                          <input
-                            type="checkbox"
-                            id="edit-change-password"
-                            checked={editChangePassword}
-                            onChange={(e) => {
-                              setEditChangePassword(e.target.checked);
-                              if (!e.target.checked) {
-                                setEditPassword("");
-                                setEditConfirmPassword("");
-                              }
-                            }}
-                            className="rounded border-gray-300"
-                          />
-                          <Label htmlFor="edit-change-password" className="text-sm font-medium">
-                            Change user password
-                          </Label>
-                        </div>
-
-                        {editChangePassword && (
-                          <div className="space-y-3">
-                            <div>
-                              <Label htmlFor="edit-new-password">New Password</Label>
-                              <div className="relative">
-                                <Input
-                                  id="edit-new-password"
-                                  data-testid="input-edit-new-password"
-                                  type={showEditPassword ? "text" : "password"}
-                                  value={editPassword}
-                                  onChange={(e) => setEditPassword(e.target.value)}
-                                  placeholder="Enter new password"
-                                />
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                                  onClick={() => setShowEditPassword(!showEditPassword)}
-                                >
-                                  {showEditPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                </Button>
-                              </div>
-                            </div>
-                            <div>
-                              <Label htmlFor="edit-confirm-password">Confirm New Password</Label>
-                              <div className="relative">
-                                <Input
-                                  id="edit-confirm-password"
-                                  data-testid="input-edit-confirm-password"
-                                  type={showEditConfirmPassword ? "text" : "password"}
-                                  value={editConfirmPassword}
-                                  onChange={(e) => setEditConfirmPassword(e.target.value)}
-                                  placeholder="Confirm new password"
-                                />
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                                  onClick={() => setShowEditConfirmPassword(!showEditConfirmPassword)}
-                                >
-                                  {showEditConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
                 )}
                 <div className="flex justify-end gap-3">
@@ -6612,7 +6249,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         email: editEmail, 
                         role: editRole,
                         schoolId: editRole === 'admin' || editSchoolId === 'all' ? undefined : editSchoolId,
-                        isActive: editIsActive,
+                        ...(user?.role === "admin" || selectedUserForEdit.role !== "student" ? { isActive: editIsActive } : {}),
                         ...(editChangePassword && editPassword && {
                           password: editPassword
                         })
@@ -6626,6 +6263,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 </div>
               </DialogContent>
             </Dialog>
+            </>}
             <Separator className="my-6" />
             <Card>
               <CardHeader>
@@ -6930,7 +6568,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                                 variant="outline"
                                 className="text-green-600 border-green-600 hover:bg-green-50"
                                 onClick={() => reactivateStudentMutation.mutate(student.id)}
-                                disabled={reactivateStudentMutation.isPending}
+                                disabled={user?.role !== "admin" || reactivateStudentMutation.isPending}
                               >
                                 <UserCheck className="w-4 h-4 mr-1" />
                                 Reactivate
@@ -7176,6 +6814,23 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
               </div>
               </div>
 
+              {/* Class display name: main-admin only, no changes to class ID. */}
+              {user?.role === 'admin' && selectedClassForDetails && classDetailsTab === "settings" && (
+                <form key={selectedClassForDetails.id + ":" + selectedClassForDetails.name} className="space-y-2 rounded-lg border p-3"
+                  onSubmit={event => {
+                    event.preventDefault();
+                    if (renameClassMutation.isPending) return;
+                    const name = String(new FormData(event.currentTarget).get("className") || "").trim();
+                    if (name && name !== selectedClassForDetails.name) renameClassMutation.mutate({ classId: selectedClassForDetails.id, name });
+                  }}>
+                  <Label htmlFor="rename-class-name">Class name</Label>
+                  <div className="flex flex-wrap gap-2">
+                    <Input id="rename-class-name" name="className" defaultValue={selectedClassForDetails.name} required maxLength={100} className="flex-1 min-w-0" disabled={renameClassMutation.isPending} data-testid="rename-class-name" />
+                    <Button type="submit" disabled={renameClassMutation.isPending} data-testid="save-class-name">{renameClassMutation.isPending ? "Saving…" : "Save Name"}</Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Changes the display name only. Student records and class ID remain unchanged.</p>
+                </form>
+              )}
               {/* Report Card Settings */}
               <div className={classDetailsTab === "settings" ? "border-t pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" : "hidden"}>
                 <div>
@@ -9034,30 +8689,25 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </Dialog>
 
         {/* Edit Student Dialog */}
-        <Dialog open={isEditStudentDialogOpen} onOpenChange={setIsEditStudentDialogOpen}>
-          <DialogContent className="w-[95vw] max-w-4xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader className="text-center pb-4">
-              <DialogTitle className="text-2xl font-bold text-gray-800 dark:text-gray-200">Edit Student Profile</DialogTitle>
-              <DialogDescription className="text-gray-600 dark:text-gray-400">
-                Update student information and profile details
-              </DialogDescription>
+        <Dialog open={isEditStudentDialogOpen} onOpenChange={open => { if (!open) closeStudentEditor(); }}>
+          <DialogContent data-testid="student-edit-dialog" className="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-0 overflow-hidden border-0 p-0 sm:h-auto sm:max-h-[90dvh] sm:w-[94vw] sm:max-w-2xl sm:rounded-xl sm:border">
+            <DialogHeader className="shrink-0 border-b px-4 pb-3 pt-4 pr-12 text-left sm:px-6 sm:pr-12">
+              <DialogTitle className="text-xl font-semibold">Edit Student</DialogTitle>
+              <DialogDescription>Update student details. Save all changes when finished.</DialogDescription>
             </DialogHeader>
-            
-            <div className="space-y-8">
-              {/* Profile Image Section */}
-              <div className="flex flex-col items-center space-y-4 p-6 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-gray-800 dark:to-gray-700 rounded-lg border">
-                <div className="relative">
-                  <Avatar className="w-32 h-32 border-4 border-white shadow-lg">
-                    <AvatarImage 
-                      src={profileImagePreview || studentEditForm.profileImage || editingStudent?.profileImage || ''} 
-                      alt={formatStudentName(studentEditForm)}
-                    />
-                    <AvatarFallback className="text-2xl font-bold bg-gradient-to-br from-blue-400 to-purple-500 text-white">
-                      {studentEditForm.firstName?.charAt(0)}{studentEditForm.lastName?.charAt(0)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div className="absolute -bottom-2 -right-2">
-                    <ObjectUploader
+            <div className="shrink-0 border-b px-4 py-3 sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <Avatar className="h-14 w-14 shrink-0 border sm:h-16 sm:w-16">
+                  <AvatarImage src={profileImagePreview || studentEditForm.profileImage || editingStudent?.profileImage || ''} alt={formatStudentName(studentEditForm)} />
+                  <AvatarFallback className="text-lg font-semibold">{studentEditForm.lastName?.charAt(0)}{studentEditForm.firstName?.charAt(0)}</AvatarFallback>
+                </Avatar>
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-base font-semibold" data-testid="student-name-preview">{formatStudentName(studentEditForm) || "Student name"}</p>
+                  <p className="break-words text-xs text-muted-foreground">{editingStudent?.studentId} · {classes.find(c => c.id === studentEditForm.classId)?.name || editingStudent?.class?.name || "No class"}</p>
+                  <p className="break-words text-xs text-muted-foreground">{getSchoolName(classes.find(c => c.id === studentEditForm.classId)?.schoolId || editingStudent?.class?.schoolId || "")}</p>
+                  <Badge variant="outline" className="mt-1">{studentEditForm.isActive ? "Active" : "Inactive"}</Badge>
+                </div>
+                <div className={`shrink-0 ${isUploadingProfileImage || updateStudentMutation.isPending ? "pointer-events-none opacity-50" : ""}`}><ObjectUploader
                       maxNumberOfFiles={1}
                       maxFileSize={5242880}
                       onGetUploadParameters={async () => {
@@ -9109,87 +8759,75 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           }
                         }
                       }}
-                      buttonClassName="bg-blue-500 hover:bg-blue-600 text-white rounded-full p-2 shadow-lg transition-all duration-200 hover:scale-105"
+                      buttonClassName="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border bg-background px-3 text-sm font-medium hover:bg-muted"
                     >
                       {isUploadingProfileImage ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Camera className="h-4 w-4" />
+                        <><Camera className="h-4 w-4 mr-1" /> Photo</>
                       )}
-                    </ObjectUploader>
-                  </div>
-                </div>
-                <div className="text-center">
-                  <p className="text-sm font-medium text-gray-700 dark:text-gray-300">Profile Photo</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Click the camera icon to upload a new photo</p>
-                </div>
+                    </ObjectUploader></div>
               </div>
-
-              {/* Personal Information */}
-              <Card className="border-l-4 border-l-blue-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <User className="h-5 w-5 text-blue-500" />
-                    Personal Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <div className="space-y-2">
+              <p className="mt-2 text-xs text-muted-foreground">Photo changes are saved immediately.</p>
+            </div>
+            <div className="grid shrink-0 grid-cols-3 gap-1 border-b bg-muted/30 px-3 py-2 sm:grid-cols-5 sm:px-6" role="group" aria-label="Student edit sections">
+              {(["Personal", "Academic", "Contact", "Finance", "Account"] as const).map(section => (
+                <Button key={section} type="button" variant={studentEditSection === section ? "default" : "ghost"}
+                  aria-pressed={studentEditSection === section} className="min-h-11 min-w-0 px-1 text-xs sm:text-sm"
+                  data-testid={`student-edit-tab-${section.toLowerCase()}`}
+                  onClick={() => setStudentEditSection(section)} disabled={updateStudentMutation.isPending}>{section}</Button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6" data-testid="student-edit-scroll">
+              <fieldset disabled={updateStudentMutation.isPending || isUploadingProfileImage} className="min-w-0 space-y-4">
+                {studentEditSection === "Personal" && (
+                  <div className="space-y-4">
+                    {user?.role === "sub-admin" && <p className="rounded-md border bg-muted/40 p-3 text-sm text-muted-foreground">Changes to a student's name require Main Admin approval. Other permitted edits are saved normally.</p>}
+                    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                      <div className="space-y-2">
+                      <Label htmlFor="lastName" className="text-sm font-medium text-gray-700 dark:text-gray-300">Surname (Last Name) *</Label>
+                      <Input
+                        id="lastName"
+                        value={studentEditForm.lastName}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, lastName: e.target.value}))}
+                        placeholder="Enter last name"
+                        className="min-h-11 w-full min-w-0"
+                      />
+                    </div>
+                      <div className="space-y-2">
                       <Label htmlFor="firstName" className="text-sm font-medium text-gray-700 dark:text-gray-300">First Name *</Label>
                       <Input
                         id="firstName"
                         value={studentEditForm.firstName}
                         onChange={(e) => setStudentEditForm(prev => ({...prev, firstName: e.target.value}))}
                         placeholder="Enter first name"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
+                        className="min-h-11 w-full min-w-0"
                       />
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="lastName" className="text-sm font-medium text-gray-700 dark:text-gray-300">Last Name *</Label>
-                      <Input
-                        id="lastName"
-                        value={studentEditForm.lastName}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, lastName: e.target.value}))}
-                        placeholder="Enter last name"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <div className="space-y-2">
+                      <div className="space-y-2">
                       <Label htmlFor="middleName" className="text-sm font-medium text-gray-700 dark:text-gray-300">Middle Name</Label>
                       <Input
                         id="middleName"
                         value={studentEditForm.middleName}
                         onChange={(e) => setStudentEditForm(prev => ({...prev, middleName: e.target.value}))}
                         placeholder="Enter middle name"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
+                        className="min-h-11 w-full min-w-0"
                       />
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="email" className="text-sm font-medium text-gray-700 dark:text-gray-300">Email Address</Label>
-                      <Input
-                        id="email"
-                        type="email"
-                        value={studentEditForm.email}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, email: e.target.value}))}
-                        placeholder="Enter email address"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <div className="space-y-2">
+                      <div className="space-y-2">
                       <Label htmlFor="dateOfBirth" className="text-sm font-medium text-gray-700 dark:text-gray-300">Date of Birth</Label>
                       <Input
                         id="dateOfBirth"
                         type="date"
                         value={studentEditForm.dateOfBirth}
                         onChange={(e) => setStudentEditForm(prev => ({...prev, dateOfBirth: e.target.value}))}
-                        className="transition-all duration-200 focus:ring-2 focus:ring-blue-500"
+                        className="min-h-11 w-full min-w-0"
                       />
                     </div>
-                    <div className="space-y-2">
+                      <div className="space-y-2">
                       <Label htmlFor="gender" className="text-sm font-medium text-gray-700 dark:text-gray-300">Gender</Label>
                       <Select value={studentEditForm.gender} onValueChange={(value) => setStudentEditForm(prev => ({...prev, gender: value}))}>
-                        <SelectTrigger className="transition-all duration-200 focus:ring-2 focus:ring-blue-500">
+                        <SelectTrigger className="min-h-11 w-full min-w-0">
                           <SelectValue placeholder="Select gender" />
                         </SelectTrigger>
                         <SelectContent>
@@ -9199,23 +8837,17 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </SelectContent>
                       </Select>
                     </div>
+                    </div>
                   </div>
-                </CardContent>
-              </Card>
-
-              {/* Academic Information */}
-              <Card className="border-l-4 border-l-green-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <GraduationCap className="h-5 w-5 text-green-500" />
-                    Academic Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-2">
+                )}
+                {studentEditSection === "Academic" && (
+                  <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                    <div className="space-y-2"><Label>Student ID</Label><Input readOnly value={editingStudent?.studentId || ""} className="min-h-11 bg-muted/40" /></div>
+                    <div className="space-y-2"><Label>School</Label><Input readOnly value={getSchoolName(classes.find(c => c.id === studentEditForm.classId)?.schoolId || editingStudent?.class?.schoolId || "")} className="min-h-11 bg-muted/40" /></div>
+                    <div className="space-y-2">
                     <Label htmlFor="classId" className="text-sm font-medium text-gray-700 dark:text-gray-300">Class *</Label>
                     <Select value={studentEditForm.classId} onValueChange={(value) => setStudentEditForm(prev => ({...prev, classId: value}))}>
-                      <SelectTrigger className="transition-all duration-200 focus:ring-2 focus:ring-green-500">
+                      <SelectTrigger className="min-h-11 w-full min-w-0">
                         <SelectValue placeholder="Select class" />
                       </SelectTrigger>
                       <SelectContent>
@@ -9227,110 +8859,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       </SelectContent>
                     </Select>
                   </div>
-                </CardContent>
-              </Card>
-
-              {/* Security Information */}
-              <Card className="border-l-4 border-l-orange-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <Shield className="h-5 w-5 text-orange-500" />
-                    Security & Status Settings
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="newPassword" className="text-sm font-medium text-gray-700 dark:text-gray-300">New Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="newPassword"
-                        type={showNewPassword ? "text" : "password"}
-                        value={studentEditForm.newPassword}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, newPassword: e.target.value}))}
-                        placeholder="Enter new password (leave blank to keep current)"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-orange-500 pr-10"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                        onClick={() => setShowNewPassword(!showNewPassword)}
-                      >
-                        {showNewPassword ? (
-                          <EyeOff className="h-4 w-4 text-gray-400" />
-                        ) : (
-                          <Eye className="h-4 w-4 text-gray-400" />
-                        )}
-                      </Button>
-                    </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Leave blank to keep the current password unchanged
-                    </p>
-                  </div>
-                  
-                  <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
-                    <div className="space-y-0.5">
-                      <Label htmlFor="isActive" className="text-sm font-medium text-gray-700 dark:text-gray-300">Student Status</Label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
-                        {studentEditForm.isActive ? "Active - Student can access the system" : "Inactive - Student is no longer in school"}
-                      </p>
-                    </div>
-                    <Switch
-                      id="isActive"
-                      checked={studentEditForm.isActive}
-                      onCheckedChange={(checked) => setStudentEditForm(prev => ({...prev, isActive: checked}))}
-                      data-testid="switch-student-active"
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Contact Information */}
-              <Card className="border-l-4 border-l-purple-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <Phone className="h-5 w-5 text-purple-500" />
-                    Contact Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="parentWhatsApp" className="text-sm font-medium text-gray-700 dark:text-gray-300">Parent WhatsApp *</Label>
-                      <Input
-                        id="parentWhatsApp"
-                        value={studentEditForm.parentWhatsApp}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, parentWhatsApp: e.target.value}))}
-                        placeholder="Enter parent WhatsApp number"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-purple-500"
-                        required
-                      />
-                    </div>
-                    <div className="md:col-span-2 space-y-2">
-                      <Label htmlFor="address" className="text-sm font-medium text-gray-700 dark:text-gray-300">Home Address</Label>
-                      <Textarea
-                        id="address"
-                        value={studentEditForm.address}
-                        onChange={(e) => setStudentEditForm(prev => ({...prev, address: e.target.value}))}
-                        placeholder="Enter complete home address"
-                        className="transition-all duration-200 focus:ring-2 focus:ring-purple-500 min-h-[80px]"
-                      />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Financial Information */}
-              <Card className="border-l-4 border-l-emerald-500">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">
-                    <DollarSign className="h-5 w-5 text-emerald-500" />
-                    Financial Information
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {user?.role === 'admin' && (
+                    <div className="space-y-2"><Label>Student type</Label><Input readOnly value={markStudentReturning || editingStudent?.studentType !== "new" ? "Returning (Old Student)" : "New Student"} className="min-h-11 bg-muted/40" /></div>
+                    <div className="sm:col-span-2">{user?.role === 'admin' && (
                     <div className="mb-5 space-y-2">
                       <p className="text-sm font-medium">Student type: {editingStudent?.studentType === 'new' ? 'New Student' : 'Returning (Old Student)'}</p>
                       {editingStudent?.studentType === 'new' && (
@@ -9347,9 +8877,48 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </>
                       )}
                     </div>
-                  )}
-
-                  <div className="space-y-2 max-w-xs">
+                  )}</div>
+                  </div>
+                )}
+                {studentEditSection === "Contact" && (
+                  <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <Label htmlFor="parentWhatsApp" className="text-sm font-medium text-gray-700 dark:text-gray-300">Parent WhatsApp *</Label>
+                      <Input
+                        id="parentWhatsApp"
+                        type="tel"
+                        inputMode="tel"
+                        value={studentEditForm.parentWhatsApp}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, parentWhatsApp: e.target.value}))}
+                        placeholder="Enter parent WhatsApp number"
+                        className="min-h-11 w-full min-w-0"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="email" className="text-sm font-medium text-gray-700 dark:text-gray-300">Email Address</Label>
+                      <Input
+                        id="email"
+                        type="email"
+                        value={studentEditForm.email}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, email: e.target.value}))}
+                        placeholder="Enter email address"
+                        className="min-h-11 w-full min-w-0"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 space-y-2">
+                      <Label htmlFor="address" className="text-sm font-medium text-gray-700 dark:text-gray-300">Home Address</Label>
+                      <Textarea
+                        id="address"
+                        value={studentEditForm.address}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, address: e.target.value}))}
+                        placeholder="Enter complete home address"
+                        className="min-h-11 w-full min-w-0 min-h-[80px]"
+                      />
+                    </div>
+                  </div>
+                )}
+                {studentEditSection === "Finance" && <div className="space-y-3"><div className="space-y-2">
                     <Label htmlFor="discount" className="text-sm font-medium text-gray-700 dark:text-gray-300">Tuition Discount (₦)</Label>
                     <Input
                       id="discount"
@@ -9359,58 +8928,75 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                       value={studentEditForm.discount}
                       onChange={(e) => setStudentEditForm(prev => ({...prev, discount: e.target.value}))}
                       placeholder="0"
-                      className="transition-all duration-200 focus:ring-2 focus:ring-emerald-500"
+                      className="min-h-11 w-full min-w-0"
                       data-testid="input-student-discount"
                     />
                     <p className="text-xs text-muted-foreground">
                       Fixed amount deducted from this student's tuition every term. Leave as 0 if no discount applies.
                     </p>
+                  </div></div>}
+                {studentEditSection === "Account" && (
+                  <div className="space-y-4">
+                    {(user?.role === "admin" || perm("tab_users")) && <div className="space-y-2">
+                    <Label htmlFor="newPassword" className="text-sm font-medium text-gray-700 dark:text-gray-300">New Password</Label>
+                    <div className="relative">
+                      <Input
+                        id="newPassword"
+                        autoComplete="new-password"
+                        type={showNewPassword ? "text" : "password"}
+                        value={studentEditForm.newPassword}
+                        onChange={(e) => setStudentEditForm(prev => ({...prev, newPassword: e.target.value}))}
+                        placeholder="Enter new password"
+                        className="min-h-11 w-full min-w-0 pr-10"
+                      />
+                      <Button
+                        type="button"
+                        aria-label={showNewPassword ? "Hide password" : "Show password"}
+                        variant="ghost"
+                        size="sm"
+                        className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
+                        onClick={() => setShowNewPassword(!showNewPassword)}
+                      >
+                        {showNewPassword ? (
+                          <EyeOff className="h-4 w-4 text-gray-400" />
+                        ) : (
+                          <Eye className="h-4 w-4 text-gray-400" />
+                        )}
+                      </Button>
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Leave blank to keep the current password unchanged
+                    </p>
+                  </div>}
+                    {user?.role === 'admin' && (
+                  <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50 dark:bg-gray-800">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="isActive" className="text-sm font-medium text-gray-700 dark:text-gray-300">Student Status</Label>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        {studentEditForm.isActive ? "Active - Student can access the system" : "Inactive - Student cannot access the portal"}
+                      </p>
+                    </div>
+                    <Switch
+                      id="isActive"
+                      checked={studentEditForm.isActive}
+                      onCheckedChange={(checked) => setStudentEditForm(prev => ({...prev, isActive: checked}))}
+                      data-testid="switch-student-active"
+                    />
                   </div>
-                </CardContent>
-              </Card>
-            </div>
-            
-            {/* Action Buttons */}
-            <div className="flex flex-col sm:flex-row justify-between gap-3 pt-6 border-t">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setIsEditStudentDialogOpen(false);
-                  setProfileImagePreview("");
-                  setStudentEditForm(prev => ({...prev, newPassword: ""}));
-                }}
-                className="transition-all duration-200 hover:bg-gray-50 dark:hover:bg-gray-800"
-              >
-                <X className="h-4 w-4 mr-2" />
-                Cancel
-              </Button>
-              <Button
-                onClick={() => {
-                  if (editingStudent) {
-                    updateStudentMutation.mutate({
-                      id: editingStudent.id,
-                      ...studentEditForm,
-                      ...(user?.role === 'admin' && markStudentReturning && editingStudent.studentType === 'new'
-                        ? { studentType: 'returning', reason: 'Main Admin changed New Student to Returning (Old Student)' } : {}),
-                      discount: studentEditForm.discount === "" ? 0 : parseFloat(studentEditForm.discount)
-                    });
-                  }
-                }}
-                disabled={updateStudentMutation.isPending || !editingStudent}
-                className="bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white transition-all duration-200 transform hover:scale-105"
-              >
-                {updateStudentMutation.isPending ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Updating...
-                  </>
-                ) : (
-                  <>
-                    <Save className="h-4 w-4 mr-2" />
-                    Update Student
-                  </>
+                  )}
+                    {user?.role !== "admin" && <p className="text-sm text-muted-foreground">Only the Main Admin can change the student's account status.</p>}
+                  </div>
                 )}
-              </Button>
+              </fieldset>
+            </div>
+            <div className="shrink-0 space-y-2 border-t bg-background px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-6" data-testid="student-edit-footer">
+              {studentEditorDirty && <p className="text-xs text-muted-foreground" aria-live="polite">Unsaved changes</p>}
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" className="min-h-11 flex-1" disabled={updateStudentMutation.isPending || isUploadingProfileImage} onClick={closeStudentEditor}>Cancel</Button>
+                <Button type="button" className="min-h-11 flex-[2]" data-testid="button-save-student-edit" disabled={updateStudentMutation.isPending || isUploadingProfileImage || !editingStudent || !studentEditorDirty} onClick={saveStudentEditor}>
+                  {updateStudentMutation.isPending ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving…</> : <><Save className="mr-2 h-4 w-4" /> Save Changes</>}
+                </Button>
+              </div>
             </div>
           </DialogContent>
         </Dialog>
@@ -9721,7 +9307,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </Dialog>
 
         {/* Delete Student Confirmation Dialog */}
-        <Dialog open={isDeleteStudentDialogOpen} onOpenChange={setIsDeleteStudentDialogOpen}>
+        <Dialog open={user?.role === "admin" && isDeleteStudentDialogOpen} onOpenChange={setIsDeleteStudentDialogOpen}>
           <DialogContent className="max-w-md">
             <DialogHeader>
               <DialogTitle className="text-red-600">Delete Student</DialogTitle>
@@ -9823,7 +9409,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!deactivationSelection} onOpenChange={open => { if (!open && !deactivateStudentsMutation.isPending) setDeactivationSelection(null); }}>
+      <Dialog open={user?.role === "admin" && !!deactivationSelection} onOpenChange={open => { if (!open && !deactivateStudentsMutation.isPending) setDeactivationSelection(null); }}>
         <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader><DialogTitle>Deactivate {deactivationSelection?.students.length} students?</DialogTitle>
             <DialogDescription>These students will be unable to log in and will leave the active student list. Their scores, payments and class records will be kept. This does not mark them as withdrawn. You can reactivate them using Show inactive and Edit Student.</DialogDescription></DialogHeader>

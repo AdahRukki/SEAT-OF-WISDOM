@@ -95,27 +95,26 @@ for (const width of [1440, 390]) {
   });
 }
 
-test('desktop groups, active links, browser history, tooltips and saved preferences', async () => {
+test('desktop primary links, browser history, tooltips and saved preferences', async () => {
   const { context, page, errors } = await setup();
   try {
     await page.goto(`${schoolURL(schools[0].id)}?tab=finance`);
     await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
     assert.equal(await side(page).getByRole('link', { name: 'Finance', exact: true }).getAttribute('aria-current'), 'page');
-    await side(page).getByRole('link', { name: 'Scores', exact: true }).click();
+    await side(page).getByRole('link', { name: 'Academics', exact: true }).click();
     await page.goBack();
     await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
     await page.goForward();
-    await page.getByRole('heading', { name: 'Scores', exact: true }).waitFor();
-    await side(page).getByRole('button', { name: 'Administration', exact: true }).click();
+    await page.getByRole('heading', { name: 'Academics', exact: true }).waitFor();
     await side(page).getByRole('button', { name: 'Collapse sidebar' }).click();
     await side(page).getByRole('link', { name: 'Finance', exact: true }).hover();
     await page.getByRole('tooltip', { name: 'Finance', exact: true }).waitFor();
     await page.reload();
     await side(page).getByRole('button', { name: 'Expand sidebar' }).click();
-    assert.equal(await side(page).getByRole('button', { name: 'Administration', exact: true }).getAttribute('aria-expanded'), 'false');
-    await page.goto(`${schoolURL(schools[0].id)}?tab=activity`);
-    await side(page).getByRole('link', { name: 'Activity log', exact: true }).waitFor();
-    assert.equal(await side(page).getByRole('button', { name: 'Administration', exact: true }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await side(page).getByRole('link').count(), 4);
+    await side(page).getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('dialog').getByRole('link', { name: 'Activity log', exact: true }).click();
+    await page.getByRole('heading', { name: 'Activity log', exact: true }).waitFor();
     await noOverflow(page);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
@@ -126,20 +125,22 @@ for (const width of [390, 820]) {
     const { context, page, errors } = await setup('admin', { width, height: 1000 });
     try {
       await page.goto(schoolURL(schools[0].id));
-      const trigger = page.getByRole('button', { name: 'Open navigation', exact: true });
+      const trigger = page.getByTestId('mobile-navigation').getByRole('button', { name: 'More', exact: true });
       await trigger.focus();
       await page.keyboard.press('Enter');
       const drawer = page.getByRole('dialog');
-      await drawer.getByRole('navigation', { name: 'Admin navigation' }).waitFor();
+      await drawer.getByRole('navigation', { name: 'More options' }).waitFor();
       assert.equal(await drawer.evaluate(element => element.contains(document.activeElement)), true);
       await page.keyboard.press('Escape');
       await drawer.waitFor({ state: 'hidden' });
       assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
       await trigger.click();
-      await drawer.getByRole('link', { name: 'Finance', exact: true }).click();
-      await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
+      await drawer.getByRole('link', { name: 'Report cards', exact: true }).click();
+      await page.getByRole('heading', { name: 'Report cards', exact: true }).waitFor();
       await drawer.waitFor({ state: 'hidden' });
       assert.equal(await page.locator('#admin-content').evaluate(element => element === document.activeElement), true);
+      await page.getByTestId('mobile-navigation').getByRole('link', { name: 'Finance', exact: true }).click();
+      await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
       await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
       await page.getByText('Fixture Ikpoto', { exact: true }).filter({ visible: true }).first().waitFor();
       await noOverflow(page);
@@ -169,7 +170,8 @@ test('school changes retain the page and remount school-scoped content; General 
     await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor();
     await chooseView(page, 'General School — All Schools');
     await page.getByRole('heading', { name: 'General School', exact: true }).waitFor();
-    await side(page).getByRole('link', { name: 'Report cards', exact: true }).click();
+    await side(page).getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('dialog').getByRole('link', { name: 'Report cards', exact: true }).click();
     await page.getByRole('heading', { name: 'Choose your school', exact: true }).waitFor();
     await page.getByRole('link', { name: 'Manage Bonsaac', exact: true }).click();
     await page.waitForURL(`**/portal/admin/school/${schools[1].id}?tab=reports`);
@@ -203,10 +205,15 @@ test('student, score, ratings, report cards, payment ledger and reconciliation r
   const { context, page, errors } = await setup();
   try {
     await page.goto(schoolURL(schools[0].id));
-    for (const label of ['Students', 'Scores', 'Ratings', 'Report cards', 'Finance']) {
+    for (const label of ['Students', 'Academics']) {
       await side(page).getByRole('link', { name: label, exact: true }).click();
       await page.getByRole('heading', { name: label, exact: true }).waitFor();
     }
+    for (const tab of ['ratings', 'attendance', 'comments', 'scores']) await page.getByTestId(`assessment-tab-${tab}`).click();
+    await side(page).getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('dialog').getByRole('link', { name: 'Report cards', exact: true }).click();
+    await page.getByRole('heading', { name: 'Report cards', exact: true }).waitFor();
+    await side(page).getByRole('link', { name: 'Finance', exact: true }).click();
     await page.getByRole('button',{name:'Bank Reconciliation',exact:true}).click();
     await page.getByText('Bank Statement Reconciliation', { exact: true }).waitFor();
     await page.getByRole('button',{name:'Payment Ledger',exact:true}).click();
