@@ -1,4 +1,4 @@
-import type { ReportTemplateId } from "@shared/report-templates";
+import { SECTION_REPORT_TEMPLATE_KEY, readSectionReportTemplates, templateForReportClass, type ReportTemplateId } from "@shared/report-templates";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db";
 import { storage } from "./storage";
@@ -41,6 +41,15 @@ export async function buildIssuedReport(params: {
     .leftJoin(schools, eq(classes.schoolId, schools.id))
     .where(eq(students.id, studentId)).limit(1);
   if (!identity) throw new ReportIssueError("Student or report class not found", 404);
+  // New issues and draft previews always use the saved universal section pair.
+  // Explicit template IDs are reserved for restoring an existing archived design.
+  let templateId = options.templateId;
+  if (!templateId && !options.legacy) {
+    const setting = await storage.getSetting(SECTION_REPORT_TEMPLATE_KEY);
+    const selected = templateForReportClass(readSectionReportTemplates(setting?.value), classId, identity.cls.name);
+    if (!selected) throw new ReportIssueError("Cannot determine Primary or Secondary section for " + identity.cls.name + ". Review its class name/code.", 409);
+    templateId = selected;
+  }
 
   const [classSubjects, scoreRows, classScores, attendanceRows, behaviorRows, registrationRows, commentRows] = await Promise.all([
     storage.getClassSubjects(classId, session),
@@ -176,7 +185,7 @@ export async function buildIssuedReport(params: {
   return {
     totalScore, averageScore, assessmentIds,
     params: {
-      ...(options.templateId ? { templateId: options.templateId } : {}),
+      ...(templateId ? { templateId } : {}),
       studentName: [identity.user.firstName, identity.user.middleName, identity.user.lastName].filter(Boolean).join(" "),
       studentId: identity.student.studentId,
       className: identity.cls.name,

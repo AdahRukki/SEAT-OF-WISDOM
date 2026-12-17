@@ -1,4 +1,5 @@
-import { REPORT_TEMPLATES, reportTemplateId, type ReportTemplateId } from "@shared/report-templates";
+import { REPORT_TEMPLATES, reportTemplateId, isReportTemplateId, type SectionReportTemplates } from "@shared/report-templates";
+import { useReportTemplate, SECTION_REPORT_TEMPLATE_QUERY } from "@/lib/use-report-template";
 import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
 import { useState, useEffect, useRef } from "react";
@@ -150,7 +151,19 @@ export function ReportCardManagement({
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [selectedTemplate, setSelectedTemplate] = useState<ReportTemplateId>("bloom");
+  const sectionTemplates = useReportTemplate();
+  const [editedTemplates, setEditedTemplates] = useState<SectionReportTemplates | null>(null);
+  const templateSettings = editedTemplates ?? sectionTemplates.data;
+  const saveTemplateSettings = useMutation({
+    mutationFn: (settings: SectionReportTemplates) => apiRequest("/api/report-template/selection", { method: "PUT", body: settings }),
+    onSuccess: (settings: SectionReportTemplates) => {
+      queryClient.setQueryData(SECTION_REPORT_TEMPLATE_QUERY, settings);
+      setEditedTemplates(null);
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/report-card-preview"] });
+      toast({ title: "Report templates saved", description: "Primary and Secondary settings now apply to all schools." });
+    },
+    onError: (error: Error) => toast({ title: "Unable to save report templates", description: error.message, variant: "destructive" }),
+  });
 
   // Fetch generated report cards (filtered by school)
   const { data: generatedReports = [], isLoading: isLoadingReports } = useQuery<
@@ -321,7 +334,7 @@ export function ReportCardManagement({
     mutationFn: async (data: any) => {
       return await apiRequest("/api/admin/generated-reports", {
         method: "POST",
-        body: { ...data, templateId: data.templateId ?? selectedTemplate },
+        body: data,
       });
     },
     onSuccess: () => {
@@ -1018,7 +1031,7 @@ export function ReportCardManagement({
         ? (await apiRequest('/api/admin/report-card-preview?' + new URLSearchParams({ classId: report.classId, studentId: report.studentId, term: report.term, session: report.session })))?.params
         : null);
       if (!params) throw new Error("No verified report payload is available");
-      setPreviewReport({ reportId: report.id, studentName: report.studentName, className: report.className, term: report.term, session: report.session, version: 0, params: { ...params, templateId: previewOnly ? selectedTemplate : reportTemplateId(params.templateId) } });
+      setPreviewReport({ reportId: report.id, studentName: report.studentName, className: report.className, term: report.term, session: report.session, version: 0, params: { ...params, templateId: reportTemplateId(params.templateId) } });
     } catch (error) {
       console.error("Error loading report card data:", error);
       toast({
@@ -1242,17 +1255,24 @@ export function ReportCardManagement({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border p-3 space-y-2">
-        <p className="text-sm font-semibold">Template for new report generation</p>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Choose report template">
-          {REPORT_TEMPLATES.map(template => <button key={template.id} type="button" aria-pressed={selectedTemplate === template.id}
-            disabled={isBatchGenerating || generatingReports.size > 0 || isGeneratingReports || createReportMutation.isPending || isDownloadingA4}
-            onClick={() => setSelectedTemplate(template.id)}
-            className={"rounded-lg border p-3 text-left transition-colors " + (selectedTemplate === template.id ? "border-primary bg-primary/10 ring-1 ring-primary" : "hover:bg-muted")}>
-            <span className="block font-semibold text-sm">{template.name}</span><span className="block text-xs text-muted-foreground">{template.description}</span>
-          </button>)}
-        </div>
-        <p className="text-xs text-muted-foreground">Open Report Card Preview to review the chosen design. New reports save this template when generated; existing reports retain their saved design.</p>
+      <div className="rounded-lg border p-4 space-y-3">
+        <div><p className="text-sm font-semibold">Universal report card templates</p><p className="text-xs text-muted-foreground">One Primary template and one Secondary template across all four schools.</p></div>
+        {sectionTemplates.isError ? <RequestError message="Unable to load template settings." retry={() => void sectionTemplates.refetch()} /> :
+          !templateSettings ? <p className="text-sm text-muted-foreground">Loading template settings…</p> : <>
+            {(["primary", "secondary"] as const).map(section => <div key={section} className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+              <div><label htmlFor={"report-template-" + section} className="text-sm font-semibold capitalize">{section}</label>
+                <p className="text-xs text-muted-foreground">{section === "primary" ? "Playgroup, Nursery, KG and Basic 1–6" : "JSS 1–3 and SS 1–3"}</p></div>
+              {user?.role === "admin" ? <select id={"report-template-" + section} value={templateSettings[section]}
+                className="rounded-md border bg-background px-3 py-2 text-sm"
+                disabled={saveTemplateSettings.isPending || isBatchGenerating || isGeneratingReports || generatingReports.size > 0 || createReportMutation.isPending}
+                onChange={event => { const value = event.target.value; if (isReportTemplateId(value)) setEditedTemplates({ ...templateSettings, [section]: value }); }}>
+                {REPORT_TEMPLATES.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}
+              </select> : <span className="text-sm font-medium">{REPORT_TEMPLATES.find(template => template.id === templateSettings[section])?.name}</span>}
+            </div>)}
+            {user?.role === "admin" && <Button size="sm" disabled={!editedTemplates || saveTemplateSettings.isPending || isBatchGenerating || isGeneratingReports || generatingReports.size > 0 || createReportMutation.isPending}
+              onClick={() => { if (editedTemplates) saveTemplateSettings.mutate(editedTemplates); }}>{saveTemplateSettings.isPending ? "Saving…" : "Save template settings"}</Button>}
+            <p className="text-xs text-muted-foreground">New reports automatically use their section's saved design. Previously issued reports retain their original saved template.</p>
+          </>}
       </div>
       {selectedClass && studentsError && <RequestError message="Report card student list could not be loaded." retry={() => void retryStudents()} />}
       <Dialog open={!!previewReport} onOpenChange={open => { if (!open) closeReportPreview(); }}>
@@ -1516,7 +1536,7 @@ export function ReportCardManagement({
         </TabsContent>
         <TabsContent value="preview" className="mt-4">
           <DraftReportPreview key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
-            classId={selectedClass} term={selectedTerm} session={selectedSession} initialStudentId={draftStudentId} templateId={selectedTemplate} />
+            classId={selectedClass} term={selectedTerm} session={selectedSession} initialStudentId={draftStudentId} />
         </TabsContent>
 
         {/* ── Tab 1: Validate & Generate ── */}

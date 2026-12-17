@@ -1,3 +1,4 @@
+import { resolveReportSection, templateForReportClass, readSectionReportTemplates, isSectionReportTemplates } from "../../shared/report-templates";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -93,7 +94,7 @@ test("issued template ID overrides a later selection", () => {
     assert.ok(!html.includes("<script>alert"));
   }
   const routes = readFileSync("server/routes.ts", "utf8");
-  assert.ok(routes.includes("buildIssuedReport({ studentId, classId, term, session }, { templateId })"));
+  assert.ok(routes.includes("buildIssuedReport({ studentId, classId, term, session })"));
   assert.ok(routes.includes("reportTemplateId(priorParams?.templateId)"));
 });
 
@@ -107,4 +108,31 @@ test("monochrome long reports keep all academic rows, comments and footer detail
     for (const value of ["95.4% present", "Good Behavior", "GRADING KEY", "Promoted to Basic 6", "Next term begins:", "Principal signature"]) assert.ok(html.includes(value), value);
     assert.equal(html.split(comment).length - 1, 2);
   }
+});
+
+test("all four branches share one primary and secondary design", () => {
+  const settings = readSectionReportTemplates('{"primary":"crest","secondary":"bloom"}');
+  for (let school = 1; school <= 4; school++) {
+    for (const code of ["PG","N1","N2","N3","KG1","KG2","KG3","PRI1","PRI2","PRI3","PRI4","PRI5","PRI6"]) {
+      assert.equal(templateForReportClass(settings, "SCH" + school + "-" + code, ""), "crest");
+    }
+    for (const code of ["JSS1","JSS2","JSS3","SS1","SS2","SS3"]) {
+      assert.equal(templateForReportClass(settings, "SCH" + school + "-" + code, ""), "bloom");
+    }
+  }
+  for (const name of ["Playgroup","Nursery 2","KG 3","Basic Six","Grade 5A"]) assert.equal(resolveReportSection("", name), "primary", name);
+  for (const name of ["J.S.S. 2","SSS 3","Senior Secondary One","JSS 1A"]) assert.equal(resolveReportSection("", name), "secondary", name);
+  assert.equal(resolveReportSection("unknown", "Unclassified"), null);
+  assert.equal(isSectionReportTemplates({ primary: "crest", secondary: "unknown" }), false);
+  assert.throws(() => readSectionReportTemplates('{"primary":"crest"}'));
+  assert.deepEqual(readSectionReportTemplates(), {primary:"bloom",secondary:"crest"});
+});
+test("generation and previews choose the universal template server-side", () => {
+  const routes = readFileSync("server/routes.ts", "utf8");
+  const versions = readFileSync("server/report-card-versions.ts", "utf8");
+  const management = readFileSync("client/src/components/report-card-management.tsx", "utf8");
+  assert.ok(routes.includes("requireMainAdmin") && routes.includes("JSON.stringify(settings)"));
+  assert.ok(versions.includes("templateForReportClass(readSectionReportTemplates(setting?.value), classId, identity.cls.name)"));
+  assert.ok(!management.includes("setSelectedTemplate"));
+  assert.ok(!routes.includes("const requestedTemplate = req.body.templateId"));
 });
