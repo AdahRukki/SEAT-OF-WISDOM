@@ -5888,7 +5888,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!term || !session) {
         return res.status(400).json({ error: "Missing required fields: term, session" });
       }
+      if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term,session)) return res.status(400).json({error:"Invalid reporting period"});
       const effectiveSchoolId = user.role === "sub-admin" ? user.schoolId : schoolId;
+      if (user.role === "sub-admin" && !effectiveSchoolId) return res.status(403).json({error:"School access required"});
       const result = await storage.validateReportCardDataSchool(term, session, effectiveSchoolId || undefined);
       res.json(result);
     } catch (error) {

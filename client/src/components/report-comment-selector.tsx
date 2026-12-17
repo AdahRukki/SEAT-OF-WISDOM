@@ -104,7 +104,7 @@ export function ReportCommentSelector({
             <SelectValue placeholder={role === "teacher" ? "Select teacher comment" : "Select principal remark"} />
           </SelectTrigger>
           <SelectContent className="max-h-72 max-w-[min(95vw,610px)]">
-            <SelectItem value="__none__">Not selected</SelectItem>
+            <SelectItem value="__none__">{role === "principal" ? "Automatic — based on average" : "Not selected"}</SelectItem>
             {chosen && !options.some(option => option.id === chosen.id) && <SelectItem value={chosen.id}><span className="text-xs">Previously saved — {chosen.text}</span></SelectItem>}
             {options.map(option => (
               <SelectItem key={option.id} value={option.id}>
@@ -117,12 +117,12 @@ export function ReportCommentSelector({
           <p className="text-[11px] text-muted-foreground leading-relaxed">{chosen.text}</p>
         ) : suggestion ? (
           <p className="text-[11px] text-muted-foreground">
-            Suggested for the current average: {suggestion.id} — {suggestion.text}
-            <span className="block">This is a suggestion, not a saved principal choice.</span>
+            Automatic remark: {suggestion.text}
+            <span className="block">Used on the report unless a manual remark is selected.</span>
           </p>
         ) : (
           <p className="text-[11px] text-muted-foreground">
-            {role === "teacher" ? "Teacher observation not selected yet" : "Choose a remark based on the learner's actual development"}
+            {role === "teacher" ? "Teacher observation not selected yet" : "Automatic remark will appear when scores are available"}
           </p>
         )}
         {submitting === `${student.studentId}-${role}` && (
@@ -154,7 +154,7 @@ export function ReportCommentSelector({
         {expanded && data && (
           <div className="flex gap-2 flex-wrap">
             {showTeacher && <Badge variant="outline">{teacherSelected} teacher comments selected</Badge>}
-            {showPrincipal && <Badge variant="outline">{principalSelected} principal remarks manually selected</Badge>}
+            {showPrincipal && <Badge variant="outline">{principalSelected} manual principal overrides</Badge>}
           </div>
         )}
       </CardHeader>
@@ -162,8 +162,8 @@ export function ReportCommentSelector({
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground">
             Teacher comments reflect class learning, effort and conduct. Nursery and KG remarks focus on development.
-            Principal remarks can be suggested from grades for Basic/JSS/SS, but require judgment. Approved report versions
-            never change automatically when comments are edited.
+            Principal remarks are automatic for all classes based on recorded averages. Main Admin can override them.
+            Approved report versions never change automatically when comments are edited.
           </p>
           {isLoading ? <p className="text-sm">Loading approved comments…</p>
             : isError ? <p className="text-sm text-red-600">Could not load comments for this class.</p>

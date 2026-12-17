@@ -198,7 +198,11 @@ test("short principal remarks cover every score band without modifying saved leg
   }
   for (const code of ["PG","N1","N2","N3","KG1","KG2","KG3"]) {
     assert.equal(getReportCommentOptions(code,"principal").length,25);
-    assert.equal(getSuggestedPrincipalOption(code,95,"student-123"),null);
+    for (const [score,band] of [[100,"Excellent"],[80,"Excellent"],[79.99,"Very Good"],[70,"Very Good"],[60,"Good"],[40,"Fair"],[39.99,"Needs Support"],[0,"Needs Support"]] as const) {
+      assert.equal(getSuggestedPrincipalOption(code,score,"student-123")?.band,band);
+      assert.equal(getSuggestedPrincipalOption(code,score,"student-123")?.id,getSuggestedPrincipalOption(code,score,"student-123")?.id);
+    }
+    assert.equal(getSuggestedPrincipalOption(code,NaN,"student-123"),null);
   }
   assert.ok(validateReportCommentId("B1-P01","B1","principal")?.text.includes("foundational literacy"));
   assert.ok(!getReportCommentOptions("B1","principal").some(x=>x.id==="B1-P01"));

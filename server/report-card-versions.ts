@@ -159,14 +159,10 @@ export async function buildIssuedReport(params: {
     ? validateReportCommentId(chosenComments.principalCommentId, classCode, "principal")
     : null;
   const suggestedPrincipal = getSuggestedPrincipalOption(classCode, averageScore, studentId);
-  // Early years require a deliberate developmental remark. No academic band
-  // should automatically determine nursery or KG teacher observations.
-  const earlyYears = !!classCode && /^(PG|N[123]|KG[123])$/.test(classCode);
+  // Principal remarks default to the approved score-based library for all levels.
+  // Teacher observations still require a saved selection.
   if (!options.preview && classCode && !teacherComment) {
     throw new ReportIssueError("Select the class teacher's comment before issuing this student's report", 409);
-  }
-  if (!options.preview && earlyYears && !chosenPrincipal) {
-    throw new ReportIssueError("Select a developmental principal remark for this early-years student", 409);
   }
 
   const rating = behaviorRows[0];
@@ -215,8 +211,7 @@ export async function buildIssuedReport(params: {
       subjects, attendanceDays, behavioralRating: behavior,
       classPosition, classSize: classPosition ? comparableAverages.length : null,
       teacherComment,
-      principalComment: chosenPrincipal?.text || suggestedPrincipal?.text ||
-        (earlyYears ? "" : getPrincipalComment(averageScore)),
+      principalComment: chosenPrincipal?.text || suggestedPrincipal?.text || getPrincipalComment(averageScore),
       behavioralInterpretation: getBehavioralInterpretationText(behavior) || null,
       promotionText: term === "Third Term" ? nextClass : null,
     },

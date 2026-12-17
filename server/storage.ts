@@ -3200,10 +3200,6 @@ export class DatabaseStorage implements IStorage {
           ...(!selectedComments?.teacherCommentId ||
             !validateReportCommentId(selectedComments.teacherCommentId, commentClassCode, "teacher")
             ? ["Class Teacher's Comment"] : []),
-          ...(/^(PG|N[123]|KG[123])$/.test(commentClassCode) &&
-            (!selectedComments?.principalCommentId ||
-              !validateReportCommentId(selectedComments.principalCommentId, commentClassCode, "principal"))
-            ? ["Principal's developmental remark"] : []),
         ];
     const adjustedMissingSubjects = [...unregisteredWithMarks, ...missingSubjects, ...commentMissing];
     const hasAllScores = requiredSubjects.length > 0 && adjustedMissingSubjects.length === 0;
@@ -3376,10 +3372,6 @@ export class DatabaseStorage implements IStorage {
             ...(!selectedComments?.teacherCommentId ||
               !validateReportCommentId(selectedComments.teacherCommentId, commentClassCode, "teacher")
               ? ["Class Teacher's Comment"] : []),
-            ...(/^(PG|N[123]|KG[123])$/.test(commentClassCode) &&
-              (!selectedComments?.principalCommentId ||
-                !validateReportCommentId(selectedComments.principalCommentId, commentClassCode, "principal"))
-              ? ["Principal's developmental remark"] : []),
           ];
       const adjustedMissing = [...unregisteredWithMarks, ...missingSubjects, ...commentMissing];
       const hasAllScores = requiredSubjects.length > 0 && adjustedMissing.length === 0;

@@ -26,6 +26,13 @@ export const SHORT_PRINCIPAL_COMMENTS: Record<"primary" | "secondary", Principal
     {band:"Needs Support",minimum:0,comments:["Poor performance. Urgent improvement is required.","Significant academic improvement is needed.","A structured study plan and support are required.","More dedication and guidance are needed.","Prioritise weak subjects and seek assistance."]},
   ],
 };
+// The five existing early-years comment groups are mapped to recorded averages.
+export function earlyYearsPrincipalBand(average: number): PrincipalCommentBand | undefined {
+  if (!Number.isFinite(average) || average < 0 || average > 100) return undefined;
+  const thresholds = [80, 70, 60, 40, 0];
+  const index = thresholds.findIndex(minimum => average >= minimum);
+  return EARLY_YEARS_PRINCIPAL_COMMENTS[index];
+}
 export function principalBand(average: number, section: "primary" | "secondary" = "secondary"): PrincipalCommentBand | undefined {
   if (!Number.isFinite(average) || average < 0 || average > 100) return undefined;
   return SHORT_PRINCIPAL_COMMENTS[section].find(band => average >= band.minimum);

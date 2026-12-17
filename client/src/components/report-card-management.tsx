@@ -137,10 +137,6 @@ export function ReportCardManagement({
     setSelectedClass("");
   }, [initialSchoolId]);
 
-  const [validationResults, setValidationResults] = useState<
-    Record<string, ValidationResult>
-  >({});
-  const [isValidating, setIsValidating] = useState(false);
   const [batchResumptionDate, setBatchResumptionDate] = useState("");
   const [isBatchGenerating, setIsBatchGenerating] = useState(false);
   const [generatingReports, setGeneratingReports] = useState<Set<string>>(
@@ -216,26 +212,6 @@ export function ReportCardManagement({
       setSelectedSession(academicInfo.currentSession);
     }
   }, [academicInfo]);
-
-  // Bulk validation mutation (replaces per-student sequential calls)
-  const bulkValidateMutation = useMutation({
-    mutationFn: async (data: { classId: string; term: string; session: string }) => {
-      return await apiRequest("/api/admin/validate-report-data-bulk", {
-        method: "POST",
-        body: data,
-      });
-    },
-    onSuccess: (result) => {
-      setValidationResults(result.results);
-    },
-    onError: () => {
-      toast({
-        title: "Validation Error",
-        description: "Failed to validate report data",
-        variant: "destructive",
-      });
-    },
-  });
 
   // School-wide bulk validation mutation
   const schoolValidateMutation = useMutation({
@@ -353,64 +329,6 @@ export function ReportCardManagement({
     },
   });
 
-  const handleValidateAll = async () => {
-    if (!selectedClass || !selectedTerm || !selectedSession) {
-      toast({
-        title: "Missing Selection",
-        description: "Please select class, term, and session first",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    setIsValidating(true);
-    setValidationResults({});
-
-    try {
-      const result = await bulkValidateMutation.mutateAsync({
-        classId: selectedClass,
-        term: selectedTerm,
-        session: selectedSession,
-      });
-
-      toast({
-        title: "Validation Complete",
-        description: `${result.summary.ready}/${result.summary.total} students ready. ${result.summary.partial > 0 ? `${result.summary.partial} partial.` : ""} ${result.summary.incomplete > 0 ? `${result.summary.incomplete} incomplete.` : ""}`.trim(),
-      });
-    } catch (error) {
-      toast({
-        title: "Validation Error",
-        description: "Failed to validate. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsValidating(false);
-    }
-  };
-
-  // Auto-validate when class + term + session are all selected
-  useEffect(() => {
-    if (selectedClass && selectedTerm && selectedSession && students.length > 0) {
-      setValidationResults({});
-      setIsValidating(true);
-      bulkValidateMutation.mutateAsync({
-        classId: selectedClass,
-        term: selectedTerm,
-        session: selectedSession,
-      }).finally(() => setIsValidating(false));
-    }
-  }, [selectedClass, selectedTerm, selectedSession, students.length]);
-
-  // State for tracking validation results by class
-  const [schoolValidationResults, setSchoolValidationResults] = useState<{
-    [classId: string]: {
-      className: string;
-      totalStudents: number;
-      validatedStudents: number;
-      issues: string[];
-    };
-  }>({});
-  const [isAllStudentsValidated, setIsAllStudentsValidated] = useState(false);
   const [showResumptionDateDialog, setShowResumptionDateDialog] =
     useState(false);
   const nextTermDate = useQuery<{date:string|null}>({
@@ -477,87 +395,37 @@ export function ReportCardManagement({
   // Per-student validation list status filter
   const [studentStatusFilter, setStudentStatusFilter] = useState<"all" | "ready" | "incomplete">("all");
 
-  // Validation for entire school - single bulk API call
-  const handleValidateEntireSchool = async () => {
-    setIsValidating(true);
-    setValidationResults({});
-    setSchoolValidationResults({});
-    setIsAllStudentsValidated(false);
-
-    try {
-      if (!academicInfo?.currentTerm || !academicInfo?.currentSession) {
-        try {
-          await apiRequest("/api/admin/initialize-academic-calendar", {
-            method: "POST",
-          });
-          queryClient.invalidateQueries({
-            queryKey: ["/api/current-academic-info"],
-          });
-          toast({
-            title: "Academic Calendar Initialized",
-            description: "Academic calendar has been initialized successfully.",
-          });
-        } catch (error) {
-          toast({
-            title: "Initialization Failed",
-            description: "Failed to initialize academic calendar. Please contact administrator.",
-            variant: "destructive",
-          });
-          return;
-        }
-      }
-
-      const currentTerm = selectedTerm || academicInfo?.currentTerm;
-      const currentSession = selectedSession || academicInfo?.currentSession;
-
-      if (!currentTerm || !currentSession) {
-        toast({
-          title: "Missing Term/Session",
-          description: "Please select a term and session to validate.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      const result = await schoolValidateMutation.mutateAsync({
-        term: currentTerm,
-        session: currentSession,
-        schoolId: activeSchoolId || undefined,
-      });
-
-      setSchoolValidationResults(result.classes);
-      setValidationResults(result.studentResults);
-
-      if (result.summary.totalStudents === 0) {
-        toast({
-          title: "No Students Found",
-          description: "No students found across all classes.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      const allValidated = result.summary.readyStudents === result.summary.totalStudents;
-      setIsAllStudentsValidated(allValidated);
-
-      const successRate = (result.summary.readyStudents / result.summary.totalStudents) * 100;
-
-      toast({
-        title: allValidated
-          ? "All Students Validated Successfully"
-          : "Validation Complete - Issues Found",
-        description: `${result.summary.readyStudents}/${result.summary.totalStudents} students validated (${successRate.toFixed(1)}%). Check class details below.`,
-        variant: allValidated ? "default" : "destructive",
-      });
-    } catch (error) {
-      toast({
-        title: "Validation Error",
-        description: "Failed to complete school-wide validation. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsValidating(false);
-    }
+  // Read-only validation runs automatically in the validation tab. Query keys
+  // isolate results by school, class and period so a late response cannot replace
+  // another school's results. Poll only while the validation tab is visible.
+  type SchoolValidation = {
+    classes: Record<string, {className:string; totalStudents:number; validatedStudents:number; issues:string[]}>;
+    studentResults: Record<string, ValidationResult>;
+    summary: {totalStudents:number; readyStudents:number};
+  };
+  const schoolValidationKey = ["/api/admin/validate-report-data-school", user?.id, activeSchoolId, selectedTerm, selectedSession];
+  const canAutoValidate = activeTab === "validate" && validAttendancePeriod(selectedTerm,selectedSession) &&
+    (user?.role === "admin" || user?.role === "sub-admin") && !isGeneratingReports && !isPromoting;
+  const schoolValidation = useQuery<SchoolValidation>({
+    queryKey:schoolValidationKey,
+    queryFn:()=>apiRequest("/api/admin/validate-report-data-school",{method:"POST",body:{schoolId:activeSchoolId || undefined,term:selectedTerm,session:selectedSession}}),
+    enabled:canAutoValidate, staleTime:0, refetchInterval:60000, refetchOnWindowFocus:"always",
+  });
+  // The selected class gets its own result, including for historical rosters.
+  const classValidation = useQuery<{results:Record<string,ValidationResult>}>({
+    queryKey:["/api/admin/validate-report-data-bulk",user?.id,activeSchoolId,selectedClass,selectedTerm,selectedSession],
+    queryFn:()=>apiRequest("/api/admin/validate-report-data-bulk",{method:"POST",body:{classId:selectedClass,term:selectedTerm,session:selectedSession}}),
+    enabled:canAutoValidate && !!selectedClass, staleTime:0, refetchInterval:60000, refetchOnWindowFocus:"always",
+  });
+  const schoolValidationResults = schoolValidation.data?.classes ?? {};
+  const validationResults = selectedClass ? classValidation.data?.results ?? {} : schoolValidation.data?.studentResults ?? {};
+  const isAllStudentsValidated = !!schoolValidation.data && schoolValidation.data.summary.totalStudents > 0 &&
+    schoolValidation.data.summary.readyStudents === schoolValidation.data.summary.totalStudents;
+  const isValidating = schoolValidation.isFetching || (!!selectedClass && classValidation.isFetching);
+  const validationError = schoolValidation.isError || (!!selectedClass && classValidation.isError);
+  const refreshValidation = () => {
+    void queryClient.invalidateQueries({queryKey:["/api/admin/validate-report-data-school"]});
+    void queryClient.invalidateQueries({queryKey:["/api/admin/validate-report-data-bulk"]});
   };
 
   // Generate all report cards for the entire school with date selection
@@ -583,12 +451,11 @@ export function ReportCardManagement({
 
       // Always validate the selected school and period immediately before generation.
       // Do not use potentially stale class-level validation from React state.
-      const fresh = await schoolValidateMutation.mutateAsync(period);
-      const freshClasses = fresh.classes as typeof schoolValidationResults;
-      const freshStudents = fresh.studentResults as Record<string, ValidationResult>;
-      setSchoolValidationResults(freshClasses);
-      setValidationResults(freshStudents);
-      setIsAllStudentsValidated(fresh.summary.totalStudents > 0 && fresh.summary.readyStudents === fresh.summary.totalStudents);
+      await queryClient.cancelQueries({queryKey:schoolValidationKey});
+      const fresh = await schoolValidateMutation.mutateAsync(period) as SchoolValidation;
+      const freshClasses = fresh.classes;
+      const freshStudents = fresh.studentResults;
+      queryClient.setQueryData(schoolValidationKey, fresh);
 
       // Split students into validated and skipped groups
       const validatedStudentIds = new Set<string>();
@@ -901,10 +768,8 @@ export function ReportCardManagement({
       queryClient.invalidateQueries({
         queryKey: ["/api/current-academic-info", activeSchoolId],
       });
-      // Also reset validation results since we're in a new term
-      setSchoolValidationResults({});
-      setValidationResults({});
-      setIsAllStudentsValidated(false);
+      // Recheck the selected period after the academic calendar advances.
+      refreshValidation();
     },
     onError: (error) => {
       toast({
@@ -1253,9 +1118,7 @@ export function ReportCardManagement({
     const v = validationResults[s.id];
     return v && v.hasAllScores;
   }).length;
-  const incompleteCount = Object.keys(validationResults).length > 0
-    ? Object.keys(validationResults).length - readyCount
-    : 0;
+  const incompleteCount = students.filter((student:any) => validationResults[student.id] && !validationResults[student.id].hasAllScores).length;
 
   // Filtered students list based on status filter
   const filteredStudents = students.filter((s: any) => {
@@ -1415,13 +1278,11 @@ export function ReportCardManagement({
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">School</Label>
               <Select
                 value={activeSchoolId || "__all__"}
-                disabled={isValidating || isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
+                disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
                 onValueChange={(v) => {
                   setActiveSchoolId(v === "__all__" ? "" : v);
                   setSelectedClass("");
-                  setValidationResults({});
-                  setSchoolValidationResults({});
-                  setIsAllStudentsValidated(false);
+
                 }}
               >
                 <SelectTrigger className="h-9 text-sm">
@@ -1442,7 +1303,7 @@ export function ReportCardManagement({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Class</Label>
-              <Select value={selectedClass || "__all__"} disabled={isValidating || isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4} onValueChange={(value) => { setValidationResults({}); setSchoolValidationResults({}); setIsAllStudentsValidated(false); setSelectedClass(value === "__all__" ? "" : value); }}>
+              <Select value={selectedClass || "__all__"} disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4} onValueChange={(value) => setSelectedClass(value === "__all__" ? "" : value)}>
                 <SelectTrigger className="h-9 text-sm">
                   <SelectValue placeholder="Choose a class" />
                 </SelectTrigger>
@@ -1463,9 +1324,8 @@ export function ReportCardManagement({
               <Label className="text-xs text-muted-foreground uppercase tracking-wide">Term & Session</Label>
               <Select
                 value={`${selectedTerm}|${selectedSession}`}
-                disabled={isValidating || isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
+                disabled={isGeneratingReports || isBatchGenerating || generatingReports.size > 0 || isDownloadingA4}
                 onValueChange={(value) => {
-                  setValidationResults({}); setSchoolValidationResults({}); setIsAllStudentsValidated(false);
                   const [term, session] = value.split("|");
                   setSelectedTerm(term);
                   setSelectedSession(session);
@@ -1499,7 +1359,7 @@ export function ReportCardManagement({
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="w-full sm:w-auto h-auto flex-wrap justify-start">
           <TabsTrigger value="validate" className="flex-1 sm:flex-none text-xs sm:text-sm">
-            Validate &amp; Generate
+            Validation &amp; Generate
           </TabsTrigger>
           <TabsTrigger value="reports" className="flex-1 sm:flex-none text-xs sm:text-sm">
             Generated Reports
@@ -1547,11 +1407,8 @@ export function ReportCardManagement({
               mode={user?.role === "admin" ? "both" : "teacher"}
               canEditPrincipal={user?.role === "admin"}
               onSaved={() => {
-                // A changed remark may change report readiness. Discard prior
-                // validation results; generation always runs a fresh check.
-                setValidationResults({});
-                setSchoolValidationResults({});
-                setIsAllStudentsValidated(false);
+                refreshValidation();
+                void queryClient.invalidateQueries({queryKey:["/api/admin/report-card-preview"]});
               }}
             />
           )}
@@ -1560,32 +1417,16 @@ export function ReportCardManagement({
           <div className="rounded-lg border bg-muted/30 p-3 space-y-3">
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Actions</p>
             <div className="flex flex-wrap gap-2">
-              <Button
-                onClick={handleValidateAll}
-                disabled={!selectedClass || !selectedTerm || !selectedSession || isValidating}
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-              >
-                <CheckCircle className="w-3.5 h-3.5 mr-1.5" />
-                {isValidating ? "Validating…" : "Validate Class"}
-              </Button>
-
-              <Button
-                onClick={handleValidateEntireSchool}
-                disabled={isValidating}
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs border-blue-300 text-blue-700 hover:bg-blue-50"
-                data-testid="button-validate-entire-school"
-              >
-                <CheckCircle className="w-3.5 h-3.5 mr-1.5" />
-                {isValidating ? "Validating…" : "Validate Entire School"}
-              </Button>
-
+              <div className="w-full space-y-1 text-sm" data-testid="automatic-report-validation" aria-live="polite">
+                {!validAttendancePeriod(selectedTerm,selectedSession) ? <p>Select a term and session to check report readiness.</p> :
+                  validationError ? <p className="text-destructive">Could not load validation results. The system will retry automatically. <button type="button" className="underline" onClick={refreshValidation}>Retry now</button></p> :
+                  isValidating && !schoolValidation.data ? <p>Checking records automatically…</p> :
+                  schoolValidation.data ? <><p className="font-medium">{schoolValidation.data.summary.readyStudents} of {schoolValidation.data.summary.totalStudents} students ready</p><p className="text-xs text-muted-foreground">{isValidating ? "Updating…" : "Automatically checked · refreshes every minute while this tab is open."}</p></> :
+                  <p>Checking report readiness…</p>}
+              </div>
               <Button
                 onClick={() => setShowResumptionDateDialog(true)}
-                disabled={user?.role !== "admin" || !activeSchoolId || !selectedTerm || !selectedSession || !nextTermDate.data?.date || nextTermDate.isError || isValidating || isGeneratingReports}
+                disabled={user?.role !== "admin" || !activeSchoolId || !selectedTerm || !selectedSession || !nextTermDate.data?.date || nextTermDate.isError || isGeneratingReports}
                 size="sm"
                 className="h-8 text-xs bg-green-600 hover:bg-green-700 text-white disabled:opacity-50"
                 data-testid="button-generate-all-reports"
@@ -1601,7 +1442,7 @@ export function ReportCardManagement({
                 All students validated — ready to generate report cards.
               </div>
             )}
-            {!isAllStudentsValidated && Object.keys(schoolValidationResults).length > 0 && Object.values(validationResults).some((v) => v.hasAllScores) && (
+            {!isAllStudentsValidated && (schoolValidation.data?.summary.readyStudents ?? 0) > 0 && (
               <div className="flex items-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 Some students have incomplete data. Fully-validated students will be generated; incomplete ones will be listed for individual handling.
@@ -1674,7 +1515,7 @@ export function ReportCardManagement({
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-semibold">School Validation Results</CardTitle>
-                <CardDescription className="text-xs">Validation status across all classes</CardDescription>
+                <CardDescription className="text-xs">Automatically checked status across all classes</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="space-y-2">
