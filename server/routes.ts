@@ -4986,8 +4986,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             name: [st.user.firstName, st.user.middleName, st.user.lastName].filter(Boolean).join(" "),
             teacherCommentId: current.get(st.id)?.teacherCommentId ?? null,
             principalCommentId: actor.role === "admin" ? current.get(st.id)?.principalCommentId ?? null : null,
+            savedPrincipalComment: actor.role === "admin" && current.get(st.id)?.principalCommentId ? validateReportCommentId(current.get(st.id)!.principalCommentId!, classCode, "principal") : null,
             principalSuggestedId: actor.role === "admin" && average !== null
-              ? getSuggestedPrincipalOption(classCode, average)?.id ?? null : null,
+              ? getSuggestedPrincipalOption(classCode, average, st.id)?.id ?? null : null,
           };
         }),
       });

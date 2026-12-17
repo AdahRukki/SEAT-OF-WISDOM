@@ -143,7 +143,7 @@ export async function buildIssuedReport(params: {
   const chosenPrincipal = chosenComments?.principalCommentId
     ? validateReportCommentId(chosenComments.principalCommentId, classCode, "principal")
     : null;
-  const suggestedPrincipal = getSuggestedPrincipalOption(classCode, averageScore);
+  const suggestedPrincipal = getSuggestedPrincipalOption(classCode, averageScore, studentId);
   // Early years require a deliberate developmental remark. No academic band
   // should automatically determine nursery or KG teacher observations.
   const earlyYears = !!classCode && /^(PG|N[123]|KG[123])$/.test(classCode);

@@ -5,11 +5,29 @@ const options: Array<{ id: string; text: string }> = [{"id":"PG-T01","text":"Sho
 
 const T_BANDS=['Excellent','Good','Developing','Needs Support','Effort and Conduct'] as const;
 const P_BANDS=['Excellent','Very Good','Developing','Needs Support','Effort and Growth'] as const;
-export const REPORT_COMMENT_LIBRARY: CommentLibraryEntry[] = options.map((entry) => {
+const originalCommentLibrary: CommentLibraryEntry[] = options.map((entry) => {
   const [classCode, suffix] = entry.id.split('-');
   const role = suffix[0] === 'T' ? 'teacher' as const : 'principal' as const;
   const index = Number(suffix.substring(1));
   const band = role === 'teacher' ? T_BANDS[Math.floor((index-1)/4)] : P_BANDS[Math.floor((index-1)/2)];
   return { ...entry, classCode, role, band };
 });
-export const commentById = new Map(REPORT_COMMENT_LIBRARY.map(x=>[x.id,x]));
+
+// Existing principal IDs remain readable for saved selections and historical data.
+// New selections have versioned IDs so a saved observation never changes meaning.
+import { SHORT_PRINCIPAL_COMMENTS, EARLY_YEARS_PRINCIPAL_COMMENTS } from "./report-principal-comment";
+const classCodes = Array.from(new Set(originalCommentLibrary.map(entry => entry.classCode)));
+const shortPrincipalOptions: CommentLibraryEntry[] = classCodes.flatMap(classCode => {
+  const earlyYears = /^(PG|N[123]|KG[123])$/.test(classCode);
+  const bands = earlyYears ? EARLY_YEARS_PRINCIPAL_COMMENTS : SHORT_PRINCIPAL_COMMENTS[classCode.startsWith("B") ? "primary" : "secondary"];
+  return bands.flatMap(({ band, comments }, bandIndex) => comments.map((text, index) => ({
+    id: classCode + "-P2-" + (bandIndex + 1) + "-" + (index + 1),
+    classCode, role: "principal" as const, band, text,
+  })));
+});
+export const REPORT_COMMENT_LIBRARY: CommentLibraryEntry[] = [
+  ...originalCommentLibrary.filter(entry => entry.role === "teacher"),
+  ...shortPrincipalOptions,
+];
+export const commentById = new Map([...originalCommentLibrary, ...shortPrincipalOptions].map(entry => [entry.id, entry]));
+

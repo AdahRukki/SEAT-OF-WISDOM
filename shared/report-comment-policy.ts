@@ -1,4 +1,5 @@
 import { REPORT_COMMENT_LIBRARY, commentById, type CommentLibraryEntry } from "./report-comment-library";
+import { principalBand, principalVariation } from "./report-principal-comment";
 
 const words: Record<string, string> = { ONE:"1", TWO:"2", THREE:"3", FOUR:"4", FIVE:"5", SIX:"6" };
 
@@ -40,9 +41,10 @@ export function validateReportCommentId(
 
 // Suggestions are available for graded classes only. Early-years comments
 // should be selected from actual developmental observations, not exam marks.
-export function getSuggestedPrincipalOption(classCode: string | null, average: number): CommentLibraryEntry | null {
-  if (!classCode || /^(PG|N[123]|KG[123])$/.test(classCode) || !Number.isFinite(average)) return null;
-  const band = average >= 80 ? "Excellent" : average >= 70 ? "Very Good"
-    : average >= 50 ? "Developing" : "Needs Support";
-  return getReportCommentOptions(classCode, "principal").find(entry => entry.band === band) || null;
+export function getSuggestedPrincipalOption(classCode: string | null, average: number, variationKey = ""): CommentLibraryEntry | null {
+  if (!classCode || /^(PG|N[123]|KG[123])$/.test(classCode)) return null;
+  const band = principalBand(average, classCode.startsWith("B") ? "primary" : "secondary");
+  if (!band) return null;
+  const options = getReportCommentOptions(classCode, "principal").filter(entry => entry.band === band.band);
+  return options[principalVariation(variationKey, options.length)] || null;
 }

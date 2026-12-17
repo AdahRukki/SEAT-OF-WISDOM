@@ -16,6 +16,7 @@ type StudentComment = {
   teacherCommentId: string | null;
   principalCommentId: string | null;
   principalSuggestedId: string | null;
+  savedPrincipalComment?: CommentOption | null;
 };
 type CommentsResponse = {
   classCode: string;
@@ -93,7 +94,7 @@ export function ReportCommentSelector({
     const options = role === "teacher" ? data?.teacherOptions ?? [] : data?.principalOptions ?? [];
     const suggestion = role === "principal" && !value
       ? allOptions.get(student.principalSuggestedId || "") : null;
-    const chosen = value ? allOptions.get(value) : null;
+    const chosen = value ? allOptions.get(value) ?? (role === "principal" ? student.savedPrincipalComment : null) : null;
     const disabled = mutation.isPending || (role === "principal" && !canEditPrincipal);
     return (
       <div className="min-w-0 space-y-1.5">
@@ -104,9 +105,10 @@ export function ReportCommentSelector({
           </SelectTrigger>
           <SelectContent className="max-h-72 max-w-[min(95vw,610px)]">
             <SelectItem value="__none__">Not selected</SelectItem>
+            {chosen && !options.some(option => option.id === chosen.id) && <SelectItem value={chosen.id}><span className="text-xs">Previously saved — {chosen.text}</span></SelectItem>}
             {options.map(option => (
               <SelectItem key={option.id} value={option.id}>
-                <span className="text-xs">{option.id} · {option.band} — {option.text}</span>
+                <span className="text-xs">{role === "teacher" ? option.id + " · " : ""}{option.band} — {option.text}</span>
               </SelectItem>
             ))}
           </SelectContent>

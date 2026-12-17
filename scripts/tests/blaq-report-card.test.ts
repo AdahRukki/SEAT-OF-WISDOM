@@ -185,3 +185,22 @@ test("report table padding and line boxes remain readable even in compact mode",
   assert.ok(renderer.indexOf("cell.appendChild(content)") < renderer.indexOf("const measure ="));
   assert.ok(renderer.indexOf('element.classList.add("report-fit-compact")') < renderer.indexOf("const fit = fitReportToA4"));
 });
+
+test("short principal remarks cover every score band without modifying saved legacy IDs", async () => {
+  const { getReportCommentOptions, getSuggestedPrincipalOption, validateReportCommentId } = await import("../../shared/report-comment-policy");
+  for (const code of ["B1","B6","J1","S3"]) {
+    assert.equal(getReportCommentOptions(code,"principal").length,35);
+    for (const [score,band] of [[90,"Outstanding"],[80,"Excellent"],[70,"Very Good"],[60,"Good"],[50,"Satisfactory"],[40,"Fair"],[39.99,"Needs Support"]] as const) {
+      assert.equal(getSuggestedPrincipalOption(code,score,"student-123")?.band,band);
+      assert.equal(getSuggestedPrincipalOption(code,score,"student-123")?.id,getSuggestedPrincipalOption(code,score,"student-123")?.id);
+    }
+    assert.equal(getReportCommentOptions(code,"teacher").length,20);
+  }
+  for (const code of ["PG","N1","N2","N3","KG1","KG2","KG3"]) {
+    assert.equal(getReportCommentOptions(code,"principal").length,25);
+    assert.equal(getSuggestedPrincipalOption(code,95,"student-123"),null);
+  }
+  assert.ok(validateReportCommentId("B1-P01","B1","principal")?.text.includes("foundational literacy"));
+  assert.ok(!getReportCommentOptions("B1","principal").some(x=>x.id==="B1-P01"));
+  assert.ok(new Set(Array.from({length:50},(_,i)=>getSuggestedPrincipalOption("J1",85,"student-"+i)?.id)).size > 1);
+});
