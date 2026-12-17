@@ -5394,6 +5394,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const schoolId = user.role === 'sub-admin' ? user.schoolId : (req.query.schoolId as string | undefined);
+      if (user.role === "sub-admin" && !schoolId) return res.status(403).json({error:"School access required"});
       const reportCards = await storage.getAllGeneratedReportCards(schoolId || undefined);
       const activeVersions = reportCards.length
         ? await db.select({
@@ -5404,7 +5405,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           eq(reportCardVersions.isCurrent, true),
         )) : [];
       const versionsByReport = new Map(activeVersions.map(v => [v.reportCardId, v.version]));
-      res.json(reportCards.map(r => ({ ...r, issuedVersion: versionsByReport.get(r.id) ?? null })));
+      const studentIds = Array.from(new Set(reportCards.map(r => r.studentId)));
+      const publicIds = studentIds.length ? await db.select({id: students.id, displayId: students.studentId}).from(students).where(inArray(students.id, studentIds)) : [];
+      const publicIdByStudent = new Map(publicIds.map(row => [row.id, row.displayId]));
+      res.json(reportCards.map(r => ({ ...r, displayId: publicIdByStudent.get(r.studentId) ?? "", issuedVersion: versionsByReport.get(r.id) ?? null })));
     } catch (error) {
       console.error("Error fetching generated report cards:", error);
       res.status(500).json({ error: "Failed to fetch report cards" });

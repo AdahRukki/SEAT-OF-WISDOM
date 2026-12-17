@@ -4,6 +4,7 @@ import { resolveReportLogo } from "./report-card-assets";
 import { renderReportPage } from "./report-page-renderer";
 import type { ReportCardParams, ReportTemplateId } from "./report-card-template";
 import { A4_WIDTH_MM, A4_HEIGHT_MM } from "@shared/report-paper";
+import { reportTemplateId } from "@shared/report-templates";
 
 export interface OfficialReportExport {
   reportId: string;
@@ -24,6 +25,7 @@ export async function saveOfficialReportsAsA4Pdf(
   filename: string,
   onProgress?: (completed: number, total: number) => void,
   template: ReportTemplateId = "blaq",
+  useReportTemplates = false,
 ): Promise<{ smallPrint: string[] }> {
   if (!reports.length) throw new Error("There are no official reports to download");
   // Use one current academy header for the entire batch, even if settings
@@ -38,7 +40,7 @@ export async function saveOfficialReportsAsA4Pdf(
     const key = report.params.logoUrl || "";
     let logo = logos.get(key);
     if (!logo) { logo = await resolveReportLogo(report.params.logoUrl); logos.set(key, logo); }
-    const page = await renderReportPage({ ...report.params, reportContact: contact }, template, logo);
+    const page = await renderReportPage({ ...report.params, reportContact: contact }, useReportTemplates ? reportTemplateId(report.params.templateId) : template, logo);
     if (page.belowTargetFontSize) smallPrint.push(report.studentName);
     if (index > 0) pdf.addPage([A4_WIDTH_MM, A4_HEIGHT_MM], "portrait");
     pdf.addImage(page.dataUrl, "JPEG", 0, 0, A4_WIDTH_MM, A4_HEIGHT_MM, undefined, "FAST");

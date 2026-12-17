@@ -2,6 +2,7 @@ import { REPORT_TEMPLATES, reportTemplateId, isReportTemplateId, type SectionRep
 import { useReportTemplate, SECTION_REPORT_TEMPLATE_QUERY } from "@/lib/use-report-template";
 import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
+import { compareStudentIdNumbers } from "@shared/student-id-order";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -109,6 +110,7 @@ interface SkippedStudent {
 interface GeneratedReportCard {
   id: string;
   studentId: string;
+  displayId?: string;
   classId: string;
   term: string;
   session: string;
@@ -436,6 +438,9 @@ export function ReportCardManagement({
 
   // Filter state for generated reports list
   const [filterSearch, setFilterSearch] = useState("");
+  const [selectedPrintIds, setSelectedPrintIds] = useState<Set<string>>(new Set());
+  const batchPrintLock = useRef(false);
+  useEffect(() => setSelectedPrintIds(new Set()), [activeSchoolId, selectedClass, selectedTerm, selectedSession, filterSearch]);
   const [isDownloadingA4, setIsDownloadingA4] = useState(false);
   const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
 
@@ -1144,13 +1149,16 @@ export function ReportCardManagement({
   const filteredReports = generatedReports.filter((report) => {
     const matchSearch =
       !filterSearch ||
-      report.studentName.toLowerCase().includes(filterSearch.toLowerCase());
+      `${report.studentName} ${report.displayId || ""}`.toLowerCase().includes(filterSearch.trim().toLowerCase());
     const matchClass = !selectedClass || report.classId === selectedClass;
     const matchTermSession = !!selectedTerm && !!selectedSession && report.term === selectedTerm && report.session === selectedSession;
     return matchSearch && matchClass && matchTermSession;
-  });
+  }).sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
+  const printableReports = filteredReports.filter(report => !!report.issuedVersion);
+  const selectedPrintReports = printableReports.filter(report => selectedPrintIds.has(report.id));
+  const togglePrintReport = (id: string, checked: boolean) => setSelectedPrintIds(previous => { const next = new Set(previous); if (checked) next.add(id); else next.delete(id); return next; });
 
-  const previewNavigationRows = previewHistoricalVersion ? [] : filteredReports.map(report => ({id: report.id, label: report.studentName + " · " + report.className}));
+  const previewNavigationRows = previewHistoricalVersion ? [] : filteredReports.map(report => ({id: report.id, label: [report.displayId, report.studentName, report.className].filter(Boolean).join(" · ")}));
   const closeReportPreview = () => {
     if (previewLoading || previewDownloading) return;
     setPreviewReport(null);
@@ -1174,9 +1182,9 @@ export function ReportCardManagement({
 
   // Download the approved reports visible under the current school/class/term
   // filters. No regeneration: only official archived versions are exported.
-  const handleDownloadAllA4Reports = async () => {
-    if (isDownloadingA4 || !filteredReports.length) return;
-    const legacy = filteredReports.filter(report => !report.issuedVersion);
+  const handleDownloadAllA4Reports = async (requestedReports: GeneratedReportCard[] = filteredReports) => {
+    if (batchPrintLock.current || !requestedReports.length) return;
+    const legacy = requestedReports.filter(report => !report.issuedVersion);
     if (legacy.length) {
       toast({
         title: "Review older reports first",
@@ -1186,14 +1194,11 @@ export function ReportCardManagement({
       return;
     }
 
+    batchPrintLock.current = true;
     setIsDownloadingA4(true);
     setA4DownloadPercent(0);
     try {
-      const ordered = [...filteredReports].sort((a, b) =>
-        a.className.localeCompare(b.className, undefined, { numeric: true }) ||
-        a.studentName.localeCompare(b.studentName, undefined, { numeric: true }) ||
-        a.id.localeCompare(b.id),
-      );
+      const ordered = [...requestedReports].sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
       const archived: OfficialReportExport[] = [];
       // The API caps each request at 80 report IDs. Keep responses smaller to
       // avoid mobile memory spikes, even for whole-school exports.
@@ -1206,7 +1211,12 @@ export function ReportCardManagement({
         if (!result?.reports || result.reports.length !== batch.length) {
           throw new Error("Some official reports were not returned. No incomplete PDF was downloaded.");
         }
-        archived.push(...result.reports);
+        const byId = new Map(result.reports.map(report => [report.reportId, report]));
+        for (const report of batch) {
+          const snapshot = byId.get(report.id);
+          if (!snapshot) throw new Error("An official report is missing; no incomplete PDF was downloaded.");
+          archived.push(snapshot);
+        }
       }
       const classNames = new Set(ordered.map(report => report.className));
       const periods = new Set(ordered.map(report => `${report.term}_${report.session}`));
@@ -1217,7 +1227,7 @@ export function ReportCardManagement({
       const result = await saveOfficialReportsAsA4Pdf(
         archived, filename,
         (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
-        "blaq",
+        undefined, true,
       );
       toast({
         title: "A4 reports downloaded",
@@ -1230,6 +1240,7 @@ export function ReportCardManagement({
         variant: "destructive",
       });
     } finally {
+      batchPrintLock.current = false;
       setIsDownloadingA4(false);
       setA4DownloadPercent(0);
     }
@@ -2153,23 +2164,29 @@ export function ReportCardManagement({
                   <div className="min-w-0">
                     <p className="text-xs font-semibold">Download generated reports</p>
                     <p className="text-[11px] text-muted-foreground">
-                      One combined PDF · A4 portrait · One student per page · Uses the current filters
+                      One combined PDF · A4 portrait · One student per page · Student ID order
                     </p>
                   </div>
                   <Button type="button" size="sm" className="bg-green-700 hover:bg-green-800 text-white"
-                    onClick={handleDownloadAllA4Reports}
+                    onClick={() => void handleDownloadAllA4Reports()}
                     disabled={isDownloadingA4 || isLoadingReports || !filteredReports.length}
                     data-testid="button-download-all-reports-a4">
                     <Download className="h-4 w-4 mr-2" />
                     {isDownloadingA4 ? `Preparing A4 PDF · ${a4DownloadPercent}%` : "Download All A4 PDF"}
                   </Button>
+                  <div className="flex flex-wrap items-center gap-2 w-full" data-testid="generated-report-batch-selection">
+                    <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !printableReports.length} onClick={() => setSelectedPrintIds(new Set(printableReports.map(report => report.id)))}>Select all official</Button>
+                    <Button type="button" size="sm" variant="ghost" disabled={isDownloadingA4 || !selectedPrintIds.size} onClick={() => setSelectedPrintIds(new Set())}>Clear selection</Button>
+                    <Button type="button" size="sm" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports)}>Download selected A4 PDF ({selectedPrintReports.length})</Button>
+                    <span className="text-xs text-muted-foreground">{selectedPrintReports.length} selected · Legacy reports must be archived first.</span>
+                  </div>
                 </div>
               )}
               {/* Filter bar */}
               {generatedReports.length > 0 && (
                 <div className="max-w-sm">
                   <Input
-                    placeholder="Search by student name…"
+                    placeholder="Search by name or student ID…"
                     value={filterSearch}
                     onChange={(e) => setFilterSearch(e.target.value)}
                     className="h-8 text-sm"
@@ -2208,8 +2225,10 @@ export function ReportCardManagement({
                 <div className="divide-y divide-border rounded-lg border overflow-hidden">
                   {filteredReports.map((report: GeneratedReportCard) => (
                     <div key={report.id} className="flex items-center justify-between px-3 py-2.5 gap-3 hover:bg-muted/30 transition-colors">
+                      <input type="checkbox" className="h-4 w-4 shrink-0" aria-label={`Select report for ${report.studentName}`} checked={!!report.issuedVersion && selectedPrintIds.has(report.id)} disabled={isDownloadingA4 || !report.issuedVersion} onChange={event => togglePrintReport(report.id,event.target.checked)} />
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium truncate">{report.studentName}</p>
+                        {report.displayId && <p className="text-xs text-muted-foreground">{report.displayId}</p>}
                         <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                           <span className="text-[11px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded">{report.className}</span>
                           <span className="text-[11px] text-muted-foreground">{report.term} · {report.session}</span>
