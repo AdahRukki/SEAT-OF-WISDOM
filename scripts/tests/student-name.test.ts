@@ -49,3 +49,19 @@ test("student class list creates real PDF and XLSX blobs for one and multiple cl
     assert.deepEqual(rows[6],[1,"Okeke Ada","SOWA/26/2"]);
   }
 });
+
+test("download uses the actual surname field first for nested and legacy flat student records", async () => {
+  const { formatClassListName, groupStudentClassLists, createStudentClassListFile } = await import("../../client/src/lib/student-class-list");
+  const nested={id:"1",classId:"a",studentId:"SOWA/26/1",user:{firstName:"Chidinma",middleName:"Grace",lastName:"Okafor"}};
+  const flat={id:"2",classId:"a",studentId:"SOWA/26/2",firstName:"John",middleName:"David",lastName:"Eze"};
+  assert.equal(formatClassListName(nested),"Okafor Chidinma Grace");
+  assert.equal(formatClassListName(flat),"Eze John David");
+  const groups=groupStudentClassLists([nested,flat],[{id:"a",name:"KG1"}],"all");
+  const pdf=await createStudentClassListFile("School 1",groups,"pdf").blob.text();
+  assert.ok(pdf.includes("Okafor Chidinma Grace"));
+  const XLSX=await import("xlsx");
+  const book=XLSX.read(await createStudentClassListFile("School 1",groups,"excel").blob.arrayBuffer(),{type:"array"});
+  const rows=XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});
+  assert.deepEqual(rows[6],[1,"Okafor Chidinma Grace","SOWA/26/1"]);
+  assert.deepEqual(rows[7],[2,"Eze John David","SOWA/26/2"]);
+});

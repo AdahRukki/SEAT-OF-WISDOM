@@ -17,6 +17,7 @@ export function StudentClassListDownload({schoolId,schoolName,selectedClassId,cl
   useEffect(()=>()=>{if(file)URL.revokeObjectURL(file.url);},[file]);
   const groups=groupStudentClassLists(students,classes,selection);
   const total=groups.reduce((count,group)=>count+group.students.length,0);
+  const preview=groups.flatMap(group=>group.students.slice(0,3).map(student=>({...student,className:group.className}))).slice(0,3);
   const download=(format:"pdf"|"excel")=>{
     setError("");
     setFile(null);
@@ -50,6 +51,12 @@ export function StudentClassListDownload({schoolId,schoolName,selectedClassId,cl
           {classes.map(cls=><option key={cls.id} value={cls.id}>{cls.name}</option>)}
         </select>
         <p className="text-sm text-muted-foreground" role="status">{loading?"Loading the school roster…":!ready?"Student data unavailable. Close this dialog and retry loading the Students tab.":total+" active students · "+groups.length+" class(es)"}</p>
+        {ready && preview.length>0 && <div className="rounded-md border overflow-hidden text-sm" data-testid="student-list-name-preview">
+          <p className="px-3 py-2 font-medium bg-muted/50">Preview · Surname first</p>
+          <table className="w-full text-xs"><thead><tr className="border-b"><th className="text-left px-3 py-2">Student name</th><th className="text-left px-3 py-2">Student ID</th></tr></thead><tbody>
+            {preview.map((student,i)=><tr key={student.studentId+"-"+i} className="border-b last:border-0"><td className="px-3 py-2 break-words">{student.name}</td><td className="px-3 py-2 break-all">{student.studentId}</td></tr>)}
+          </tbody></table>
+        </div>}
         <div className="grid grid-cols-2 gap-2">
           <Button type="button" disabled={!ready||!groups.length} onClick={()=>download("pdf")}>Download PDF</Button>
           <Button type="button" variant="outline" disabled={!ready||!groups.length} onClick={()=>download("excel")}>Download Excel</Button>

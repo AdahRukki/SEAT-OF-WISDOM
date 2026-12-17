@@ -1,8 +1,16 @@
-import { formatStudentName } from "@shared/student-name";
 import { jsPDF } from "jspdf";
 import * as XLSX from "xlsx";
 
-export type ClassListStudent = { id: string; studentId: string; classId: string | null; user?: { firstName?: string | null; middleName?: string | null; lastName?: string | null; isActive?: boolean | null } | null; status?: string | null };
+type NameFields = { firstName?: string | null; middleName?: string | null; lastName?: string | null };
+export type ClassListStudent = NameFields & { id: string; studentId: string; classId: string | null; user?: (NameFields & { isActive?: boolean | null }) | null; status?: string | null };
+
+// Keep the export independent of any other display-name formatter in the
+// production branch. The stored lastName field is the surname, not a token
+// guessed from a previously formatted full name.
+export function formatClassListName(student: ClassListStudent): string {
+  const field = (key: keyof NameFields) => student.user?.[key]?.trim() || student[key]?.trim() || "";
+  return [field("lastName"), field("firstName"), field("middleName")].filter(Boolean).join(" ") || "Name not recorded";
+}
 type Class = { id: string; name: string; sortOrder?: number | null };
 export type ClassListGroup = { classId: string; className: string; students: { name: string; studentId: string }[] };
 
@@ -13,7 +21,7 @@ export function groupStudentClassLists(students: ClassListStudent[], classes: Cl
   return selected.map(cls => ({
     classId: cls.id, className: cls.name,
     students: unique.filter(student => student.classId === cls.id).map(student => ({
-      name: formatStudentName(student.user) || "Name not recorded", studentId: student.studentId,
+      name: formatClassListName(student), studentId: student.studentId,
     })).sort((a,b) => a.studentId.localeCompare(b.studentId, undefined, {numeric:true}) || a.name.localeCompare(b.name)),
   }));
 }
