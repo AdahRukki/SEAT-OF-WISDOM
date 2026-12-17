@@ -1,3 +1,4 @@
+import { ReportContactSettings } from "@/components/report-contact-settings";
 import { schoolQueryUrl } from "@/lib/school-query-url";
 import { RequestError } from "@/components/request-error";
 import SubjectManagementDashboard from "@/components/subject-management-dashboard";
@@ -6618,6 +6619,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
+                {user?.role === "admin" && <ReportContactSettings />}
                 {/* Logo Management Section */}
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">

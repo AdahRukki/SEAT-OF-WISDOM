@@ -1,3 +1,4 @@
+import { loadReportContact } from "./report-contact-query";
 import { jsPDF } from "jspdf";
 import { resolveReportLogo } from "./report-card-assets";
 import { renderReportPage } from "./report-page-renderer";
@@ -25,6 +26,9 @@ export async function saveOfficialReportsAsA4Pdf(
   template: ReportTemplateId = "blaq",
 ): Promise<{ smallPrint: string[] }> {
   if (!reports.length) throw new Error("There are no official reports to download");
+  // Use one current academy header for the entire batch, even if settings
+  // change midway through export. The archived academic payload is untouched.
+  const contact = await loadReportContact();
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [A4_WIDTH_MM, A4_HEIGHT_MM], compress: true });
   const logos = new Map<string, string>();
   const smallPrint: string[] = [];
@@ -34,7 +38,7 @@ export async function saveOfficialReportsAsA4Pdf(
     const key = report.params.logoUrl || "";
     let logo = logos.get(key);
     if (!logo) { logo = await resolveReportLogo(report.params.logoUrl); logos.set(key, logo); }
-    const page = await renderReportPage(report.params, template, logo);
+    const page = await renderReportPage({ ...report.params, reportContact: contact }, template, logo);
     if (page.belowTargetFontSize) smallPrint.push(report.studentName);
     if (index > 0) pdf.addPage([A4_WIDTH_MM, A4_HEIGHT_MM], "portrait");
     pdf.addImage(page.dataUrl, "JPEG", 0, 0, A4_WIDTH_MM, A4_HEIGHT_MM, undefined, "FAST");

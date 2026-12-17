@@ -1,3 +1,4 @@
+import { REPORT_CONTACT_SETTING_KEY, readReportContact, reportContactSchema } from "@shared/report-contact";
 import { isSectionReportTemplates, readSectionReportTemplates, SECTION_REPORT_TEMPLATE_KEY, reportTemplateId } from "@shared/report-templates";
 import { loadPreservedSubjectReport } from "./report-subject-history";
 import { registerSubjectManagementRoutes } from "./subject-management-routes";
@@ -4271,6 +4272,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await logActivity(req, { action: 'update_report_template', entityType: 'school', schoolId: null, newData: settings });
       res.json(settings);
     } catch (error) { res.status(500).json({ error: 'Unable to save report template settings' }); }
+  });
+
+  // Academy-wide public-facing contact information; only Main Admin can edit.
+  app.get('/api/report-contact', authenticate, async (_req, res) => {
+    try {
+      const setting = await storage.getSetting(REPORT_CONTACT_SETTING_KEY);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(readReportContact(setting?.value));
+    } catch (error) { res.status(500).json({ error: 'Unable to load academy contact details' }); }
+  });
+  app.put('/api/report-contact', authenticate, requireMainAdmin, async (req, res) => {
+    const parsed = reportContactSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid contact details' });
+    try {
+      const previous = readReportContact((await storage.getSetting(REPORT_CONTACT_SETTING_KEY))?.value);
+      await storage.setSetting(REPORT_CONTACT_SETTING_KEY, JSON.stringify(parsed.data));
+      await logActivity(req, { action: 'update_report_contact', entityType: 'school', schoolId: null, previousData: previous, newData: parsed.data });
+      res.json(parsed.data);
+    } catch (error) { res.status(500).json({ error: 'Unable to save academy contact details' }); }
   });
 
   // Logo upload endpoint - Global academy logo

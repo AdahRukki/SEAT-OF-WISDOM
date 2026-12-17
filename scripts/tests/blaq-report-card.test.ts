@@ -217,3 +217,32 @@ test("all report templates display the common academy contact and five-point beh
     }
   }
 });
+
+test("school contact defaults, validation, blank fields and all four report headers", async () => {
+  const { DEFAULT_REPORT_CONTACT, reportContactSchema, readReportContact } = await import("../../shared/report-contact");
+  assert.equal(readReportContact().website, "www.southwesternacademy.com");
+  assert.equal(readReportContact().email, "");
+  assert.equal(readReportContact().phone1, "07062492861");
+  assert.equal(readReportContact().phone2, "07030029151");
+  assert.equal(reportContactSchema.safeParse({...DEFAULT_REPORT_CONTACT,email:"not-an-email"}).success,false);
+  assert.equal(reportContactSchema.safeParse({...DEFAULT_REPORT_CONTACT,website:"javascript:alert(1)"}).success,false);
+  assert.equal(reportContactSchema.safeParse({...DEFAULT_REPORT_CONTACT,phone1:"ABC"}).success,false);
+  const contact = reportContactSchema.parse({...DEFAULT_REPORT_CONTACT,address:"New address & office",phone1:"08012345678",phone2:"",email:"office@example.com"});
+  assert.deepEqual(readReportContact(JSON.stringify(contact)),contact);
+  for (const template of ["bloom","crest","blaq","classic"] as const) {
+    const original = generateReportCardHtml({...params, templateId:template}, template);
+    assert.ok(original.includes("www.southwesternacademy.com"));
+    assert.ok(!original.includes("office@example.com"));
+    const html = generateReportCardHtml({...params,templateId:template,reportContact:contact},template);
+    assert.ok(html.includes("New address &amp; office"));
+    assert.ok(html.includes("08012345678"));
+    assert.ok(html.includes("office@example.com"));
+    assert.ok(!html.includes("07030029151"));
+    const empty = generateReportCardHtml({...params,templateId:template,reportContact:{...contact,website:"",email:"",phone1:"",phone2:""}},template);
+    assert.ok(!empty.includes("www.southwesternacademy.com"));
+    assert.ok(!empty.includes("office@example.com"));
+  }
+  const routes = readFileSync("server/routes.ts","utf8");
+  assert.ok(routes.includes("app.put('/api/report-contact', authenticate, requireMainAdmin"));
+  assert.ok(readFileSync("client/src/lib/bulk-report-pdf.ts","utf8").includes("const contact = await loadReportContact()"));
+});

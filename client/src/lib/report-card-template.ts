@@ -6,8 +6,15 @@ import { reportTemplateId, type ReportTemplateId } from "@shared/report-template
 import { REPORT_MARGIN_MM, REPORT_WIDTH_PX } from "@shared/report-paper";
 export type { ReportTemplateId } from "@shared/report-templates";
 export const DEFAULT_REPORT_LOGO = "/academy-logo.png";
-const REPORT_ADDRESS = "Asaba, Delta State";
-const REPORT_PHONE_NUMBERS = "07062492861, 07030029151";
+import { DEFAULT_REPORT_CONTACT, type ReportContact } from "@shared/report-contact";
+
+function reportContactHtml(contact: ReportContact = DEFAULT_REPORT_CONTACT): string {
+  const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] || char));
+  const phones = [contact.phone1, contact.phone2].filter(Boolean).join(", ");
+  return '<div class="report-contact-block">' +
+    [contact.address, phones, contact.website, contact.email].filter(Boolean).map(value => '<div class="report-contact">' + escape(value) + '</div>').join("") +
+    '</div>';
+}
 
 // Shared legend matches the existing rating labels, including historical rating 1.
 function behavioralRatingKeyHtml(): string {
@@ -62,6 +69,7 @@ export interface ReportCardParams {
   nextTermDate?: string | null;
   logoUrl?: string | null;
   schoolAddress?: string | null;
+  reportContact?: ReportContact;
   studentPhotoUrl?: string | null;
   classPosition?: number | null;
   classSize?: number | null;
@@ -211,8 +219,7 @@ function generateClassicReport(params: ReportCardParams): string {
         <div style="flex:1;text-align:center;">
           <div style="font-family:'Playfair Display',serif;font-size:22px;font-weight:700;letter-spacing:1px;margin-bottom:3px;">SEAT OF WISDOM ACADEMY</div>
           <div style="font-size:9px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:#d4af37;margin-bottom:3px;">Pre-Nursery, Nursery, Primary &amp; Secondary</div>
-          <div style="font-size:10px;letter-spacing:2px;text-transform:uppercase;color:#bfdbfe;margin-bottom:4px;">${REPORT_ADDRESS}</div>
-          <div class="report-contact">${REPORT_PHONE_NUMBERS}</div>
+          ${reportContactHtml(params.reportContact)}
           <div style="font-family:'Playfair Display',serif;font-style:italic;color:#d4af37;font-size:11px;margin-bottom:10px;">&ldquo;The Fear of the Lord is the Beginning of Wisdom&rdquo;</div>
           <div style="display:inline-block;border-top:1px solid #d4af37;border-bottom:1px solid #d4af37;padding:5px 24px;">
             <div style="font-family:'Playfair Display',serif;font-size:13px;letter-spacing:2px;text-transform:uppercase;">${safeComment(term.toUpperCase())} Assessment Report &mdash; ${safeComment(session)} Session</div>
@@ -325,7 +332,7 @@ function generateBlaqReport(p: ReportCardParams): string {
   const rate=a&&a.total>0 ? (100*a.present/a.total).toFixed(1)+'%' : '—';
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+escape(p.studentName)+' — Report Card</title><style>'+
   '@page{size:A4;margin:7mm}*{box-sizing:border-box}body{margin:0;background:#f1f2f4;color:#111b2a;font:12px Arial,sans-serif}.report-card{width:760px;max-width:100%;margin:10px auto;background:white;border:2px solid #101f35;padding:13px;box-shadow:0 2px 12px #0002}.blaq-header{display:flex;gap:12px;align-items:center;text-align:center;border-bottom:3px solid #cba442;padding-bottom:8px}.blaq-header img{width:83px;height:83px;object-fit:contain}.blaq-header div{flex:1}.blaq-header h1{font:bold 27px Georgia,serif;margin:0 0 4px;color:#101f35}.blaq-header p{margin:4px 0}.gold{background:#e7c46c;padding:4px;font-weight:bold}.banner{text-align:center;background:#101f35;color:#fff;border:2px solid #cba442;margin:8px 0;font:bold 22px Georgia,serif;padding:6px}.period{display:flex;justify-content:space-between;background:#e7e9ec;font-weight:bold;padding:6px;gap:8px}.split{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.identity{display:flex;gap:8px;align-items:center}.identity img{width:80px;height:96px;object-fit:cover;border:1px solid #101f35}.identity>div{flex:1;min-width:0}section{min-width:0;border:1px solid #101f35;border-radius:5px;overflow:hidden;margin:0}h2{font:bold 13px Georgia,serif;text-transform:uppercase;margin:0;padding:5px 7px;background:#101f35;color:#fff}table{border-collapse:collapse;width:100%;table-layout:auto;font-size:10px}td,th{border:1px solid #a2a8af;padding:4px 5px;vertical-align:middle}th{text-align:left;background:#eef0f2}.academic{margin-top:8px}.academic table{text-align:center;font-size:10px}.academic th{text-align:center}.academic .subject{text-align:left;min-width:100px}.academic tr:nth-child(even) td{background:#f4f5f6}.comments{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}.comments p{margin:7px;line-height:1.35;overflow-wrap:anywhere}.decision{background:#fff3ce;font-weight:bold;text-align:center}.key{margin-top:8px}.key table{text-align:center;font-size:8px}.signatures{display:flex;justify-content:flex-end;text-align:center;margin-top:12px;font-size:10px}.signatures>div{width:180px;max-width:45%}.sig{height:35px;display:flex;align-items:flex-end;justify-content:center}.sig img{max-height:35px;max-width:110px}.siglabel{border-top:1px solid #101f35;padding-top:4px}.print-button{display:block;margin:10px auto;padding:10px 20px;background:#101f35;color:white;border:0;border-radius:4px}.compact td,.compact th{padding:2px 4px;font-size:9px}@media print{*{print-color-adjust:exact;-webkit-print-color-adjust:exact}body{background:white}.report-card{margin:0;max-width:100%;width:100%;box-shadow:none}.print-button{display:none}section{break-inside:avoid}}'+
-  '</style></head><body><div class="report-card'+(p.subjects.length>12?' compact':'')+'" data-template="blaq"><header class="blaq-header">'+(logo?'<img src="'+logo+'" alt="School logo">':'')+'<div><h1>SEAT OF WISDOM ACADEMY</h1><p>'+REPORT_ADDRESS+'</p><p class="report-contact">'+REPORT_PHONE_NUMBERS+'</p><p class="gold">NURSERY &nbsp; | &nbsp; PRIMARY &nbsp; | &nbsp; SECONDARY</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header><div class="banner">STUDENT REPORT CARD</div><div class="period"><span>ACADEMIC SESSION: '+escape(p.session)+'</span><span>TERM: '+escape(p.term.toUpperCase())+'</span></div>'+
+  '</style></head><body><div class="report-card'+(p.subjects.length>12?' compact':'')+'" data-template="blaq"><header class="blaq-header">'+(logo?'<img src="'+logo+'" alt="School logo">':'')+'<div><h1>SEAT OF WISDOM ACADEMY</h1>'+reportContactHtml(p.reportContact)+'<p class="gold">NURSERY &nbsp; | &nbsp; PRIMARY &nbsp; | &nbsp; SECONDARY</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header><div class="banner">STUDENT REPORT CARD</div><div class="period"><span>ACADEMIC SESSION: '+escape(p.session)+'</span><span>TERM: '+escape(p.term.toUpperCase())+'</span></div>'+
   '<div class="split"><section>'+head('Student information')+'<div class="identity">'+(photo?'<img src="'+photo+'" alt="Student photograph">':'')+'<div><table>'+pair('Name',p.studentName)+pair('Student ID',p.studentId)+pair('Class',p.className)+(hasStudentDetail(p.gender)?pair('Gender',p.gender):'')+(hasStudentAge(p.ageDisplay)?pair('Age',p.ageDisplay):'')+'</table></div></div></section><section>'+head('Attendance')+'<table>'+pair('Days in term',a?.total??'—')+pair('Days present',a?.present??'—')+pair('Days absent',a?Math.max(0,a.total-a.present):'—')+pair('Attendance rate',rate)+'</table></section></div>'+
   '<section class="academic">'+head('Academic performance')+'<table><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th><th>Subject avg.</th><th>Position</th></tr></thead><tbody>'+rows+'</tbody></table></section>'+
   '<div class="split"><section>'+head('Performance summary')+'<table>'+pair('Total score',total+' / '+p.subjects.length*100)+pair('Average score',avg.toFixed(1)+'%')+pair('Overall grade',grade.grade)+pair('Overall remark',grade.remark) +'</table></section><section>'+head('Behavioural assessment')+'<table>'+ratings.map(([n,v])=>pair(n,getRatingText(normalizeReportRating(v)))).join('')+'</table>'+behavioralRatingKeyHtml()+'</section></div>'+
@@ -431,7 +438,7 @@ function generateMonoReport(p: ReportCardParams, template: "bloom" | "crest"): s
     @media print{.mono-report{margin:0;box-shadow:none;max-width:100%;print-color-adjust:exact;-webkit-print-color-adjust:exact}.mono-report section,.mono-report .mono-panels{break-inside:avoid}.print-button{display:none}}
   `;
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + e(p.studentName) + ' — Report card</title><style>' + css + '</style></head><body style="margin:0;background:#eee"><div class="report-card mono-report mono-' + template + (p.subjects.length > 12 ? " mono-compact" : "") + (p.subjects.length > 18 ? " mono-dense" : "") + '" data-template="' + template + '">'
-    + '<header class="mono-header"><img src="' + logo + '" alt="School logo"><div class="mono-school"><h1>SEAT OF WISDOM ACADEMY</h1><p>' + REPORT_ADDRESS + '</p><p class="report-contact">' + REPORT_PHONE_NUMBERS + '</p><p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header>'
+    + '<header class="mono-header"><img src="' + logo + '" alt="School logo"><div class="mono-school"><h1>SEAT OF WISDOM ACADEMY</h1>' + reportContactHtml(p.reportContact) + '<p><i>The Fear of the Lord is the Beginning of Wisdom</i></p></div></header>'
     + '<div class="mono-title"><strong>' + sectionTitle + '</strong><span>' + e(p.term.toUpperCase()) + ' · ' + e(p.session) + ' SESSION</span></div>'
     + '<div class="mono-identity">' + (photo ? '<img class="mono-photo" src="' + photo + '" alt="Student photograph">' : '') + '<div class="mono-details">' + detail("Student name", p.studentName) + detail("Student ID", p.studentId) + detail("Class", p.className) + (hasStudentDetail(p.gender) ? detail("Gender", p.gender) : '') + (hasStudentAge(p.ageDisplay) ? detail("Age", p.ageDisplay) : '') + '</div></div>'
     + '<div class="mono-metrics"><div class="mono-metric"><span>Average score</span><strong>' + average.toFixed(1) + '%</strong><small>Total: ' + total + ' / ' + p.subjects.length * 100 + '</small></div><div class="mono-metric"><span>Overall grade</span><strong>' + e(grade.grade) + '</strong><small>' + e(grade.remark) + '</small></div><div class="mono-metric"><span>Attendance</span><strong>' + (attendance ? attendance.present + ' / ' + attendance.total : '—') + '</strong><small>' + (attendance ? 'Absent: ' + Math.max(0, attendance.total - attendance.present) + (attendance.total > 0 ? ' · ' + (100 * attendance.present / attendance.total).toFixed(1) + '% present' : '') : 'Not recorded') + '</small></div></div>'
@@ -455,7 +462,8 @@ export const REPORT_PRINT_CSS = `
   .report-card *, .report-card *::before, .report-card *::after { box-sizing: border-box; }
   .report-card * { color: #111 !important; border-color: #777 !important; min-width: 0; }
   .report-card img { filter: grayscale(1); }
-  .report-card .report-contact { font-size: 11px !important; font-weight: 600; line-height: 1.4 !important; margin: 2px 0 3px !important; letter-spacing: .15px; }
+  .report-card .report-contact-block { margin: 3px 0 4px; min-width: 0; text-align: inherit; }
+  .report-card .report-contact { font-size: 11px !important; font-weight: 600; line-height: 1.4 !important; margin: 0 !important; letter-spacing: .15px; overflow-wrap: anywhere; }
   .report-card .behavior-rating-key { border-top: 1px solid #888; padding: 5px 5px 4px; margin-top: 4px; font-size: 10.67px; line-height: 1.4 !important; }
   .report-card .behavior-rating-key > strong { display: block; font-size: 10.67px; margin-bottom: 2px; }
   .report-card .behavior-key-values { display: flex; flex-wrap: wrap; column-gap: 8px; row-gap: 2px; }
