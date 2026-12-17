@@ -64,6 +64,7 @@ import {
   Trash2,
   Eye,
   Download,
+  Printer,
   Calendar,
   School,
   ArrowRight,
@@ -79,7 +80,7 @@ import { ReportPreviewFrame } from "./report-preview-frame";
 import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-controls";
 import { AcademicBroadsheet } from "./academic-broadsheet";
 import { DraftReportPreview } from "./draft-report-preview";
-import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
+import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 
 interface ReportCardManagementProps {
   classes: any[];
@@ -1049,7 +1050,7 @@ export function ReportCardManagement({
 
   // Download the approved reports visible under the current school/class/term
   // filters. No regeneration: only official archived versions are exported.
-  const handleDownloadAllA4Reports = async (requestedReports: GeneratedReportCard[] = filteredReports) => {
+  const handleDownloadAllA4Reports = async (requestedReports: GeneratedReportCard[] = filteredReports, print = false) => {
     if (batchPrintLock.current || !requestedReports.length) return;
     const legacy = requestedReports.filter(report => !report.issuedVersion);
     if (legacy.length) {
@@ -1064,7 +1065,9 @@ export function ReportCardManagement({
     batchPrintLock.current = true;
     setIsDownloadingA4(true);
     setA4DownloadPercent(0);
+    let printWindow: Window | undefined;
     try {
+      if (print) printWindow = openBatchReportPrintWindow();
       const ordered = [...requestedReports].sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
       const archived: OfficialReportExport[] = [];
       // The API caps each request at 80 report IDs. Keep responses smaller to
@@ -1094,15 +1097,16 @@ export function ReportCardManagement({
       const result = await saveOfficialReportsAsA4Pdf(
         archived, filename,
         (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
-        undefined, true,
+        undefined, true, printWindow,
       );
       toast({
-        title: "A4 reports downloaded",
-        description: `${archived.length} official reports saved in one PDF, with a separate A4 page for each student.${result.smallPrint.length ? ` Review ${result.smallPrint.length} scaled report(s) for small text before printing.` : ""}`,
+        title: print ? "A4 reports ready to print" : "A4 reports downloaded",
+        description: `${archived.length} official reports ${print ? "prepared for browser printing" : "saved in one PDF"}, with a separate A4 page for each student.${result.smallPrint.length ? ` Review ${result.smallPrint.length} scaled report(s) for small text before printing.` : ""}`,
       });
     } catch (error: any) {
+      if (printWindow && !printWindow.closed) printWindow.close();
       toast({
-        title: "Could not download all reports",
+        title: print ? "Could not print reports" : "Could not download all reports",
         description: error?.message || "Please try again or filter to one class.",
         variant: "destructive",
       });
@@ -1969,9 +1973,9 @@ export function ReportCardManagement({
               {generatedReports.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-green-200 bg-green-50/50 dark:bg-green-950/10 px-3 py-2">
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold">Download generated reports</p>
+                    <p className="text-xs font-semibold">Print or download generated reports</p>
                     <p className="text-[11px] text-muted-foreground">
-                      One combined PDF · A4 portrait · One student per page · Student ID order
+                      Direct printing or combined PDF · A4 portrait · One student per page · Student ID order
                     </p>
                   </div>
                   <Button type="button" size="sm" className="bg-green-700 hover:bg-green-800 text-white"
@@ -1979,12 +1983,13 @@ export function ReportCardManagement({
                     disabled={isDownloadingA4 || isLoadingReports || !filteredReports.length}
                     data-testid="button-download-all-reports-a4">
                     <Download className="h-4 w-4 mr-2" />
-                    {isDownloadingA4 ? `Preparing A4 PDF · ${a4DownloadPercent}%` : "Download All A4 PDF"}
+                    {isDownloadingA4 ? `Preparing A4 reports · ${a4DownloadPercent}%` : "Download All A4 PDF"}
                   </Button>
                   <div className="flex flex-wrap items-center gap-2 w-full" data-testid="generated-report-batch-selection">
                     <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !printableReports.length} onClick={() => setSelectedPrintIds(previous => new Set([...previous, ...printableReports.map(report => report.id)]))}>{filterSearch.trim() ? "Select matching official" : "Select all official"}</Button>
                     <Button type="button" size="sm" variant="ghost" disabled={isDownloadingA4 || !selectedPrintIds.size} onClick={() => setSelectedPrintIds(new Set())}>Clear selection</Button>
-                    <Button type="button" size="sm" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports)}>Download selected A4 PDF ({selectedPrintReports.length})</Button>
+                    <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports)}>Download selected A4 PDF ({selectedPrintReports.length})</Button>
+                    <Button type="button" size="sm" data-testid="generated-print-selected" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports, true)}><Printer className="mr-1.5 h-4 w-4" />Print Selected ({selectedPrintReports.length})</Button>
                     <span className="text-xs text-muted-foreground">{selectedPrintReports.length} selected across searches · Legacy reports must be archived first.</span>
                   </div>
                 </div>

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { compareStudentIdNumbers } from "@shared/student-id-order";
 import { matchesStudentDisplayNameOrId } from "@shared/student-name";
 import { Input } from "@/components/ui/input";
-import { Search } from "lucide-react";
+import { Search, Printer } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import type { ReportCardParams } from "@/lib/report-card-template";
@@ -10,7 +10,7 @@ import { REPORT_TEMPLATES, reportTemplateId } from "@shared/report-templates";
 import { ReportPreviewFrame } from "./report-preview-frame";
 import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-controls";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
+import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -64,12 +64,14 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
     } finally { exportLock.current = false; setDownloading(false); }
   };
 
-  const downloadSelectedDrafts = async () => {
+  const downloadSelectedDrafts = async (print = false) => {
     if (!enabled || roster.isError || roster.isFetching || !selectedRows.length || exportLock.current) return;
     exportLock.current = true;
     setDownloading(true);
     setBatchProgress("Preparing selected reports…");
+    let printWindow: Window | undefined;
     try {
+      if (print) printWindow = openBatchReportPrintWindow();
       const reports: OfficialReportExport[] = [];
       for (const row of selectedRows) {
         setBatchProgress(`Loading ${reports.length + 1} of ${selectedRows.length}…`);
@@ -79,10 +81,11 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
         reports.push({ reportId: row.studentId, studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: 0, params });
       }
       const result = await saveOfficialReportsAsA4Pdf(reports, "Draft_Reports_" + (roster.data?.className || classId) + "_" + term + "_" + session,
-        (completed,total) => setBatchProgress(`Rendering ${completed} of ${total}…`), undefined, true);
-      toast({ title: "Selected reports downloaded", description: `${reports.length} A4 pages in one PDF. Open the PDF and print all pages together.${result.smallPrint.length ? " Review small text on " + result.smallPrint.length + " report(s)." : ""}` });
+        (completed,total) => setBatchProgress(`Rendering ${completed} of ${total}…`), undefined, true, printWindow);
+      toast({ title: print ? "Selected reports ready to print" : "Selected reports downloaded", description: `${reports.length} A4 pages. ${print ? "Use the browser print dialog or the Print reports button in the new window." : "Open the PDF and print all pages together."}${result.smallPrint.length ? " Review small text on " + result.smallPrint.length + " report(s)." : ""}` });
     } catch (error: any) {
-      toast({ title: "Batch download failed", description: (error?.message || "Try again") + ". No partial PDF was saved.", variant: "destructive" });
+      if (printWindow && !printWindow.closed) printWindow.close();
+      toast({ title: print ? "Batch printing failed" : "Batch download failed", description: (error?.message || "Try again") + ". No partial batch was prepared.", variant: "destructive" });
     } finally { exportLock.current = false; setDownloading(false); setBatchProgress(""); }
   };
 
@@ -100,7 +103,8 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button type="button" size="sm" variant="outline" disabled={downloading} onClick={() => setBatchOpen(!batchOpen)} aria-expanded={batchOpen}>{batchOpen ? "Hide selection" : "Select reports for batch printing"}</Button>
           <span className="text-xs text-muted-foreground" aria-live="polite">{selectedRows.length} selected · {eligibleRows.length} ready</span>
-          <Button type="button" size="sm" disabled={downloading || roster.isFetching || !selectedRows.length} onClick={() => void downloadSelectedDrafts()}>{batchProgress || `Download selected A4 PDF (${selectedRows.length})`}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={downloading || roster.isFetching || !selectedRows.length} onClick={() => void downloadSelectedDrafts()}>{batchProgress || `Download selected A4 PDF (${selectedRows.length})`}</Button>
+          <Button type="button" size="sm" data-testid="draft-print-selected" disabled={downloading || roster.isFetching || !selectedRows.length} onClick={() => void downloadSelectedDrafts(true)}><Printer className="mr-1.5 h-4 w-4" />Print Selected ({selectedRows.length})</Button>
         </div>
         {batchOpen && <>
           <div className="flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input type="search" className="pl-9 min-h-10" placeholder="Search by name or student ID…" aria-label="Search students for batch printing" data-testid="draft-batch-search" value={batchSearch} onChange={event => setBatchSearch(event.target.value)} disabled={downloading} /></div>{batchSearch && <Button type="button" size="sm" variant="ghost" disabled={downloading} onClick={() => setBatchSearch("")}>Clear search</Button>}</div>
