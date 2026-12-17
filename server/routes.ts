@@ -3656,6 +3656,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const students = context === 'finance'
         ? await storage.getStudentsByClassTermSessionForFinance(classId, term, session)
         : await storage.getStudentsByClassTermSession(classId, term, session);
+      // Finance recording only needs historical membership IDs, not student
+      // credentials or full profile objects. Preserve the existing admin
+      // response shape for non-finance workflows.
+      if (actor.role === "bursar") return res.json(students.map(student => ({ id: student.id })));
       res.json(students);
     } catch (error) {
       console.error("Get historical students by class error:", error);
