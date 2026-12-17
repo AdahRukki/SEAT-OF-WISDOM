@@ -3,6 +3,7 @@ import { normalizeReportRating } from "@shared/report-behavior";
 export { getPrincipalComment } from "@shared/report-principal-comment";
 import { calculateGrade, getRatingText } from "@shared/schema";
 import { reportTemplateId, type ReportTemplateId } from "@shared/report-templates";
+import { REPORT_MARGIN_MM, REPORT_WIDTH_PX } from "@shared/report-paper";
 export type { ReportTemplateId } from "@shared/report-templates";
 export const DEFAULT_REPORT_LOGO = "/academy-logo.png";
 
@@ -88,8 +89,9 @@ export function generateReportCardHtml(params: ReportCardParams, template: Repor
   // Display subject names in uppercase in every preview and PDF without mutating stored names.
   params = { ...params, subjects: params.subjects.map(subject => ({ ...subject, name: String(subject.name ?? "").toUpperCase() })) };
   const selected = reportTemplateId(params.templateId, template);
-  if (selected === "bloom" || selected === "crest") return generateMonoReport(params, selected);
-  return selected === "classic" ? generateClassicReport(params) : generateBlaqReport(params);
+  const html = selected === "bloom" || selected === "crest" ? generateMonoReport(params, selected)
+    : selected === "classic" ? generateClassicReport(params) : generateBlaqReport(params);
+  return html.replace("</style>", "</style><style>" + REPORT_PRINT_CSS + "</style>");
 }
 
 function generateClassicReport(params: ReportCardParams): string {
@@ -427,3 +429,51 @@ function generateMonoReport(p: ReportCardParams, template: "bloom" | "crest"): s
     + '<div class="mono-decision"><strong>' + (p.term === "Third Term" ? "Promotion decision: " : "Next term begins: ") + '</strong>' + e(p.term === "Third Term" ? p.promotionText || "Pending" : nextDate) + (p.term === "Third Term" && p.nextTermDate && nextDate !== "TBA" ? ' · <strong>Next term begins: </strong>' + e(nextDate) : '') + '</div>'
     + '<div class="mono-footer"><div class="mono-key"><strong>GRADING KEY</strong><div class="mono-key-items">' + bands.map(([lo,hi]) => '<span><strong>' + e(calculateGrade(lo).grade) + '</strong> ' + lo + "–" + hi + " · " + e(calculateGrade(lo).remark) + '</span>').join("") + '</div></div><div class="mono-sign">' + (signature ? '<img src="' + signature + '" alt="Principal signature">' : '') + '<strong>Principal</strong></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
 }
+
+/** Neutral print palette and a single physical content width, shared by every design. */
+export const REPORT_PRINT_CSS = `
+  @page { size: A4 portrait; margin: ${REPORT_MARGIN_MM}mm; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+  body > .report-card {
+    width: ${REPORT_WIDTH_PX}px !important; max-width: none !important;
+    margin: 0 auto !important; box-shadow: none !important;
+    box-sizing: border-box !important; background: #fff !important; color: #111 !important;
+    border-color: #444 !important; font-family: Arial, sans-serif !important;
+    overflow: visible !important; overflow-wrap: anywhere;
+  }
+  .report-card *, .report-card *::before, .report-card *::after { box-sizing: border-box; }
+  .report-card * { color: #111 !important; border-color: #777 !important; min-width: 0; }
+  .report-card img { filter: grayscale(1); }
+  .report-card table { width: 100%; table-layout: fixed; }
+  .report-card td, .report-card th { overflow-wrap: anywhere; white-space: normal; font-size: 11px !important; line-height: 1.2 !important; }
+  .report-card th { background: #e9e9e9 !important; color: #111 !important; }
+  .report-card [style*="background:"] { background: #fff !important; }
+  .report-card [style*="background:"][style*="border"] { background: #f4f4f4 !important; }
+  .report-card th[style] { background: #e9e9e9 !important; }
+  .report-card[data-template="blaq"] h2, .report-card .banner, .report-card .gold,
+  .report-card .period, .report-card .decision { background: #ededed !important; color: #111 !important; }
+  .report-card[data-template="blaq"] .academic td:nth-child(2),
+  .report-card[data-template="blaq"] .academic th:nth-child(2) { width: 27%; }
+  .report-card[data-template="classic"] > div:first-child { background: #fff !important; padding: 12px 16px !important; }
+  .report-card[data-template="classic"] > div:nth-child(2) { padding: 8px 12px !important; gap: 6px !important; }
+  .report-card[data-template="classic"] > div:nth-child(3) { padding: 10px 12px !important; }
+  .report-card[data-template="classic"] table:first-of-type th:first-child { width: 30%; }
+  .report-card[data-template="classic"] td, .report-card[data-template="classic"] th { padding: 3px 4px !important; }
+  .report-card[data-template="classic"] [style*="Playfair Display"] { font-family: Georgia, serif !important; }
+  .report-card.report-fit-compact { padding: 8px !important; }
+  .report-card.report-fit-compact td, .report-card.report-fit-compact th { padding: 2px 3px !important; }
+  .report-card.report-fit-compact .mono-header img, .report-card.report-fit-compact .blaq-header img { width: 48px !important; height: 48px !important; }
+  .report-card.report-fit-compact .mono-title, .report-card.report-fit-compact .mono-metrics,
+  .report-card.report-fit-compact .mono-panels, .report-card.report-fit-compact .split,
+  .report-card.report-fit-compact .academic, .report-card.report-fit-compact .comments,
+  .report-card.report-fit-compact .key, .report-card.report-fit-compact .mono-footer,
+  .report-card.report-fit-compact .signatures { margin-top: 4px !important; margin-bottom: 4px !important; }
+  .report-card.report-fit-compact .mono-panel, .report-card.report-fit-compact .mono-metric { padding: 4px !important; }
+  .report-card.report-fit-compact[data-template="classic"] [style*="margin-bottom:20px"] { margin-bottom: 6px !important; }
+  .report-card.report-fit-compact[data-template="classic"] [style*="margin-bottom:12px"],
+  .report-card.report-fit-compact[data-template="classic"] [style*="margin-bottom:16px"] { margin-bottom: 5px !important; }
+  .report-card.report-fit-compact[data-template="classic"] [style*="padding:12px"],
+  .report-card.report-fit-compact[data-template="classic"] [style*="padding:10px"] { padding: 5px !important; }
+  .print-button { display: none !important; }
+  @media print { html, body { background: #fff !important; } .report-card { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
+`;

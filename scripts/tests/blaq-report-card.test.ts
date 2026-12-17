@@ -1,3 +1,4 @@
+import { REPORT_WIDTH_PX, REPORT_HEIGHT_PX, fitReportToA4 } from "../../shared/report-paper";
 import { resolveReportSection, templateForReportClass, readSectionReportTemplates, isSectionReportTemplates } from "../../shared/report-templates";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -69,7 +70,7 @@ test("Blaq omits missing details, overall rank and extra signature fields", () =
 test("preview and PDF export resolve the same logo and admin preview keeps navigation and downloads", () => {
   const frame = readFileSync("client/src/components/report-preview-frame.tsx", "utf8");
   const pdf = readFileSync("client/src/lib/bulk-report-pdf.ts", "utf8");
-  assert.match(frame, /resolveReportLogo/);
+  assert.match(frame, /renderReportPage/);
   assert.match(pdf, /resolveReportLogo/);
   for (const path of ["client/src/components/draft-report-preview.tsx", "client/src/components/report-card-management.tsx"]) {
     const code = readFileSync(path, "utf8");
@@ -145,4 +146,28 @@ test("all report templates display uppercase subject names without changing stor
     assert.ok(!html.includes("Basic Science &amp; Technology"), template);
   }
   assert.equal(input.subjects[0].name, "Basic Science & Technology");
+});
+
+test("A4 paper geometry preserves full report and 8 mm margins", () => {
+  for (const [width,height] of [[REPORT_WIDTH_PX,REPORT_HEIGHT_PX],[REPORT_WIDTH_PX,1500],[900,900]]) {
+    const fit = fitReportToA4(width,height);
+    assert.ok(fit.width <= REPORT_WIDTH_PX + 0.001);
+    assert.ok(fit.height <= REPORT_HEIGHT_PX + 0.001);
+    assert.ok(fit.scale <= 1);
+    assert.ok(fit.x >= 8 * 96 / 25.4 - 0.001);
+  }
+  assert.throws(() => fitReportToA4(0,100));
+});
+test("all four templates use one shared page render and grayscale print styles", () => {
+  for (const template of ["bloom","crest","blaq","classic"] as const) {
+    const html = generateReportCardHtml(params,template);
+    assert.ok(html.includes("@page { size: A4 portrait; margin: 8mm; }"));
+    assert.ok(html.includes("MATHEMATICS"));
+  }
+  const frame = readFileSync("client/src/components/report-preview-frame.tsx","utf8");
+  const pdf = readFileSync("client/src/lib/bulk-report-pdf.ts","utf8");
+  const renderer = readFileSync("client/src/lib/report-page-renderer.ts","utf8");
+  assert.ok(frame.includes("renderReportPage(") && frame.includes("printRenderedReportPage("));
+  assert.ok(pdf.includes("renderReportPage(") && pdf.includes("pdf.addPage([A4_WIDTH_MM, A4_HEIGHT_MM]"));
+  assert.ok(renderer.includes("fitReportToA4(") && renderer.includes("pixels.data[i+1] = pixels.data[i+2] = grey"));
 });
