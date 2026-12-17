@@ -104,7 +104,7 @@ test("monochrome long reports keep all academic rows, comments and footer detail
   for (const template of ["bloom", "crest"] as const) {
     const html = generateReportCardHtml({...params, subjects, teacherComment: comment, principalComment: comment, behavioralInterpretation: "Good Behavior", term: "Third Term", promotionText: "Promoted to Basic 6"}, template);
     assert.ok(html.includes("mono-dense"));
-    for (const subject of subjects) assert.ok(html.includes(">" + subject.name + "</td>"));
+    for (const subject of subjects) assert.ok(html.includes(">" + subject.name.toUpperCase() + "</td>"));
     for (const value of ["95.4% present", "Good Behavior", "GRADING KEY", "Promoted to Basic 6", "Next term begins:", "Principal signature"]) assert.ok(html.includes(value), value);
     assert.equal(html.split(comment).length - 1, 2);
   }
@@ -135,4 +135,14 @@ test("generation and previews choose the universal template server-side", () => 
   assert.ok(versions.includes("templateForReportClass(readSectionReportTemplates(setting?.value), classId, identity.cls.name)"));
   assert.ok(!management.includes("setSelectedTemplate"));
   assert.ok(!routes.includes("const requestedTemplate = req.body.templateId"));
+});
+
+test("all report templates display uppercase subject names without changing stored data", () => {
+  const input = { ...params, subjects: [{ ...params.subjects[0], name: "Basic Science & Technology" }] };
+  for (const template of ["bloom", "crest", "blaq", "classic"] as const) {
+    const html = generateReportCardHtml(input, template);
+    assert.ok(html.includes("BASIC SCIENCE &amp; TECHNOLOGY"), template);
+    assert.ok(!html.includes("Basic Science &amp; Technology"), template);
+  }
+  assert.equal(input.subjects[0].name, "Basic Science & Technology");
 });

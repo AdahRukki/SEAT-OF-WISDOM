@@ -85,6 +85,8 @@ export function positionSuffix(pos: number | null | undefined): string {
 
 
 export function generateReportCardHtml(params: ReportCardParams, template: ReportTemplateId = 'blaq'): string {
+  // Display subject names in uppercase in every preview and PDF without mutating stored names.
+  params = { ...params, subjects: params.subjects.map(subject => ({ ...subject, name: String(subject.name ?? "").toUpperCase() })) };
   const selected = reportTemplateId(params.templateId, template);
   if (selected === "bloom" || selected === "crest") return generateMonoReport(params, selected);
   return selected === "classic" ? generateClassicReport(params) : generateBlaqReport(params);
