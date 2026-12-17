@@ -1022,8 +1022,8 @@ export default function StudentDashboard() {
     if (!reportPayload) { toast({ title: "Report unavailable", variant: "destructive" }); return; }
     const params = reportPayload.params;
     try {
-      await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, "blaq");
-      toast({ title: "Report card downloaded" });
+      const result = await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, "blaq");
+      toast({ title: "Report card downloaded", description: result.smallPrint.length ? "This report fits one A4 page, but some text may be below 8 pt." : undefined });
     } catch (error: any) { toast({ title: "Report download failed", description: error?.message || "Try again", variant: "destructive" }); }
   };
 

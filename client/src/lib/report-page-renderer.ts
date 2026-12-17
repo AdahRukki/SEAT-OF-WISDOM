@@ -25,7 +25,7 @@ async function renderPage(params: ReportCardParams, template: ReportTemplateId, 
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText = "position:fixed;left:-10000px;top:0;border:0;width:" + Math.ceil(REPORT_WIDTH_PX) + "px;height:" + Math.ceil(REPORT_HEIGHT_PX) + "px;pointer-events:none";
   const html = generateReportCardHtml({ ...params, logoUrl }, template)
-    .replace(/<link\\b[^>]*>/gi, "");
+    .replace(/<link\b[^>]*>/gi, "");
   try {
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error("Report layout could not be loaded")), 10000);

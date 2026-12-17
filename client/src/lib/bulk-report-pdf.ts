@@ -23,7 +23,7 @@ export async function saveOfficialReportsAsA4Pdf(
   filename: string,
   onProgress?: (completed: number, total: number) => void,
   template: ReportTemplateId = "blaq",
-): Promise<void> {
+): Promise<{ smallPrint: string[] }> {
   if (!reports.length) throw new Error("There are no official reports to download");
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [A4_WIDTH_MM, A4_HEIGHT_MM], compress: true });
   const logos = new Map<string, string>();
@@ -42,4 +42,5 @@ export async function saveOfficialReportsAsA4Pdf(
   }
   if (smallPrint.length) console.warn("Some reports required scaling below the 8 pt target:", smallPrint.join(", "));
   pdf.save(safeFilename(filename) + ".pdf");
+  return { smallPrint };
 }

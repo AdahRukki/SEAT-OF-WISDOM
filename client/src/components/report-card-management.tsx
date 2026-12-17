@@ -1165,7 +1165,8 @@ export function ReportCardManagement({
     if (!previewReport || previewLoading || previewDownloading) return;
     setPreviewDownloading(true);
     try {
-      await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session, undefined, reportTemplateId(previewReport.params.templateId));
+      const result = await saveOfficialReportsAsA4Pdf([previewReport], "Report_" + previewReport.studentName + "_" + previewReport.term + "_" + previewReport.session, undefined, reportTemplateId(previewReport.params.templateId));
+      if (result.smallPrint.length) toast({ title: "Review print readability", description: "This report fits one A4 page, but some text may be below 8 pt." });
     } catch (error: any) {
       toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
     } finally { setPreviewDownloading(false); }
@@ -1213,14 +1214,14 @@ export function ReportCardManagement({
       const periodLabel = periods.size === 1
         ? `${ordered[0].term}_${ordered[0].session}` : "Selected_Terms";
       const filename = `Seat_of_Wisdom_Reports_${classLabel}_${periodLabel}_A4`;
-      await saveOfficialReportsAsA4Pdf(
+      const result = await saveOfficialReportsAsA4Pdf(
         archived, filename,
         (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
         "blaq",
       );
       toast({
         title: "A4 reports downloaded",
-        description: `${archived.length} official reports saved in one PDF, with a separate A4 page for each student.`,
+        description: `${archived.length} official reports saved in one PDF, with a separate A4 page for each student.${result.smallPrint.length ? ` Review ${result.smallPrint.length} scaled report(s) for small text before printing.` : ""}`,
       });
     } catch (error: any) {
       toast({

@@ -40,10 +40,11 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
     setDownloading(true);
     try {
       const params = preview.data.params;
-      await saveOfficialReportsAsA4Pdf([{
+      const result = await saveOfficialReportsAsA4Pdf([{
         reportId: studentId, studentName: params.studentName, className: params.className,
         term: params.term, session: params.session, version: 0, params,
       }], "Draft_Report_" + params.studentName + "_" + params.term + "_" + params.session, undefined, reportTemplateId(params.templateId));
+      if (result.smallPrint.length) toast({ title: "Review print readability", description: "This draft fits one A4 page, but some text may be below 8 pt." });
     } catch (error: any) {
       toast({ title: "PDF download failed", description: error?.message || "Try again", variant: "destructive" });
     } finally { setDownloading(false); }
