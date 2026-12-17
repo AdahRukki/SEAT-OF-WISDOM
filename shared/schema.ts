@@ -15,6 +15,7 @@ import {
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { relations } from "drizzle-orm";
+import { lagosPaymentDateKey } from "./payment-input";
 
 // Settings table (for global academy configuration)
 export const settings = pgTable("settings", {
@@ -1491,7 +1492,8 @@ const feePaymentDateSchema = z
   .refine((value) => {
     const parsed = new Date(`${value}T00:00:00Z`);
     return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
-  }, "Payment date is invalid");
+  }, "Payment date is invalid")
+  .refine(value => value <= lagosPaymentDateKey(), "Payment date cannot be in the future");
 
 export const recordFeePaymentSchema = z.object({
   studentId: z.string().min(1, "Student is required"),

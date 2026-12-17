@@ -17,6 +17,7 @@ import { SCORE_FIELDS, isRecordedScore, completionPercent } from "../shared/scor
 import { progressCount, countRecordedStudents, validRecordedAttendance, validRecordedRating, type AssessmentProgressReport } from "../shared/assessment-progress";
 import { issueStudentReceipts, ReceiptError } from "./payment-receipts";
 import { recordPaymentBatch, PaymentBatchError } from "./payment-batch";
+import { toPaymentCents } from "../shared/payment-input";
 import { getLedgerPayments } from "./ledger-payments";
 import { firstPaymentStudents, inConfirmationRange } from "@shared/ledger-payments";
 import type { Express } from "express";
@@ -6481,6 +6482,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Legacy queued single/multi payments still use these routes. Apply the same
+  // historical charge and confirmed/pending tuition checks as the grouped form.
+  // The new grouped-payment route additionally serializes student writes.
+  const assertLegacyTuitionOutstanding = async (schoolId: string, term: string, session: string, purpose: string, entries: {studentId: string; amount: number}[]) => {
+    const feeTypes = await storage.getFeeTypes(schoolId);
+    if (!feeTypes.some(ft => ft.isTuition && ft.name === purpose)) return;
+    const ledger = await storage.getStudentPaymentLedger(schoolId, undefined, term, session);
+    const requested = new Map<string, number>();
+    for (const entry of entries) requested.set(entry.studentId, (requested.get(entry.studentId) || 0) + toPaymentCents(entry.amount));
+    const pending = await db.execute(sql`
+      SELECT student_id, COALESCE(SUM(amount),0) AS amount FROM (
+        SELECT p.student_id,p.amount FROM fee_payment_records p WHERE p.school_id=${schoolId} AND p.term=${term} AND p.session=${session} AND p.status IN ('recorded','confirmed') AND p.student_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM fee_types ft WHERE ft.school_id=p.school_id AND ft.is_tuition=true AND ft.name=p.purpose)
+        UNION ALL SELECT ss.student_id,ss.amount FROM fee_payment_student_splits ss JOIN fee_payment_records p ON p.id=ss.payment_record_id WHERE p.school_id=${schoolId} AND p.term=${term} AND p.session=${session} AND p.status IN ('recorded','confirmed')
+          AND EXISTS (SELECT 1 FROM fee_types ft WHERE ft.school_id=p.school_id AND ft.is_tuition=true AND ft.name=COALESCE(ss.purpose,p.purpose))
+      ) payments GROUP BY student_id`);
+    const paid = new Map((pending.rows as any[]).map(row => [String(row.student_id), toPaymentCents(Number(row.amount))]));
+    for (const [studentId, amount] of requested) {
+      const charge = ledger.entries.find(entry => entry.studentDbId === studentId);
+      if (!charge?.tuitionKnown) throw new PaymentBatchError("Tuition is not verified for this student and period.", 409);
+      const due = Math.max(0, toPaymentCents(charge.tuitionAssigned) - (paid.get(studentId) || 0));
+      if (amount > due) throw new PaymentBatchError(`Tuition exceeds the remaining balance of ₦${(due / 100).toLocaleString()}. Pending payments are included.`, 409);
+    }
+  };
+
   // Record a new fee payment (bursar, sub-admin, or admin)
   app.post("/api/payments/record", authenticate, requireBursarOrAdmin, async (req: Request, res: Response) => {
     const user = (req as any).user;
@@ -6519,6 +6545,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if ((user.role === 'sub-admin' || user.role === 'bursar') && user.schoolId && schoolId !== user.schoolId) {
         return res.status(403).json({ error: "You can only record payments for your school's students" });
       }
+
+      if (!schoolId) return res.status(400).json({error:"Student is not assigned to a school"});
+      await assertLegacyTuitionOutstanding(schoolId, validatedData.term, validatedData.session, validatedData.purpose, [{studentId:validatedData.studentId, amount:validatedData.amount}]);
 
       // Create the payment record
       let paymentRecord;
@@ -6570,6 +6599,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(paymentRecord);
     } catch (error: any) {
       console.error("[POST /api/payments/record] Error:", error);
+      if (error instanceof PaymentBatchError) return res.status(error.status).json({error:error.message});
       if (error.name === "ZodError") {
         return res.status(400).json({ error: "Invalid payment data", details: error.errors });
       }
@@ -6601,12 +6631,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      // Validate split amounts sum to total (within 1 penny tolerance)
-      const splitSum = entries.reduce((acc, e) => acc + e.amount, 0);
-      if (Math.abs(splitSum - amount) > 0.01) {
+      // Compare integer cents rather than floating point totals.
+      const splitSum = entries.reduce((acc, e) => acc + toPaymentCents(e.amount), 0) / 100;
+      if (toPaymentCents(splitSum) !== toPaymentCents(amount)) {
         return res.status(400).json({ error: `Split amounts (₦${splitSum.toLocaleString()}) must equal total amount (₦${amount.toLocaleString()})` });
       }
 
+      if (new Set(entries.map(entry => entry.studentId)).size !== entries.length) return res.status(400).json({error:"A student cannot appear more than once in the same legacy payment"});
       // Validate all student IDs belong to the specified school
       for (const entry of entries) {
         const student = await storage.getStudent(entry.studentId);
@@ -6619,6 +6650,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
+      await assertLegacyTuitionOutstanding(schoolId, term, session, purpose, entries);
       let paymentRecord;
       try {
         paymentRecord = await storage.createFeePaymentWithSplits(
@@ -6667,6 +6699,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(paymentRecord);
     } catch (error: any) {
       console.error("[POST /api/payments/records/multi] Error:", error);
+      if (error instanceof PaymentBatchError) return res.status(error.status).json({error:error.message});
       if (error.name === "ZodError") {
         return res.status(400).json({ error: "Invalid payment data", details: error.errors });
       }

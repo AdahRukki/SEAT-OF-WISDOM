@@ -83,6 +83,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { recordFeePaymentSchema, type FeePaymentRecordWithDetails, type FeePaymentStudentSplit, type FeeType } from "@shared/schema";
+import { lagosPaymentDateKey, isValidPaymentAmount, toPaymentCents } from "@shared/payment-input";
 
 type RecordPaymentForm = z.infer<typeof recordFeePaymentSchema>;
 
@@ -389,7 +390,7 @@ export function PaymentRecording({
     resolver: zodResolver(commonFieldsSchema),
     defaultValues: {
       paymentMethod: "transfer",
-      paymentDate: new Date().toISOString().split("T")[0],
+      paymentDate: lagosPaymentDateKey(),
       depositorName: "",
       reference: "",
       term: currentTerm || "",
@@ -502,15 +503,15 @@ export function PaymentRecording({
     if(!requested) return [];
     const bal=tuitionBalanceMap.get(student.id);
     const name=formatStudentName(student.user || student);
-    if(balancesLoading) return [`Checking tuition for ${name}…`];
+    if(!entryTerm || !entrySession || balancesLoading) return [`Checking tuition for ${name}…`];
     if(balancesError || !bal?.known) return [`Tuition for ${name} is not verified. ${bal?.reason || "Check the term and tuition settings."}`];
-    return requested > bal.due ? [`${name}: ₦${(requested-bal.due).toLocaleString()} above available tuition. Pending payments are included. Reduce tuition and add another purpose.`] : [];
+    return toPaymentCents(requested) > toPaymentCents(bal.due) ? [`${name}: ₦${(requested-bal.due).toLocaleString()} above available tuition. Pending payments are included. Reduce tuition and add another purpose.`] : [];
   });
 
   const onSubmit = async (commonData: CommonFields) => {
     if(submissionLock.current) return;
-    const invalid=paymentRows.some(row=>!row.purpose||!selectedEntries.some(e=>e.student.id===row.studentId)||!Number.isFinite(row.amount)||row.amount<=0||Number(row.amount.toFixed(2))!==row.amount);
-    if(!schoolId || !studentCount || invalid || !paymentRows.length || amountReceived<=0 || tuitionWarnings.length || Math.round(amountReceived*100)!==Math.round(paymentTotal*100)) {
+    const invalid=!entryTerm || !entrySession || paymentRows.some(row=>!row.purpose||!selectedEntries.some(e=>e.student.id===row.studentId)||!isValidPaymentAmount(row.amount));
+    if(!schoolId || !studentCount || invalid || !paymentRows.length || !isValidPaymentAmount(amountReceived) || tuitionWarnings.length || toPaymentCents(amountReceived)!==toPaymentCents(paymentTotal)) {
       toast({title:'Check payment details',description:tuitionWarnings[0] || 'Enter a purpose and amount for every payment. The breakdown must equal the amount received.',variant:'destructive'});return;
     }
     submissionLock.current=true;setIsSubmitting(true);
@@ -609,7 +610,7 @@ export function PaymentRecording({
     setClassFilter("all");
     form.reset({
       paymentMethod: "transfer",
-      paymentDate: new Date().toISOString().split("T")[0],
+      paymentDate: lagosPaymentDateKey(),
       depositorName: "",
       reference: "",
       term: currentTerm || "",
@@ -770,7 +771,7 @@ export function PaymentRecording({
                 <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
 
                   <p className="text-sm text-muted-foreground">{entryTerm} · {entrySession}</p>
-                  <label className="block text-sm font-medium">Amount received (₦)<Input className="mt-1 min-h-11" type="number" min="0.01" step="0.01" value={amountReceived||''} onChange={e=>setAmountReceived(Number(e.target.value))}/></label>
+                  <label className="block text-sm font-medium">Amount received (₦)<Input className="mt-1 min-h-11" type="number" min="0.01" max="9999999999.99" step="0.01" inputMode="decimal" value={amountReceived||''} onChange={e=>setAmountReceived(Number(e.target.value))}/></label>
                   {/* Term & Session are auto-filled from currently active academic info */}
 
                   {/* Payment Details */}
@@ -805,7 +806,7 @@ export function PaymentRecording({
                         <FormItem>
                           <FormLabel>Payment Date</FormLabel>
                           <FormControl>
-                            <Input type="date" {...field} />
+                            <Input type="date" max={lagosPaymentDateKey()} {...field} />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -905,7 +906,7 @@ export function PaymentRecording({
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           <label className="min-w-0 text-xs">Purpose<select className="mt-1 min-h-11 w-full rounded-md border bg-background p-2 text-sm" value={row.purpose} onChange={e=>setAdditionalPayments(prev=>prev.map(p=>p.id===row.id?{...p,purpose:e.target.value}:p))}><option value="">Select purpose</option>{feeTypesData.filter(ft=>ft.isActive).map(ft=><option key={ft.id} value={ft.name}>{ft.name}</option>)}<option value="Other">Other — describe</option></select></label>
-                          <label className="min-w-0 text-xs">Amount (₦)<Input aria-label={`Amount for allocation ${index+1}`} className="mt-1 min-h-11" type="number" min="0.01" step="0.01" value={row.amount||''} onChange={e=>setAdditionalPayments(prev=>prev.map(p=>p.id===row.id?{...p,amount:Number(e.target.value)}:p))}/></label>
+                          <label className="min-w-0 text-xs">Amount (₦)<Input aria-label={`Amount for allocation ${index+1}`} className="mt-1 min-h-11" type="number" min="0.01" max="9999999999.99" step="0.01" inputMode="decimal" value={row.amount||''} onChange={e=>setAdditionalPayments(prev=>prev.map(p=>p.id===row.id?{...p,amount:Number(e.target.value)}:p))}/></label>
                         </div>
                         {row.purpose==='Other'&&<Input aria-label="Describe payment purpose" placeholder="Describe the purpose" maxLength={100} value={row.customPurpose} onChange={e=>setAdditionalPayments(prev=>prev.map(p=>p.id===row.id?{...p,customPurpose:e.target.value}:p))}/>}
                         {feeTypesData.some(ft=>ft.isTuition&&ft.name===row.purpose)&&<p className="text-xs text-muted-foreground">{balancesLoading?'Checking tuition…':balance?.known?`Available tuition: ₦${balance.due.toLocaleString()} (pending payments included)`:'Tuition not verified for this period'}</p>}
@@ -949,7 +950,7 @@ export function PaymentRecording({
                   </details>
                   {tuitionWarnings.map(message=><p key={message} role="alert" className="text-sm text-destructive">{message}</p>)}
                   <div className="sticky bottom-0 z-10 bg-background border-t pt-3 pb-2 space-y-2">
-                    <div className="flex flex-wrap justify-between gap-1 text-sm" aria-live="polite"><span>Allocated: <strong>₦{paymentTotal.toLocaleString()}</strong></span><span className={Math.round(amountReceived*100)===Math.round(paymentTotal*100)?'text-green-700':'text-amber-700'}>{paymentTotal>amountReceived?'Over by':'Remaining'}: ₦{Math.abs(Math.round((amountReceived-paymentTotal)*100)/100).toLocaleString()}</span></div>
+                    <div className="flex flex-wrap justify-between gap-1 text-sm" aria-live="polite"><span>Allocated: <strong>₦{paymentTotal.toLocaleString()}</strong></span><span className={toPaymentCents(amountReceived)===toPaymentCents(paymentTotal)?'text-green-700':'text-amber-700'}>{paymentTotal>amountReceived?'Over by':'Remaining'}: ₦{Math.abs(Math.round((amountReceived-paymentTotal)*100)/100).toLocaleString()}</span></div>
                     <p className="text-xs text-muted-foreground">Tuition ₦{tuitionTotal.toLocaleString()} · Other ₦{(Math.round((paymentTotal-tuitionTotal)*100)/100).toLocaleString()}</p>
                     <div className="flex gap-2">
                     <Button
@@ -964,7 +965,7 @@ export function PaymentRecording({
                     <Button
                       type="submit"
                       className="flex-1"
-                      disabled={isSubmitting || paymentRows.length === 0 || tuitionWarnings.length>0 || amountReceived<=0 || Math.round(amountReceived*100)!==Math.round(paymentTotal*100)}
+                      disabled={isSubmitting || paymentRows.length === 0 || tuitionWarnings.length>0 || !isValidPaymentAmount(amountReceived) || toPaymentCents(amountReceived)!==toPaymentCents(paymentTotal)}
                     >
                       {isSubmitting ? (
                         <>
