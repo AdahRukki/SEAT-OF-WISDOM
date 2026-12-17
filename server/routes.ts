@@ -24,6 +24,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage, AttendanceTotalConflict } from "./storage";
 import { attendanceTotalKey, readAttendanceTotal, validAttendancePeriod, validTotalSchoolDays } from "../shared/attendance-total";
+import { nextTermDateKey, readNextTermDate, validNextTermDate } from "../shared/next-term-date";
 import { emailService } from "./email";
 import multer from "multer";
 import * as XLSX from "xlsx";
@@ -5096,6 +5097,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
   };
 
   // Academy-wide total school days, stored by academic period in existing settings.
+  // The next-term date is a calendar setting, not a publish action.
+  app.get("/api/admin/next-term-date", authenticate, async (req, res) => {
+    const actor = (req as any).user;
+    if (actor.role !== "admin" && (actor.role !== "sub-admin" || !hasPermission(actor.role, actor.permissions, "tab_reports"))) return res.status(403).json({error:"Report access required"});
+    const { term, session } = req.query;
+    if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term, session)) return res.status(400).json({error:"Select a valid term and session"});
+    try {
+      const setting = await storage.getSetting(nextTermDateKey(term, session));
+      res.set("Cache-Control", "no-store");
+      return res.json({date:readNextTermDate(setting?.value)});
+    } catch(error) { console.error("Read next term date",error); return res.status(500).json({error:"Could not load next term date"}); }
+  });
+  app.put("/api/admin/next-term-date", authenticate, requireMainAdmin, async (req, res) => {
+    const { term, session, date } = req.body ?? {};
+    if (typeof term !== "string" || typeof session !== "string" || !validAttendancePeriod(term, session) || !validNextTermDate(date)) return res.status(400).json({error:"Select a valid term, session and date"});
+    try {
+      await storage.setSetting(nextTermDateKey(term, session), date);
+      await logActivity(req, { action:"set_next_term_date", entityType:"school", schoolId:null, newData:{term,session,date} });
+      return res.json({date});
+    } catch(error) { console.error("Save next term date",error); return res.status(500).json({error:"Could not confirm next term date"}); }
+  });
+
   app.get("/api/admin/attendance/total-days", authenticate, async (req, res) => {
     const actor = (req as any).user;
     if (actor.role !== "admin" && actor.role !== "sub-admin" &&
@@ -6338,10 +6361,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
 
     try {
-      const nextTermDate = new Date(nextTermResumes);
+      const setting = await storage.getSetting(nextTermDateKey(term, session));
+      const effectiveDate = readNextTermDate(setting?.value) ?? nextTermResumes;
+      if (!validNextTermDate(effectiveDate)) return res.status(400).json({error:"Invalid next term resumption date"});
+      const nextTermDate = new Date(effectiveDate + "T00:00:00Z");
       await storage.publishScores(classId, term, session, user.id, nextTermDate);
       const cls = await storage.getClassById(classId);
-      await logActivity(req, { action: 'publish_scores', entityType: 'assessment', schoolId: cls?.schoolId ?? null, newData: { classId, term, session, nextTermResumes } });
+      await logActivity(req, { action: 'publish_scores', entityType: 'assessment', schoolId: cls?.schoolId ?? null, newData: { classId, term, session, nextTermResumes: effectiveDate } });
       res.json({ success: true, message: "Scores published successfully" });
     } catch (error) {
       console.error("Error publishing scores:", error);

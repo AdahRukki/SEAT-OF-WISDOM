@@ -1,3 +1,4 @@
+import { nextTermDateKey, readNextTermDate } from "@shared/next-term-date";
 import { SECTION_REPORT_TEMPLATE_KEY, readSectionReportTemplates, templateForReportClass, type ReportTemplateId } from "@shared/report-templates";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "./db";
@@ -28,6 +29,8 @@ export async function buildIssuedReport(params: {
 }, options: { preview?: boolean; legacy?: boolean; templateId?: ReportTemplateId } = {}): Promise<IssuedReportPayload> {
   const { studentId, classId, term, session } = params;
   const publication = await storage.getPublishedScoreInfo(classId, term, session);
+  // Old unarchived reports retain their published date; new drafts and issues use the shared calendar.
+  const calendarDate = options.legacy ? null : readNextTermDate((await storage.getSetting(nextTermDateKey(term, session)))?.value);
   if (!publication && !options.preview) throw new ReportIssueError("Publish the class scores before issuing a report");
   const validation = await storage.validateReportCardData(studentId, classId, term, session);
   if (!options.preview && !validation.hasAllScores) throw new ReportIssueError(
@@ -204,7 +207,7 @@ export async function buildIssuedReport(params: {
       gender: identity.student.gender || "N/A",
       ageDisplay: age == null ? "N/A" : age + " yrs",
       term, session,
-      nextTermDate: publication?.nextTermResumes ? new Date(publication.nextTermResumes).toISOString() : null,
+      nextTermDate: calendarDate ? calendarDate + "T00:00:00.000Z" : publication?.nextTermResumes ? new Date(publication.nextTermResumes).toISOString() : null,
       logoUrl: identity.school?.logoUrl || null,
       schoolAddress: identity.school?.address || null,
       studentPhotoUrl: identity.student.profileImage || null,

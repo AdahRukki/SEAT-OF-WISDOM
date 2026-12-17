@@ -12,6 +12,7 @@ import { GENERAL_SCHOOL_PATH, SCHOOL_SELECTION_PATH, schoolManagementPath } from
 import type { School } from '@shared/schema';
 import GeneralSchoolAnalytics from '@/components/analytics/general-school-analytics';
 import { AcademyAttendanceTotal } from '@/components/academy-attendance-total';
+import { AcademyNextTermDate } from '@/components/academy-next-term-date';
 import { AcademyAssessmentProgress } from '@/components/academy-assessment-progress';
 import { AcademyHomeSummary } from '@/components/academy-home-summary';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
@@ -67,6 +68,7 @@ function ManagementHome({ selectionOnly }: { selectionOnly: boolean }) {
         <p className="text-sm text-muted-foreground">{selectionOnly ? 'Choose the school you want to manage.' : 'General School — All Schools'}</p>
       </div>
       {!selectionOnly && view === 'home' && user && <AcademyHomeSummary userId={user.id} />}
+      {!selectionOnly && view === 'home' && <AcademyNextTermDate schools={schools} />}
       {!selectionOnly && view === 'attendance' && <AcademyAttendanceTotal schools={schools} />}
       {!selectionOnly && view === 'progress' && user && <AcademyAssessmentProgress schools={schools} userId={user.id} standalone />}
       {!selectionOnly && view === 'reports' && user && <GeneralSchoolAnalytics userId={user.id} />}

@@ -3,6 +3,9 @@ import { useReportTemplate, SECTION_REPORT_TEMPLATE_QUERY } from "@/lib/use-repo
 import { RequestError } from "@/components/request-error";
 import { formatStudentName, matchesStudentDisplayNameOrId } from "@shared/student-name";
 import { compareStudentIdNumbers } from "@shared/student-id-order";
+import { validAttendancePeriod } from "@shared/attendance-total";
+import { validNextTermDate } from "@shared/next-term-date";
+import { Link } from "wouter";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -53,12 +56,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Calendar as DatePicker } from "@/components/ui/calendar";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { format } from "date-fns";
 import {
   FileText,
@@ -71,7 +68,6 @@ import {
   School,
   ArrowRight,
   RefreshCw,
-  CalendarDays,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -417,9 +413,13 @@ export function ReportCardManagement({
   const [isAllStudentsValidated, setIsAllStudentsValidated] = useState(false);
   const [showResumptionDateDialog, setShowResumptionDateDialog] =
     useState(false);
-  const [resumptionDate, setResumptionDate] = useState<Date | undefined>(
-    undefined,
-  );
+  const nextTermDate = useQuery<{date:string|null}>({
+    queryKey:["/api/admin/next-term-date",selectedTerm,selectedSession],
+    queryFn:()=>apiRequest("/api/admin/next-term-date?"+new URLSearchParams({term:selectedTerm,session:selectedSession})),
+    enabled: validAttendancePeriod(selectedTerm,selectedSession),
+    staleTime:0,
+  });
+  const generationLock = useRef(false);
   const [isGeneratingReports, setIsGeneratingReports] = useState(false);
 
   // Task #198: explicit promotion step state — set after third-term generation
@@ -562,16 +562,8 @@ export function ReportCardManagement({
 
   // Generate all report cards for the entire school with date selection
   const handleGenerateAllReports = async () => {
-    // Validate date is set
-    if (!resumptionDate) {
-      toast({
-        title: "Date Required",
-        description: "Please select the next term resumption date before generating reports.",
-        variant: "destructive",
-      });
-      return;
-    }
-
+    if (user?.role !== "admin" || generationLock.current) return;
+    generationLock.current = true;
     setIsGeneratingReports(true);
     setShowResumptionDateDialog(false);
     setSkippedStudents([]);
@@ -585,13 +577,24 @@ export function ReportCardManagement({
       const isThirdTerm = currentTerm === "Third Term";
       if (!activeSchoolId || !currentTerm || !currentSession) throw new Error("Select a school and academic period.");
       const period = { schoolId: activeSchoolId, term: currentTerm, session: currentSession };
-      const resumptionDateStr = format(resumptionDate, "PPP");
+      const dateResult = await nextTermDate.refetch();
+      const resumptionDateStr = dateResult.data?.date;
+      if (dateResult.isError || !validNextTermDate(resumptionDateStr)) throw new Error("Set the Next Term Begins date in General School before generating reports.");
+
+      // Always validate the selected school and period immediately before generation.
+      // Do not use potentially stale class-level validation from React state.
+      const fresh = await schoolValidateMutation.mutateAsync(period);
+      const freshClasses = fresh.classes as typeof schoolValidationResults;
+      const freshStudents = fresh.studentResults as Record<string, ValidationResult>;
+      setSchoolValidationResults(freshClasses);
+      setValidationResults(freshStudents);
+      setIsAllStudentsValidated(fresh.summary.totalStudents > 0 && fresh.summary.readyStudents === fresh.summary.totalStudents);
 
       // Split students into validated and skipped groups
       const validatedStudentIds = new Set<string>();
       const newSkippedStudents: SkippedStudent[] = [];
 
-      Object.entries(validationResults).forEach(([studentId, validation]) => {
+      Object.entries(freshStudents).forEach(([studentId, validation]) => {
         if (validation.hasAllScores) {
           validatedStudentIds.add(studentId);
         }
@@ -609,8 +612,8 @@ export function ReportCardManagement({
       let generatedCount = 0;
 
       // Publish scores and generate reports for validated students only
-      for (const classId in schoolValidationResults) {
-        const classResult = schoolValidationResults[classId];
+      for (const classId in freshClasses) {
+        const classResult = freshClasses[classId];
 
         // Get students for this class. If the one-time bulk promotion already ran
         // for the session being generated, students have MOVED to their next classes,
@@ -629,10 +632,9 @@ export function ReportCardManagement({
         // report generation but must NOT be added to skippedStudents — they still need
         // to be promoted/graduated. Only add to skipped when the class has some validated
         // students (i.e. the class participates in report generation this term).
-        const classParticipatesInReports = classResult.validatedStudents > 0;
         for (const student of classStudents) {
-          if (!validatedStudentIds.has(student.id) && classParticipatesInReports) {
-            const validation = validationResults[student.id];
+          if (!validatedStudentIds.has(student.id)) {
+            const validation = freshStudents[student.id];
             newSkippedStudents.push({
               studentId: student.id,
               studentName: formatStudentName(student.user),
@@ -655,7 +657,7 @@ export function ReportCardManagement({
                 classId: classId,
                 term: currentTerm,
                 session: currentSession,
-                nextTermResumes: format(resumptionDate, 'yyyy-MM-dd')
+                nextTermResumes: resumptionDateStr
               }
             });
           } catch (publishError) {
@@ -704,7 +706,8 @@ export function ReportCardManagement({
       if (generatedCount > 0 && academicInfo?.currentTerm === currentTerm &&
           academicInfo?.currentSession === currentSession) {
         if (isThirdTerm) {
-          setPendingSkippedIds(new Set(newSkippedStudents.map((s) => s.studentId)));
+          // Preserve the existing promotion policy for classes with no report-ready students.
+          setPendingSkippedIds(new Set(newSkippedStudents.filter(s => freshClasses[s.classId]?.validatedStudents > 0).map(s => s.studentId)));
           setPromotionPeriod(period);
           setShowPromotionPrompt(true);
         } else {
@@ -716,10 +719,11 @@ export function ReportCardManagement({
       toast({
         title: "Process Failed",
         description:
-          "Failed to complete report generation.",
+          error instanceof Error ? error.message : "Failed to complete report generation.",
         variant: "destructive",
       });
     } finally {
+      generationLock.current = false;
       setIsGeneratingReports(false);
     }
   };
@@ -953,7 +957,7 @@ export function ReportCardManagement({
     try {
       const currentTerm = selectedTerm || academicInfo?.currentTerm;
       const currentSession = selectedSession || academicInfo?.currentSession;
-      const resumptionDateStr = resumptionDate ? format(resumptionDate, "PPP") : undefined;
+      const resumptionDateStr = nextTermDate.data?.date || undefined;
 
       await createReportMutation.mutateAsync({
         studentId: skipped.studentId,
@@ -1284,6 +1288,7 @@ export function ReportCardManagement({
             <p className="text-xs text-muted-foreground">New reports automatically use their section's saved design. Previously issued reports retain their original saved template.</p>
           </>}
       </div>
+      <div className="rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2" data-testid="report-next-term-date"><div><p className="text-sm font-semibold">Next Term Begins</p><p className="text-sm text-muted-foreground">{nextTermDate.isError ? "Could not load date" : nextTermDate.data?.date || "No shared date set for this reporting period"}</p></div>{user?.role === "admin" && <Button size="sm" variant="outline" asChild><Link href="/admin/general">Set date in General School</Link></Button>}</div>
       {selectedClass && studentsError && <RequestError message="Report card student list could not be loaded." retry={() => void retryStudents()} />}
       <Dialog open={!!previewReport} onOpenChange={open => { if (!open) closeReportPreview(); }}>
         <DialogContent className={previewFocused
@@ -1391,45 +1396,12 @@ export function ReportCardManagement({
 
       <Dialog open={showResumptionDateDialog} onOpenChange={setShowResumptionDateDialog}>
         <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Select Next Term Resumption Date</DialogTitle>
-            <DialogDescription>
-              Choose the date when the next term will resume. This will be
-              included in the report cards.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col gap-4 py-4">
-            <Popover>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  className={`w-full justify-start text-left font-normal ${!resumptionDate && "text-muted-foreground"}`}
-                >
-                  <CalendarDays className="mr-2 h-4 w-4" />
-                  {resumptionDate ? format(resumptionDate, "PPP") : "Pick a date"}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-0">
-                <DatePicker
-                  mode="single"
-                  selected={resumptionDate}
-                  onSelect={setResumptionDate}
-                  initialFocus
-                />
-              </PopoverContent>
-            </Popover>
-          </div>
+          <DialogHeader><DialogTitle>Generate School Report Cards</DialogTitle>
+            <DialogDescription>Automatically check the selected school and reporting period, generate ready reports, and list incomplete records. This publishes eligible results. The existing term advancement rules still apply.</DialogDescription></DialogHeader>
+          <p className="text-sm">Next term begins: <strong>{nextTermDate.data?.date || "Not configured"}</strong></p>
           <DialogFooter className="flex gap-2">
-            <Button variant="outline" onClick={() => setShowResumptionDateDialog(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={handleGenerateAllReports}
-              disabled={!resumptionDate}
-              className="bg-green-600 hover:bg-green-700"
-            >
-              Generate Reports
-            </Button>
+            <Button variant="outline" onClick={()=>setShowResumptionDateDialog(false)}>Cancel</Button>
+            <Button onClick={()=>void handleGenerateAllReports()} disabled={!nextTermDate.data?.date || isGeneratingReports}>Validate &amp; Generate</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1559,7 +1531,7 @@ export function ReportCardManagement({
                 Report Card Management
               </CardTitle>
               <CardDescription className="text-xs">
-                Select context → Validate → Generate report cards
+                Select a reporting period → Generate reports (validation is automatic)
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1576,7 +1548,7 @@ export function ReportCardManagement({
               canEditPrincipal={user?.role === "admin"}
               onSaved={() => {
                 // A changed remark may change report readiness. Discard prior
-                // validation results and require a fresh Validate action.
+                // validation results; generation always runs a fresh check.
                 setValidationResults({});
                 setSchoolValidationResults({});
                 setIsAllStudentsValidated(false);
@@ -1613,17 +1585,13 @@ export function ReportCardManagement({
 
               <Button
                 onClick={() => setShowResumptionDateDialog(true)}
-                disabled={
-                  Object.keys(schoolValidationResults).length === 0 ||
-                  (selectedTerm !== "Third Term" && !Object.values(validationResults).some((v) => v.hasAllScores)) ||
-                  isGeneratingReports
-                }
+                disabled={user?.role !== "admin" || !activeSchoolId || !selectedTerm || !selectedSession || !nextTermDate.data?.date || nextTermDate.isError || isValidating || isGeneratingReports}
                 size="sm"
                 className="h-8 text-xs bg-green-600 hover:bg-green-700 text-white disabled:opacity-50"
                 data-testid="button-generate-all-reports"
               >
                 <BookOpen className="w-3.5 h-3.5 mr-1.5" />
-                {isGeneratingReports ? "Generating…" : "Generate All Report Cards"}
+                {isGeneratingReports ? "Validating & generating…" : "Generate All Report Cards"}
               </Button>
             </div>
 
@@ -1831,7 +1799,7 @@ export function ReportCardManagement({
                                       <div className="flex flex-wrap gap-x-3 mt-0.5">
                                         {skipped.missingSubjects.length > 0 && (
                                           <span className="text-[11px] text-red-600">
-                                            Missing scores: {skipped.missingSubjects.slice(0, 3).join(", ")}{skipped.missingSubjects.length > 3 ? ` +${skipped.missingSubjects.length - 3}` : ""}
+                                            Missing records: {skipped.missingSubjects.slice(0, 3).join(", ")}{skipped.missingSubjects.length > 3 ? ` +${skipped.missingSubjects.length - 3}` : ""}
                                           </span>
                                         )}
                                         {!skipped.hasAttendance && (
@@ -1851,7 +1819,7 @@ export function ReportCardManagement({
                                             {!indivResult.hasAllScores && indivResult.missingSubjects.length > 0 && (
                                               <p className="text-[11px] text-red-600 flex items-center gap-1">
                                                 <AlertTriangle className="w-3 h-3 shrink-0" />
-                                                Missing scores: {indivResult.missingSubjects.join(", ")}
+                                                Missing records: {indivResult.missingSubjects.join(", ")}
                                               </p>
                                             )}
                                             {!indivResult.hasAllScores && indivResult.missingSubjects.length === 0 && (
