@@ -17,3 +17,19 @@ test('legacy zeros and blanks do not inflate progress; explicit zero counts', ()
   assert.equal(completionPercent(300,300),100);
   assert.equal(completionPercent(0,0),0);
 });
+
+
+test('subject picker reuses the saved score component breakdown and handles empty rosters', async () => {
+  const { readFileSync } = await import('node:fs');
+  const dashboard = readFileSync('client/src/pages/admin-dashboard.tsx', 'utf8');
+  const routes = readFileSync('server/routes.ts', 'utf8');
+  assert.ok(routes.includes('subjects: subjectsProgress'));
+  assert.ok(routes.includes('percent: completionPercent(saved, expected)'));
+  assert.ok(dashboard.includes('classScoreProgress?.subjects'));
+  assert.ok(dashboard.includes('subjectProgressLabel(subject.id)'));
+  assert.ok(dashboard.includes('subjectProgressLabel(scoresSubjectId)'));
+  assert.ok(dashboard.includes('progress.expectedRecords > 0'));
+  assert.ok(dashboard.includes("invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] })"));
+  assert.equal(completionPercent(45, 60), 75);
+  assert.equal(completionPercent(60, 60), 100);
+});

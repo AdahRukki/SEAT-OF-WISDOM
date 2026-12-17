@@ -1520,6 +1520,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     expectedRecords: number;
     savedRecords: number;
     percent: number;
+    subjects: Array<{ subjectId: string; percent: number; expectedRecords: number; savedRecords: number }>;
   };
   const { data: classScoreProgress, isLoading: isClassScoreProgressLoading, isError: classScoreProgressError } =
     useQuery<ClassScoreProgress>({
@@ -1529,6 +1530,17 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       refetchInterval: 15000, // Include records saved by another teacher/admin.
       refetchOnWindowFocus: true,
     });
+  // Reuse the server's existing subject breakdown: no extra per-subject
+  // requests or separate completion calculation.
+  const subjectPickerProgress = new Map(
+    (classScoreProgress?.subjects ?? []).map(subject => [subject.subjectId, subject]),
+  );
+  const subjectProgressLabel = (subjectId: string) => {
+    if (classScoreProgressError) return "—";
+    const progress = subjectPickerProgress.get(subjectId);
+    if (!progress) return isClassScoreProgressLoading ? "…" : "—";
+    return progress.expectedRecords > 0 ? `${progress.percent}%` : "N/A";
+  };
   // Percentages for every class in the Scores dropdown use the same
   // backend calculation as the green bar for the selected class.
   type ClassPickerProgressResponse = {
@@ -5322,13 +5334,23 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         });
                       }
                     }} disabled={!scoresClassId}>
-                      <SelectTrigger className="h-9 text-sm">
-                        <SelectValue placeholder={scoresClassId ? "Select subject" : "Select class first"} />
+                      <SelectTrigger className="h-9 text-sm min-w-0" data-testid="scores-subject-picker">
+                        <SelectValue placeholder={scoresClassId ? "Select subject" : "Select class first"}>
+                          {classSubjects.find(subject => subject.id === scoresSubjectId) && (
+                            <span className="flex min-w-0 w-full items-center justify-between gap-2">
+                              <span className="truncate">{classSubjects.find(subject => subject.id === scoresSubjectId)?.name.toUpperCase()}</span>
+                              <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400" data-testid="selected-subject-percentage">{subjectProgressLabel(scoresSubjectId)}</span>
+                            </span>
+                          )}
+                        </SelectValue>
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent className="max-w-[calc(100vw-2rem)]">
                         {classSubjects.map((subject) => (
-                          <SelectItem key={subject.id} value={subject.id}>
-                            {subject.name.toUpperCase()}{subject.isOptional ? " (OPTIONAL)" : ""}
+                          <SelectItem key={subject.id} value={subject.id} textValue={subject.name.toUpperCase()}>
+                            <span className="flex w-full min-w-[140px] items-center justify-between gap-3 pr-3">
+                              <span className="whitespace-normal break-words">{subject.name.toUpperCase()}{subject.isOptional ? " (OPTIONAL)" : ""}</span>
+                              <span className="shrink-0 text-xs font-semibold tabular-nums text-green-700 dark:text-green-400" data-testid={`subject-progress-${subject.id}`}>{subjectProgressLabel(subject.id)}</span>
+                            </span>
                           </SelectItem>
                         ))}
                       </SelectContent>
