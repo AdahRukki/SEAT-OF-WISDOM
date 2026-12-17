@@ -16,3 +16,10 @@ export function matchesStudentNameOrId(person: Parameters<typeof formatStudentNa
   const id = normalize(studentId || "");
   return words.every(word => name.includes(word) || id.includes(word));
 }
+
+/** Search an already-formatted student name or public student ID, in any token order. */
+export function matchesStudentDisplayNameOrId(name: string, displayId: string | null | undefined, query: string): boolean {
+  const normalize = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const searchable = normalize(name + " " + (displayId || ""));
+  return normalize(query).split(/\s+/).filter(Boolean).every(word => searchable.includes(word));
+}

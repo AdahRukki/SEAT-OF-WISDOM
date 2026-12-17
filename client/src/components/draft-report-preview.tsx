@@ -1,5 +1,8 @@
 import { useRef, useState } from "react";
 import { compareStudentIdNumbers } from "@shared/student-id-order";
+import { matchesStudentDisplayNameOrId } from "@shared/student-name";
+import { Input } from "@/components/ui/input";
+import { Search } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import type { ReportCardParams } from "@/lib/report-card-template";
@@ -20,6 +23,7 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
   const [focused, setFocused] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [batchSearch, setBatchSearch] = useState("");
   const [batchSelection, setBatchSelection] = useState<Set<string>>(new Set());
   const [batchProgress, setBatchProgress] = useState("");
   const exportLock = useRef(false);
@@ -32,6 +36,8 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
   });
   const rows = [...(roster.data?.rows ?? [])].sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.name.localeCompare(b.name) || a.studentId.localeCompare(b.studentId));
   const eligibleRows = rows.filter(row => row.total !== null);
+  const visibleRows = rows.filter(row => matchesStudentDisplayNameOrId(row.name, row.displayId, batchSearch));
+  const visibleReadyRows = visibleRows.filter(row => row.total !== null);
   const selectedRows = eligibleRows.filter(row => batchSelection.has(row.studentId));
   const toggleBatch = (id: string, checked: boolean) => setBatchSelection(previous => { const next = new Set(previous); if (checked) next.add(id); else next.delete(id); return next; });
   const student = rows.find(row => row.studentId === chosenId) ?? rows[0];
@@ -97,9 +103,10 @@ export function DraftReportPreview({ classId, term, session, initialStudentId }:
           <Button type="button" size="sm" disabled={downloading || roster.isFetching || !selectedRows.length} onClick={() => void downloadSelectedDrafts()}>{batchProgress || `Download selected A4 PDF (${selectedRows.length})`}</Button>
         </div>
         {batchOpen && <>
-          <div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" disabled={downloading || !eligibleRows.length} onClick={() => setBatchSelection(new Set(eligibleRows.map(row => row.studentId)))}>Select all ready</Button><Button type="button" size="sm" variant="ghost" disabled={downloading || !batchSelection.size} onClick={() => setBatchSelection(new Set())}>Clear selection</Button></div>
-          <div className="max-h-[25vh] overflow-y-auto divide-y" aria-label="Choose reports to print">{rows.map(row => <label key={row.studentId} className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 shrink-0" checked={row.total !== null && batchSelection.has(row.studentId)} disabled={downloading || row.total === null} onChange={event => toggleBatch(row.studentId,event.target.checked)} /><span className="min-w-0 flex-1 break-words">{row.displayId} — {row.name}</span>{row.total === null && <span className="text-xs text-amber-600">Incomplete</span>}</label>)}</div>
-          <p className="text-xs text-muted-foreground">One A4 page per selected student, in ID order. Incomplete reports cannot be selected. No reports are generated or published.</p>
+          <div className="flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" /><Input type="search" className="pl-9 min-h-10" placeholder="Search by name or student ID…" aria-label="Search students for batch printing" data-testid="draft-batch-search" value={batchSearch} onChange={event => setBatchSearch(event.target.value)} disabled={downloading} /></div>{batchSearch && <Button type="button" size="sm" variant="ghost" disabled={downloading} onClick={() => setBatchSearch("")}>Clear search</Button>}</div>
+          <div className="flex flex-wrap items-center gap-2"><Button type="button" size="sm" variant="outline" disabled={downloading || !visibleReadyRows.length} onClick={() => setBatchSelection(previous => new Set([...previous, ...visibleReadyRows.map(row => row.studentId)]))}>{batchSearch.trim() ? "Select all matching ready" : "Select all ready"}</Button><Button type="button" size="sm" variant="ghost" disabled={downloading || !batchSelection.size} onClick={() => setBatchSelection(new Set())}>Clear selection</Button><span className="text-xs text-muted-foreground" aria-live="polite">{visibleRows.length} of {rows.length} students</span></div>
+          <div className="max-h-[25vh] overflow-y-auto divide-y" aria-label="Choose reports to print">{visibleRows.length === 0 && <p className="py-3 text-sm text-muted-foreground">No students match your search.</p>}{visibleRows.map(row => <label key={row.studentId} className="flex items-center gap-2 py-2 text-sm"><input type="checkbox" className="h-4 w-4 shrink-0" checked={row.total !== null && batchSelection.has(row.studentId)} disabled={downloading || row.total === null} onChange={event => toggleBatch(row.studentId,event.target.checked)} /><span className="min-w-0 flex-1 break-words">{row.displayId} — {row.name}</span>{row.total === null && <span className="text-xs text-amber-600">Incomplete</span>}</label>)}</div>
+          <p className="text-xs text-muted-foreground">Selections are kept when you search again. One A4 page per selected student, in ID order. Incomplete reports cannot be selected. No reports are generated or published.</p>
         </>}
       </div>
       {student.total === null ? <p className="text-sm text-amber-600">Complete or reconcile the missing subject scores in the broadsheet before viewing this draft.</p> :

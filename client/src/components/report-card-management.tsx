@@ -1,7 +1,7 @@
 import { REPORT_TEMPLATES, reportTemplateId, isReportTemplateId, type SectionReportTemplates } from "@shared/report-templates";
 import { useReportTemplate, SECTION_REPORT_TEMPLATE_QUERY } from "@/lib/use-report-template";
 import { RequestError } from "@/components/request-error";
-import { formatStudentName } from "@shared/student-name";
+import { formatStudentName, matchesStudentDisplayNameOrId } from "@shared/student-name";
 import { compareStudentIdNumbers } from "@shared/student-id-order";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -440,7 +440,7 @@ export function ReportCardManagement({
   const [filterSearch, setFilterSearch] = useState("");
   const [selectedPrintIds, setSelectedPrintIds] = useState<Set<string>>(new Set());
   const batchPrintLock = useRef(false);
-  useEffect(() => setSelectedPrintIds(new Set()), [activeSchoolId, selectedClass, selectedTerm, selectedSession, filterSearch]);
+  useEffect(() => setSelectedPrintIds(new Set()), [activeSchoolId, selectedClass, selectedTerm, selectedSession]);
   const [isDownloadingA4, setIsDownloadingA4] = useState(false);
   const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
 
@@ -1146,16 +1146,14 @@ export function ReportCardManagement({
   });
 
   // Apply filters ("__all__" is the sentinel for "no filter")
-  const filteredReports = generatedReports.filter((report) => {
-    const matchSearch =
-      !filterSearch ||
-      `${report.studentName} ${report.displayId || ""}`.toLowerCase().includes(filterSearch.trim().toLowerCase());
+  const contextReports = generatedReports.filter((report) => {
     const matchClass = !selectedClass || report.classId === selectedClass;
     const matchTermSession = !!selectedTerm && !!selectedSession && report.term === selectedTerm && report.session === selectedSession;
-    return matchSearch && matchClass && matchTermSession;
+    return matchClass && matchTermSession;
   }).sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
+  const filteredReports = contextReports.filter(report => matchesStudentDisplayNameOrId(report.studentName, report.displayId, filterSearch));
   const printableReports = filteredReports.filter(report => !!report.issuedVersion);
-  const selectedPrintReports = printableReports.filter(report => selectedPrintIds.has(report.id));
+  const selectedPrintReports = contextReports.filter(report => !!report.issuedVersion && selectedPrintIds.has(report.id));
   const togglePrintReport = (id: string, checked: boolean) => setSelectedPrintIds(previous => { const next = new Set(previous); if (checked) next.add(id); else next.delete(id); return next; });
 
   const previewNavigationRows = previewHistoricalVersion ? [] : filteredReports.map(report => ({id: report.id, label: [report.displayId, report.studentName, report.className].filter(Boolean).join(" · ")}));
@@ -2175,10 +2173,10 @@ export function ReportCardManagement({
                     {isDownloadingA4 ? `Preparing A4 PDF · ${a4DownloadPercent}%` : "Download All A4 PDF"}
                   </Button>
                   <div className="flex flex-wrap items-center gap-2 w-full" data-testid="generated-report-batch-selection">
-                    <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !printableReports.length} onClick={() => setSelectedPrintIds(new Set(printableReports.map(report => report.id)))}>Select all official</Button>
+                    <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !printableReports.length} onClick={() => setSelectedPrintIds(previous => new Set([...previous, ...printableReports.map(report => report.id)]))}>{filterSearch.trim() ? "Select matching official" : "Select all official"}</Button>
                     <Button type="button" size="sm" variant="ghost" disabled={isDownloadingA4 || !selectedPrintIds.size} onClick={() => setSelectedPrintIds(new Set())}>Clear selection</Button>
                     <Button type="button" size="sm" disabled={isDownloadingA4 || !selectedPrintReports.length} onClick={() => void handleDownloadAllA4Reports(selectedPrintReports)}>Download selected A4 PDF ({selectedPrintReports.length})</Button>
-                    <span className="text-xs text-muted-foreground">{selectedPrintReports.length} selected · Legacy reports must be archived first.</span>
+                    <span className="text-xs text-muted-foreground">{selectedPrintReports.length} selected across searches · Legacy reports must be archived first.</span>
                   </div>
                 </div>
               )}
@@ -2186,6 +2184,9 @@ export function ReportCardManagement({
               {generatedReports.length > 0 && (
                 <div className="max-w-sm">
                   <Input
+                    type="search"
+                    aria-label="Search generated reports for batch printing"
+                    data-testid="generated-batch-search"
                     placeholder="Search by name or student ID…"
                     value={filterSearch}
                     onChange={(e) => setFilterSearch(e.target.value)}
