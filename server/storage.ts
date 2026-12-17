@@ -1,4 +1,5 @@
 import { matchesReportPeriod } from "../shared/report-period";
+import { connectSubjectDb, preserveSubjectReports } from "./subject-db-client";
 import { loadReportPeriodSubjects, loadPreservedSubjectReport } from "./report-subject-history";
 import { formatStudentName } from "../shared/student-name";
 import { mergeConfirmedZeroMask } from "../shared/score-completion";
@@ -884,19 +885,33 @@ export class DatabaseStorage implements IStorage {
   }
 
   async removeSubjectFromClass(classId: string, subjectId: string): Promise<void> {
-    // Never delete academic records when a subject is removed from a class.
-    // Refuse removal until an admin has reconciled its historical scores.
-    const [existingScore] = await db.select({ id: assessments.id }).from(assessments).where(and(
-      eq(assessments.classId, classId),
-      eq(assessments.subjectId, subjectId),
-    )).limit(1);
-    if (existingScore) {
-      throw new Error("Cannot remove a subject with recorded scores. Existing results must be preserved.");
+    const client = await connectSubjectDb();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      // Match master subject sync's lock order so historical report inputs
+      // cannot change between snapshot and removal.
+      await client.query("LOCK TABLE subjects, classes, class_subjects, assessments, schools, academic_sessions, academic_terms, published_scores, generated_report_cards IN SHARE ROW EXCLUSIVE MODE");
+      const assignment = await client.query(
+        "SELECT id FROM class_subjects WHERE class_id=$1 AND subject_id=$2",
+        [classId, subjectId],
+      );
+      if (assignment.rows.length) {
+        await preserveSubjectReports(client, [classId]);
+        // Only the class assignment is removed. Scores and optional subject
+        // registrations remain intact and the subject can be assigned again.
+        await client.query(
+          "DELETE FROM class_subjects WHERE class_id=$1 AND subject_id=$2",
+          [classId, subjectId],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
     }
-    await db.delete(classSubjects).where(and(
-      eq(classSubjects.classId, classId),
-      eq(classSubjects.subjectId, subjectId),
-    ));
   }
 
   async getAllSchools(): Promise<School[]> {

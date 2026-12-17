@@ -1394,17 +1394,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Remove subject from class
+  // Remove subject from class without deleting scores or historical reports.
   app.delete('/api/admin/classes/:classId/subjects/:subjectId', authenticate, requireAdmin, async (req, res) => {
     try {
       const { classId, subjectId } = req.params;
-      await storage.removeSubjectFromClass(classId, subjectId);
+      if (!z.string().uuid().safeParse(subjectId).success) {
+        return res.status(400).json({ error: "Invalid subject ID" });
+      }
+      const actor = (req as any).user;
       const cls = await storage.getClassById(classId);
-      await logActivity(req, { action: 'remove_subject_from_class', entityType: 'subject', entityId: subjectId, schoolId: cls?.schoolId ?? null, previousData: { classId, subjectId } });
-      res.json({ message: "Subject removed from class successfully" });
+      if (!cls) return res.status(404).json({ error: "Class not found" });
+      if (actor.role === 'sub-admin' && (!actor.schoolId || cls.schoolId !== actor.schoolId)) {
+        return res.status(403).json({ error: "Access denied to this school's data" });
+      }
+      await storage.removeSubjectFromClass(classId, subjectId);
+      await logActivity(req, { action: 'remove_subject_from_class', entityType: 'subject', entityId: subjectId, schoolId: cls.schoolId, previousData: { classId, subjectId } });
+      res.json({ message: "Subject removed from class. Recorded scores and historical reports are preserved." });
     } catch (error) {
       console.error("Remove subject error:", error);
-      res.status(400).json({ error: "Failed to remove subject from class" });
+      if ((error as { code?: string })?.code === '55P03') {
+        return res.status(409).json({ error: "Subject records are being updated. Refresh and retry." });
+      }
+      res.status(500).json({ error: "Unable to safely remove the subject. Refresh the class assignments before retrying." });
     }
   });
 
