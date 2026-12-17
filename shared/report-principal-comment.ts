@@ -1,8 +1,8 @@
 export type PrincipalCommentBand = { band: string; minimum: number; comments: string[] };
 export const EARLY_YEARS_PRINCIPAL_COMMENTS: PrincipalCommentBand[] = [
   { band: "Excellent", minimum: 0, comments: ["Excellent progress. Keep it up.", "Outstanding development. Well done.", "Wonderful progress this term.", "Excellent growth and participation.", "A remarkable term of learning."] },
-  { band: "Very Good", minimum: 0, comments: ["Very impressive development.", "Very good progress this term.", "Pleasing growth and confidence.", "Very good development. Keep it up.", "A very productive term."] },
-  { band: "Good", minimum: 0, comments: ["Good progress. Keep improving.", "Good development this term.", "Encouraging progress. Well done.", "Good growth and participation.", "Making good progress in learning."] },
+  { band: "Very Good", minimum: 0, comments: ["Very impressive development.", "Very good progress this term.", "Pleasing growth and confidence.", "Very good development. Keep it up."] },
+  { band: "Good", minimum: 0, comments: ["Good progress. Keep improving.", "Good development this term.", "Encouraging progress. Well done.", "Good growth and participation."] },
   { band: "Fair", minimum: 0, comments: ["Steady progress, but more practice is needed.", "Gradual progress. Continue practising.", "Progress is evident. More encouragement will help.", "Developing steadily with guidance.", "More practice will build confidence."] },
   { band: "Needs Support", minimum: 0, comments: ["More guidance and encouragement are needed.", "Further support will help build confidence.", "Regular guided practice is recommended.", "Needs patient encouragement and support.", "Continue supporting learning at a comfortable pace."] },
 ];
