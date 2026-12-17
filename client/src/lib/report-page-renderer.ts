@@ -37,6 +37,15 @@ async function renderPage(params: ReportCardParams, template: ReportTemplateId, 
     if (!doc) throw new Error("Report preview is unavailable");
     const element = doc.querySelector<HTMLElement>(".report-card");
     if (!element) throw new Error("Report card has no layout");
+    // Give the canvas renderer an ordinary block line box inside every table
+    // cell. This avoids table-cell baseline offsets drawing text on borders,
+    // including wrapped subject names and the identity/attendance tables.
+    for (const cell of Array.from(element.querySelectorAll<HTMLTableCellElement>("td, th"))) {
+      const content = doc.createElement("div");
+      content.className = "report-cell-content";
+      while (cell.firstChild) content.appendChild(cell.firstChild);
+      cell.appendChild(content);
+    }
     // Use local fonts, and lift tiny legacy labels to the 8 pt target before fitting.
     for (const node of Array.from(element.querySelectorAll<HTMLElement>("*"))) {
       if (!Array.from(node.childNodes).some(child => child.nodeType === 3 && child.textContent?.trim())) continue;
@@ -51,6 +60,8 @@ async function renderPage(params: ReportCardParams, template: ReportTemplateId, 
       element.classList.add("report-fit-compact");
       dimensions = measure();
     }
+    // Measure the actual expanded rows before fitting; scale the whole page
+    // rather than compressing individual lines to force the A4 height.
     const fit = fitReportToA4(dimensions.width, dimensions.height);
     const captured = await html2canvas(element, {
       scale: RASTER_SCALE, useCORS: true, allowTaint: false,

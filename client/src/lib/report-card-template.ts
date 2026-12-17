@@ -445,7 +445,24 @@ export const REPORT_PRINT_CSS = `
   .report-card * { color: #111 !important; border-color: #777 !important; min-width: 0; }
   .report-card img { filter: grayscale(1); }
   .report-card table { width: 100%; table-layout: fixed; }
-  .report-card td, .report-card th { overflow-wrap: anywhere; white-space: normal; font-size: 11px !important; line-height: 1.2 !important; }
+  /* Preserve vertical space for descenders and wrapped subject names in the
+     canvas renderer. Dense mode must never squeeze table cell text. */
+  .report-card td, .report-card th {
+    overflow-wrap: anywhere; white-space: normal;
+    font-size: 11px !important; line-height: 1.4 !important;
+    vertical-align: middle !important;
+    padding: 4px 4px !important; height: auto !important;
+  }
+  .report-card .report-cell-content {
+    display: block; min-width: 0; overflow-wrap: anywhere;
+    white-space: normal; line-height: 1.4 !important;
+    padding: 1px 0 3px !important;
+  }
+  .report-card .report-cell-content * { line-height: 1.4 !important; }
+  .report-card[data-template="blaq"] h2 { line-height: 1.4 !important; padding: 6px 7px !important; }
+  .report-card[data-template="blaq"] section { overflow: visible !important; }
+  .report-card .mono-rating { line-height: 1.4 !important; padding: 3px 0 5px !important; align-items: center; }
+  .report-card .mono-panel p, .report-card .comments p { line-height: 1.4 !important; }
   .report-card th { background: #e9e9e9 !important; color: #111 !important; }
   .report-card [style*="background:"] { background: #fff !important; }
   .report-card [style*="background:"][style*="border"] { background: #f4f4f4 !important; }
@@ -458,10 +475,14 @@ export const REPORT_PRINT_CSS = `
   .report-card[data-template="classic"] > div:nth-child(2) { padding: 8px 12px !important; gap: 6px !important; }
   .report-card[data-template="classic"] > div:nth-child(3) { padding: 10px 12px !important; }
   .report-card[data-template="classic"] table:first-of-type th:first-child { width: 30%; }
-  .report-card[data-template="classic"] td, .report-card[data-template="classic"] th { padding: 3px 4px !important; }
+  .report-card[data-template="classic"] td, .report-card[data-template="classic"] th { padding: 4px 4px !important; }
   .report-card[data-template="classic"] [style*="Playfair Display"] { font-family: Georgia, serif !important; }
   .report-card.report-fit-compact { padding: 8px !important; }
-  .report-card.report-fit-compact td, .report-card.report-fit-compact th { padding: 2px 3px !important; }
+  .report-card.report-fit-compact td, .report-card.report-fit-compact th {
+    padding: 3px 4px !important; line-height: 1.4 !important;
+    vertical-align: middle !important;
+  }
+  .report-card.report-fit-compact .report-cell-content { padding: 1px 0 3px !important; }
   .report-card.report-fit-compact .mono-header img, .report-card.report-fit-compact .blaq-header img { width: 48px !important; height: 48px !important; }
   .report-card.report-fit-compact .mono-title, .report-card.report-fit-compact .mono-metrics,
   .report-card.report-fit-compact .mono-panels, .report-card.report-fit-compact .split,

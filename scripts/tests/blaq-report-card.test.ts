@@ -171,3 +171,17 @@ test("all four templates use one shared page render and grayscale print styles",
   assert.ok(pdf.includes("renderReportPage(") && pdf.includes("pdf.addPage([A4_WIDTH_MM, A4_HEIGHT_MM]"));
   assert.ok(renderer.includes("fitReportToA4(") && renderer.includes("pixels.data[i+1] = pixels.data[i+2] = grey"));
 });
+
+test("report table padding and line boxes remain readable even in compact mode", () => {
+  const source = readFileSync("client/src/lib/report-card-template.ts", "utf8");
+  const renderer = readFileSync("client/src/lib/report-page-renderer.ts", "utf8");
+  assert.ok(source.includes("vertical-align: middle !important"));
+  assert.ok(source.includes("line-height: 1.4 !important"));
+  assert.ok(source.includes("padding: 1px 0 3px !important"));
+  const compact = source.slice(source.indexOf(".report-card.report-fit-compact td,"));
+  assert.ok(compact.includes("padding: 3px 4px !important"));
+  assert.ok(!compact.includes("padding: 2px 3px !important"));
+  assert.ok(renderer.includes('content.className = "report-cell-content"'));
+  assert.ok(renderer.indexOf("cell.appendChild(content)") < renderer.indexOf("const measure ="));
+  assert.ok(renderer.indexOf('element.classList.add("report-fit-compact")') < renderer.indexOf("const fit = fitReportToA4"));
+});
