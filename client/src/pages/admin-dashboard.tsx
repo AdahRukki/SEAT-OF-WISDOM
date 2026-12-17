@@ -3187,6 +3187,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       setSelectedStudentsForClassChange(new Set());
       setTargetClassForChange("");
       queryClient.invalidateQueries({ queryKey: ['/api/admin/students'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/roster'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/class-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/classes-progress'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/assessments'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/payments/student-roster'] });
     },
     onError: () => {
       toast({ title: "Error", description: "Failed to change student class", variant: "destructive" });

@@ -1,23 +1,6 @@
-/**
- * Regression test: past-session scores must never be re-filed to a new class.
- *
- * `createOrUpdateAssessment` matches existing rows on student+subject+term+session
- * (ignoring class). Without the guard in server/storage.ts, re-saving a score after
- * a student is promoted moves the old-session row to the student's NEW class,
- * emptying historical rosters.
- *
- * Cases:
- *  1. Past-session row re-saved with a different classId -> stored classId is
- *     UNCHANGED and scores are merged (untouched fields preserved).
- *  2. Promotion-ledger case: even when the school session has NOT advanced yet,
- *     a promotion record (fromClassId = stored class) keeps the original class.
- *  3. Current-session row re-saved with a different classId -> submitted classId
- *     IS accepted (normal class-transfer behaviour still works).
- *
- * Runs against the development database using throwaway rows that are deleted
- * afterwards (cascade from the temp school + user).
- *
- * Run with:  npx tsx scripts/test-assessment-class-guard.ts
+/** Regression test: independent class-scoped assessment rows, with historical
+ * cross-class writes rejected. Development DB only; creates temporary fixtures.
+ * Run: npx tsx scripts/test-assessment-class-guard.ts
  */
 import { db } from "../server/db";
 import { storage } from "../server/storage";
@@ -26,6 +9,7 @@ import {
   users,
   students,
   classes,
+  classSubjects,
   subjects,
   assessments,
   promotionRecords,
@@ -195,97 +179,21 @@ async function main() {
       .values({ name: `${TAG} Subject C`, code: `I${Date.now() % 100000000}` })
       .returning();
 
-    // ---------- case 1: past-session save must keep original class ----------
-    console.log("Case 1: past-session re-save keeps original class + merges scores");
-    await storage.createOrUpdateAssessment({
-      studentId: student.id,
-      subjectId: subjA.id,
-      classId: oldClassId,
-      term: TERM,
-      session: PAST_SESSION,
-      firstCA: 12,
-      secondCA: 15,
-      exam: 0,
-    });
-    // Re-save after promotion: submitted under the NEW class, only exam filled
-    const updated1 = await storage.createOrUpdateAssessment({
-      studentId: student.id,
-      subjectId: subjA.id,
-      classId: newClassId,
-      term: TERM,
-      session: PAST_SESSION,
-      firstCA: 0,
-      secondCA: 0,
-      exam: 50,
-    });
-    check("stored classId unchanged (old class)", updated1.classId === oldClassId, updated1.classId);
-    check("firstCA preserved from original save", updated1.firstCA === 12, updated1.firstCA);
-    check("secondCA preserved from original save", updated1.secondCA === 15, updated1.secondCA);
-    check("exam merged from new save", updated1.exam === 50, updated1.exam);
-    check("total recomputed from merged values", updated1.total === 77, updated1.total);
+    await db.insert(classSubjects).values([oldClassId,newClassId].flatMap(classId =>
+      [subjA!,subjB!,subjC!].map(subject => ({classId,subjectId:subject.id}))));
+    const baseScore={studentId:student.id,subjectId:subjA.id,term:TERM,session:CURRENT_SESSION,firstCA:12,secondCA:15,exam:40};
+    const old=await storage.createOrUpdateAssessment({...baseScore,classId:oldClassId},true);
+    await db.insert(promotionRecords).values({schoolId:school.id,session:CURRENT_SESSION,studentId:student.id,fromClassId:oldClassId,toClassId:newClassId,isBulk:false});
+    const moved=await storage.createOrUpdateAssessment({...baseScore,classId:newClassId,firstCA:18,secondCA:undefined,exam:undefined},true);
+    check("different class has its own score row",moved.id!==old.id && moved.classId===newClassId);
+    check("no carry-over marks",moved.secondCA===null && moved.exam===null);
+    const oldRows=await db.select().from(assessments).where(eq(assessments.id,old.id));
+    check("old scores unchanged",oldRows[0].firstCA===12 && oldRows[0].secondCA===15 && oldRows[0].exam===40);
+    await storage.createOrUpdateAssessment({...baseScore,classId:oldClassId,subjectId:subjB.id,session:PAST_SESSION},true);
+    let rejected=false;
+    try{await storage.createOrUpdateAssessment({...baseScore,classId:newClassId,subjectId:subjB.id,session:PAST_SESSION},true);}catch{rejected=true;}
+    check("historical cross-class save refused",rejected);
 
-    // ---------- case 2: promotion ledger keeps class even before session advance ----------
-    console.log("Case 2: promotion ledger keeps class when session hasn't advanced yet");
-    await storage.createOrUpdateAssessment({
-      studentId: student.id,
-      subjectId: subjB.id,
-      classId: oldClassId,
-      term: TERM,
-      session: CURRENT_SESSION, // same session as school's current one
-      firstCA: 10,
-      secondCA: 10,
-      exam: 10,
-    });
-    await db.insert(promotionRecords).values({
-      schoolId: school.id,
-      session: CURRENT_SESSION,
-      studentId: student.id,
-      fromClassId: oldClassId,
-      toClassId: newClassId,
-      isBulk: true,
-    });
-    const updated2 = await storage.createOrUpdateAssessment({
-      studentId: student.id,
-      subjectId: subjB.id,
-      classId: newClassId,
-      term: TERM,
-      session: CURRENT_SESSION,
-      firstCA: 0,
-      secondCA: 0,
-      exam: 40,
-    });
-    check("ledger-backed row keeps original class", updated2.classId === oldClassId, updated2.classId);
-    check("exam merged on ledger-backed row", updated2.exam === 40, updated2.exam);
-
-    // ---------- case 3: current-session save accepts submitted class ----------
-    console.log("Case 3: current-session re-save (no ledger) accepts the submitted class");
-    await storage.createOrUpdateAssessment({
-      studentId: student.id,
-      subjectId: subjC.id,
-      classId: oldClassId,
-      term: TERM,
-      session: CURRENT_SESSION,
-      firstCA: 5,
-      secondCA: 5,
-      exam: 5,
-    });
-    // Remove the ledger entry so this is a plain current-session class change
-    await db.delete(promotionRecords).where(eq(promotionRecords.studentId, student.id));
-    const updated3 = await storage.createOrUpdateAssessment({
-      studentId: student.id,
-      subjectId: subjC.id,
-      classId: newClassId,
-      term: TERM,
-      session: CURRENT_SESSION,
-      firstCA: 0,
-      secondCA: 0,
-      exam: 60,
-    });
-    check("current-session row moves to submitted class", updated3.classId === newClassId, updated3.classId);
-    check("scores merged on current-session row", updated3.firstCA === 5 && updated3.exam === 60, {
-      firstCA: updated3.firstCA,
-      exam: updated3.exam,
-    });
   } finally {
     // ---------- cleanup ----------
     // Per-object deletes first (fastest path when everything went smoothly).

@@ -1099,6 +1099,8 @@ export class DatabaseStorage implements IStorage {
     return db.transaction(async tx => {
       // Serialise the natural assessment key across devices/replays without
       // changing existing records or requiring a destructive uniqueness migration.
+      // Keep the existing broader lock so old offline replays cannot race a
+      // cross-class save during rollout. Lookup below includes the class.
       const key = JSON.stringify([assessmentData.studentId,assessmentData.subjectId,assessmentData.term,assessmentData.session]);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key},0))`);
     const [assignedSubject] = await tx.select({ id: classSubjects.id }).from(classSubjects)
@@ -1118,60 +1120,46 @@ export class DatabaseStorage implements IStorage {
     console.log("[DEBUG] Storage createOrUpdateAssessment called with:", assessmentData);
     console.log("[DEBUG] ClassId specifically:", assessmentData.classId);
     
-    // Check if assessment already exists
-    const [existing] = await tx
-      .select()
-      .from(assessments)
-      .where(
-        and(
-          eq(assessments.studentId, assessmentData.studentId),
-          eq(assessments.subjectId, assessmentData.subjectId),
-          eq(assessments.term, assessmentData.term),
-          eq(assessments.session, assessmentData.session)
-        )
-      );
+    // A student can legitimately take the same subject in two classes during
+    // one term. Never use a different class's assessment as the merge base
+    // for a current-term transfer, including a manual "promotion" ledger row.
+    const samePeriod = and(
+      eq(assessments.studentId, assessmentData.studentId),
+      eq(assessments.subjectId, assessmentData.subjectId),
+      eq(assessments.term, assessmentData.term),
+      eq(assessments.session, assessmentData.session),
+    );
+    let [existing] = await tx.select().from(assessments)
+      .where(and(samePeriod, eq(assessments.classId, assessmentData.classId)))
+      .orderBy(desc(assessments.updatedAt), desc(assessments.id)).limit(1);
 
-    if (existing) {
-      // Preserve the class an existing PAST-SESSION score was filed under.
-      // The upsert matches on student+subject+term+session (ignoring class), so without
-      // this guard, re-saving after a promotion re-files old-session scores under the
-      // student's NEW class and past-session rosters look empty.
-      let classIdToStore = assessmentData.classId;
-      if (existing.classId && existing.classId !== assessmentData.classId) {
-        try {
-          // 1) Promotion ledger is the source of truth: if a promotion record for this
-          //    student+session says they were promoted FROM the stored class, keep it —
-          //    even if the school's session hasn't been advanced yet (promotion happens
-          //    at end of Third Term, before the session rolls over).
-          const [ledger] = await tx
-            .select({ id: promotionRecords.id })
-            .from(promotionRecords)
-            .where(
-              and(
-                eq(promotionRecords.studentId, existing.studentId),
-                eq(promotionRecords.session, existing.session),
-                eq(promotionRecords.fromClassId, existing.classId)
-              )
-            )
-            .limit(1);
-          if (ledger) {
-            classIdToStore = existing.classId;
-          } else {
-            // 2) Otherwise, still never re-file scores from a PAST session.
-            const [cls] = await tx
-              .select({ schoolId: classes.schoolId })
-              .from(classes)
-              .where(eq(classes.id, existing.classId));
-            const info = await this.getCurrentAcademicInfo(cls?.schoolId, tx);
-            if (!info.currentSession || existing.session !== info.currentSession) {
-              classIdToStore = existing.classId; // past session: keep original class
-            }
-          }
-        } catch {
-          classIdToStore = existing.classId; // safest default: don't move the row
+    // When there is a score in another class but none in this class, allow a
+    // separate score only for the school's active period. Historical marks
+    // must be corrected in the class to which they were originally filed.
+    if (!existing) {
+      const [otherClassScore] = await tx.select({ classId: assessments.classId })
+        .from(assessments).where(samePeriod).limit(1);
+      if (otherClassScore) {
+        const [target] = await tx.select({ schoolId: classes.schoolId })
+          .from(classes).where(eq(classes.id, assessmentData.classId)).limit(1);
+        const info = await this.getCurrentAcademicInfo(target?.schoolId, tx);
+        if (info.currentSession !== assessmentData.session || info.currentTerm !== assessmentData.term) {
+          throw new Error("A score already exists in another class for this historical period. Correct it in the original class.");
+        }
+        if (assessmentData.term === "Third Term") {
+          const [bulkPromotion] = await tx.select({ id: promotionRecords.id })
+            .from(promotionRecords).where(and(
+              eq(promotionRecords.studentId, assessmentData.studentId),
+              eq(promotionRecords.session, assessmentData.session),
+              eq(promotionRecords.toClassId, assessmentData.classId),
+              eq(promotionRecords.isBulk, true),
+            )).limit(1);
+          if (bulkPromotion) throw new Error("This student's end-of-session promotion is complete. Correct Third Term scores in the original class.");
         }
       }
+    }
 
+    if (existing) {
       // MERGE new values with existing values - only update fields that have real values
       // This fixes the bug where editing one field (e.g., CA2) would clear others (CA1, Exam)
       // Zero is a legitimate score; only omitted/null fields keep their existing value.
@@ -1192,7 +1180,7 @@ export class DatabaseStorage implements IStorage {
       const [updated] = await tx
         .update(assessments)
         .set({
-          classId: classIdToStore,
+          classId: existing.classId,
           firstCA: mergedFirstCA,
           secondCA: mergedSecondCA,
           exam: mergedExam,
@@ -1445,20 +1433,19 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getClassAssessments(classId: string, subjectId: string, term: string, session: string): Promise<(Assessment & { student: StudentWithDetails })[]> {
-    // Also match rows for students whose promotion record for this session says they came
-    // FROM this class, even when the assessment row was mis-filed under a different (newer)
-    // class id. Keeps historical score loading consistent with the promotion-aware roster.
-    // No isActive filter: the caller's roster decides who is displayed (inactive students
-    // can be shown in historical views), and extra rows are simply ignored by the client.
-    const promoRoster = await db
+    const [requestedClass] = await db.select({ schoolId: classes.schoolId })
+      .from(classes).where(eq(classes.id, classId)).limit(1);
+    const period = await this.getCurrentAcademicInfo(requestedClass?.schoolId);
+    const current = period.currentSession === session && period.currentTerm === term;
+    // Only genuine end-of-session bulk promotion may explain legacy misfiled
+    // historical rows. Manual class changes must not leak marks across classes.
+    const promoRoster = current ? [] : await db
       .selectDistinct({ studentId: promotionRecords.studentId })
-      .from(promotionRecords)
-      .where(
-        and(
-          eq(promotionRecords.session, session),
-          eq(promotionRecords.fromClassId, classId)
-        )
-      );
+      .from(promotionRecords).where(and(
+        eq(promotionRecords.session, session),
+        eq(promotionRecords.fromClassId, classId),
+        eq(promotionRecords.isBulk, true),
+      ));
     const rosterIds = promoRoster.map(r => r.studentId);
     const classMatch = rosterIds.length > 0
       ? or(eq(assessments.classId, classId), inArray(assessments.studentId, rosterIds))
@@ -1479,7 +1466,19 @@ export class DatabaseStorage implements IStorage {
         )
       );
 
-    return assessmentsData.map(({ assessments: assessment, students: student, users: user, classes: classData }) => ({
+    // Prefer the exact class row even if a legacy bulk-promotion fallback
+    // also found an assessment. Never display two scores for one student.
+    const byStudent = new Map<string, typeof assessmentsData[number]>();
+    for (const row of assessmentsData) {
+      const previous = byStudent.get(row.assessments.studentId);
+      const exact = row.assessments.classId === classId;
+      const previousExact = previous?.assessments.classId === classId;
+      if (!previous || (exact && !previousExact) ||
+          (exact === previousExact && Number(row.assessments.updatedAt ?? 0) > Number(previous.assessments.updatedAt ?? 0))) {
+        byStudent.set(row.assessments.studentId, row);
+      }
+    }
+    return Array.from(byStudent.values()).map(({ assessments: assessment, students: student, users: user, classes: classData }) => ({
       ...assessment,
       student: {
         ...student!,
@@ -3538,14 +3537,9 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getStudentsByClassTermSession(classId: string, term: string, session: string): Promise<StudentWithDetails[]> {
-    // Roster for a historical class+term+session. Two sources, merged:
-    // 1. Assessment-derived: students with assessment rows filed under this class+term+session.
-    // 2. Promotion-ledger-derived: students whose promotion record for this session says they
-    //    came FROM this class. This covers rows that were mis-filed under the student's NEW
-    //    (post-promotion) class — without it, the true historical class looks empty.
-    // Additionally, students whose promotion record for this session shows they belonged to a
-    // DIFFERENT class are excluded, so mis-filed rows stop surfacing under the wrong class.
-    // No payment fallback — avoids polluting the scores roster with unrelated students.
+    // Historical class roster: exact assessment rows, plus genuine bulk
+    // promotion members for older reports. Manual transfers can have scores
+    // in both classes in the same term.
     const distinctRows = await db
       .selectDistinct({ studentId: assessments.studentId })
       .from(assessments)
@@ -3563,7 +3557,8 @@ export class DatabaseStorage implements IStorage {
       .where(
         and(
           eq(promotionRecords.session, session),
-          eq(promotionRecords.fromClassId, classId)
+          eq(promotionRecords.fromClassId, classId),
+          eq(promotionRecords.isBulk, true)
         )
       );
 
@@ -3573,27 +3568,8 @@ export class DatabaseStorage implements IStorage {
     ]);
     if (includeIds.size === 0) return [];
 
-    // Exclude students whose promotion record(s) for this session never mention this class
-    // as their from-class — they were somewhere else that session (rows mis-filed here).
-    const promoForCandidates = await db
-      .select({ studentId: promotionRecords.studentId, fromClassId: promotionRecords.fromClassId })
-      .from(promotionRecords)
-      .where(
-        and(
-          eq(promotionRecords.session, session),
-          inArray(promotionRecords.studentId, Array.from(includeIds))
-        )
-      );
-    const fromClassesByStudent = new Map<string, Set<string>>();
-    for (const p of promoForCandidates) {
-      if (!fromClassesByStudent.has(p.studentId)) fromClassesByStudent.set(p.studentId, new Set());
-      fromClassesByStudent.get(p.studentId)!.add(p.fromClassId);
-    }
-    for (const [studentId, fromClasses] of Array.from(fromClassesByStudent.entries())) {
-      if (!fromClasses.has(classId)) includeIds.delete(studentId);
-    }
-    if (includeIds.size === 0) return [];
-
+    // An explicit assessment in this class is authoritative, even when a
+    // manual move during the session also appears in the promotion ledger.
     const ids = Array.from(includeIds);
 
     const studentsData = await db
