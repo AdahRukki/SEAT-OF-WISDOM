@@ -43,7 +43,7 @@ export function StudentClassListDownload({schoolId,schoolName,selectedClassId,cl
     <Button variant="outline" type="button" disabled={!schoolId||!classes.length} onClick={()=>{setSelection(classes.some(cls=>cls.id===selectedClassId)?selectedClassId!:"all");setError("");setFile(null);setOpen(true);}} data-testid="download-student-class-list"><Download className="h-4 w-4 mr-2"/>Download Student List</Button>
     <Dialog open={open} onOpenChange={value=>{setOpen(value);if(!value){setFile(null);setError("");}}}>
       <DialogContent className="max-w-md">
-        <DialogHeader><DialogTitle>Download Student List</DialogTitle><DialogDescription>Active students in {schoolName}. Names and student IDs only. Each class has its own PDF pages or Excel sheet.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Download Student List</DialogTitle><DialogDescription>Active students in {schoolName}. Names are displayed surname first (Last Name, First Name, Middle Name), followed by student ID. Each class has its own PDF pages or Excel sheet.</DialogDescription></DialogHeader>
         <Label htmlFor="student-list-class">Class</Label>
         <select id="student-list-class" className="w-full rounded border bg-background p-2 text-sm" value={selection} onChange={e=>{setSelection(e.target.value);setFile(null);setError("");}}>
           <option value="all">All Classes</option>

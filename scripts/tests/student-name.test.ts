@@ -20,13 +20,14 @@ test("student list groups active students by class and sorts by student ID", asy
   const { groupStudentClassLists } = await import("../../client/src/lib/student-class-list");
   const classes=[{id:"b",name:"Basic 2",sortOrder:2},{id:"a",name:"Basic 1",sortOrder:1}];
   const students=[
-    {id:"1",studentId:"SOWA/26/10",classId:"a",user:{firstName:"Ada",lastName:"Okeke",isActive:true}},
+    {id:"1",studentId:"SOWA/26/10",classId:"a",user:{firstName:"Ada",middleName:"Grace",lastName:"Okeke",isActive:true}},
     {id:"2",studentId:"SOWA/26/2",classId:"a",user:{firstName:"John",lastName:"Obi",isActive:true}},
     {id:"3",studentId:"SOWA/26/3",classId:"b",user:{isActive:false}},
   ];
   const result=groupStudentClassLists(students,classes,"all");
   assert.deepEqual(result.map(g=>g.classId),["a","b"]);
   assert.deepEqual(result[0].students.map(s=>s.studentId),["SOWA/26/2","SOWA/26/10"]);
+  assert.deepEqual(result[0].students.map(s=>s.name),["Obi John","Okeke Ada Grace"]);
   assert.equal(result[1].students.length,0);
   assert.equal(groupStudentClassLists(students,classes,"a").length,1);
 });
