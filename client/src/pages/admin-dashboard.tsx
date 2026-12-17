@@ -886,6 +886,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   const [showInactiveInScores, setShowInactiveInScores] = useState(false);
   const [isChangeClassDialogOpen, setIsChangeClassDialogOpen] = useState(false);
   const [targetClassForChange, setTargetClassForChange] = useState("");
+  const [carryScoresOnChange, setCarryScoresOnChange] = useState(false);
 
   // User Management states
   const [isCreateSubAdminDialogOpen, setIsCreateSubAdminDialogOpen] = useState(false);
@@ -3178,14 +3179,19 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
     mutationFn: async ({ studentIds, nextClassId }: { studentIds: string[]; nextClassId: string }) => {
       return await apiRequest('/api/admin/promote-students', {
         method: 'POST',
-        body: { currentClassId: selectedClassForStudents, nextClassId, studentIds }
+        body: { currentClassId: selectedClassForStudents, nextClassId, studentIds,
+          ...(carryScoresOnChange ? { carryScores: true, scorePeriod: {term:academicInfo?.currentTerm,session:academicInfo?.currentSession} } : {}) }
       });
     },
-    onSuccess: () => {
-      toast({ title: "Success", description: "Student class updated successfully" });
+    onSuccess: (result) => {
+      const summary = result?.carriedScores;
+      toast({ title: "Student class updated successfully", description: carryScoresOnChange
+        ? (summary ? `${summary.copiedMarks} marks carried across ${summary.copiedSubjects} student-subject records. ${summary.skippedUnmatched} unmatched, ${summary.skippedUnregistered} unregistered; ${summary.preservedDestinationMarks} existing marks kept.` : "Class change already processed.")
+        : "Students moved without carrying scores." });
       setIsChangeClassDialogOpen(false);
       setSelectedStudentsForClassChange(new Set());
       setTargetClassForChange("");
+      setCarryScoresOnChange(false);
       queryClient.invalidateQueries({ queryKey: ['/api/admin/students'] });
       queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry'] });
       queryClient.invalidateQueries({ queryKey: ['/api/admin/score-entry/roster'] });
@@ -3194,8 +3200,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       queryClient.invalidateQueries({ queryKey: ['/api/admin/assessments'] });
       queryClient.invalidateQueries({ queryKey: ['/api/payments/student-roster'] });
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to change student class", variant: "destructive" });
+    onError: (error: Error) => {
+      toast({ title: "Class change not confirmed", description: error.message || "Failed to change student class", variant: "destructive" });
     }
   });
 
@@ -4613,7 +4619,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           <Button
                             size="sm"
                             className="h-7 px-3 text-xs bg-blue-600 hover:bg-blue-700 text-white"
-                            onClick={() => { setTargetClassForChange(""); setIsChangeClassDialogOpen(true); }}
+                            onClick={() => { setTargetClassForChange(""); setCarryScoresOnChange(false); setIsChangeClassDialogOpen(true); }}
                           >
                             Change Class ({selectedStudentsForClassChange.size})
                           </Button>
@@ -9828,7 +9834,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
       </Dialog>
 
       {/* Change Student Class Dialog */}
-      <Dialog open={isChangeClassDialogOpen} onOpenChange={(open) => { setIsChangeClassDialogOpen(open); if (!open) { setTargetClassForChange(""); } }}>
+      <Dialog open={isChangeClassDialogOpen} onOpenChange={(open) => { if (changeStudentClassMutation.isPending) return; setIsChangeClassDialogOpen(open); if (!open) { setTargetClassForChange(""); setCarryScoresOnChange(false); } }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Change Class</DialogTitle>
@@ -9839,7 +9845,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
           <div className="space-y-4">
             <div>
               <Label className="text-sm font-medium">Move to class</Label>
-              <Select value={targetClassForChange} onValueChange={setTargetClassForChange}>
+              <Select value={targetClassForChange} onValueChange={setTargetClassForChange} disabled={changeStudentClassMutation.isPending}>
                 <SelectTrigger className="mt-1">
                   <SelectValue placeholder="Select target class..." />
                 </SelectTrigger>
@@ -9852,14 +9858,25 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                 </SelectContent>
               </Select>
             </div>
+            <div className="rounded-md border p-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="carry-class-scores" className="font-medium">Carry scores to new class</Label>
+                <Switch id="carry-class-scores" checked={carryScoresOnChange} onCheckedChange={setCarryScoresOnChange}
+                  disabled={changeStudentClassMutation.isPending || !academicInfo?.currentTerm || !academicInfo?.currentSession} />
+              </div>
+              <p className="text-xs text-muted-foreground">{academicInfo?.currentTerm && academicInfo?.currentSession
+                ? academicInfo.currentTerm + " · " + academicInfo.currentSession
+                : "Active term/session unavailable"}</p>
+              <p className="text-xs text-muted-foreground">Copy recorded CA1, CA2 and exam marks for subjects shared by both classes. Original scores stay intact. Existing destination marks are never overwritten; unmatched and unregistered optional subjects are skipped.</p>
+            </div>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setIsChangeClassDialogOpen(false)}>Cancel</Button>
+              <Button variant="outline" disabled={changeStudentClassMutation.isPending} onClick={() => setIsChangeClassDialogOpen(false)}>Cancel</Button>
               <Button
-                disabled={!targetClassForChange || changeStudentClassMutation.isPending}
+                disabled={!targetClassForChange || changeStudentClassMutation.isPending || (carryScoresOnChange && (!academicInfo?.currentTerm || !academicInfo?.currentSession))}
                 onClick={() => changeStudentClassMutation.mutate({ studentIds: Array.from(selectedStudentsForClassChange), nextClassId: targetClassForChange })}
                 className="bg-blue-600 hover:bg-blue-700"
               >
-                {changeStudentClassMutation.isPending ? "Moving..." : "Move Students"}
+                {changeStudentClassMutation.isPending ? "Moving..." : carryScoresOnChange ? "Move & carry scores" : "Move Students"}
               </Button>
             </div>
           </div>

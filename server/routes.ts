@@ -866,16 +866,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = (req as any).user;
       const { currentClassId, nextClassId, studentIds } = req.body;
 
-      await promoteWithHistory(db, req.body, studentHistoryContext(req, 'promotion'));
+      const result = await promoteWithHistory(db, req.body, studentHistoryContext(req, 'promotion'));
 
       const fromClass = currentClassId ? await storage.getClassById(currentClassId) : undefined;
       await logActivity(req, {
         action: nextClassId === 'graduated' ? 'graduate_students' : 'promote_students',
         entityType: 'student',
         schoolId: fromClass?.schoolId ?? undefined,
-        newData: { studentIds, fromClassId: currentClassId, toClassId: nextClassId },
+        newData: { studentIds, fromClassId: currentClassId, toClassId: nextClassId, carryScores: req.body.carryScores === true, ...result },
       });
-      res.json({ message: "Students promoted successfully" });
+      res.json({ message: "Students moved successfully", ...result });
     } catch (error) {
       console.error("Promote students error:", error);
       res.status(error instanceof StudentHistoryError ? error.status : 400).json({ error: error instanceof StudentHistoryError ? error.message : "Failed to promote students" });

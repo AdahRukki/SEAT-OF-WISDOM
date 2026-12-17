@@ -23,7 +23,7 @@ const compiled = ts.transpileModule('class Storage {' + cls.members.filter(n => 
 async function fixture(legacy = false) {
   const { PGlite } = await import(process.env.PGLITE_TEST_MODULE || '@electric-sql/pglite');
   const pg = new PGlite();
-  for (const table of [schema.schools,schema.users,schema.classes,schema.students,schema.promotionRecords,schema.academicSessions,schema.academicTerms]) {
+  for (const table of [schema.schools,schema.users,schema.classes,schema.students,schema.promotionRecords,schema.academicSessions,schema.academicTerms,schema.assessments,schema.classSubjects,schema.classSubjectSessionSettings,schema.studentSubjectRegistrations]) {
     const config = getTableConfig(table);
     const columns = config.columns.map(c => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}${c.notNull ? ' NOT NULL' : ''}${c.default !== undefined ? ' DEFAULT ' + (typeof c.default === 'object' ? new PgDialect().sqlToQuery(c.default as any).sql : typeof c.default === 'string' ? "'" + c.default.replaceAll("'","''") + "'" : c.default) : ''}`);
     await pg.exec(`CREATE TABLE ${config.name} (${columns.join(',')})`);
@@ -248,4 +248,44 @@ test('only Main Admin can manually change New to Returning; unrelated edits rema
     assert.deepEqual((await f.events(s.id, 'admission'))[0], admissionBefore);
     await assert.rejects(f.store.updateStudent(s.id, { studentType: 'new' }, context), /only changes/);
   } finally { await f.pg.close(); }
+});
+
+test('manual class transfer carries matching current-period marks atomically, preserves originals and destination marks', async () => {
+  const f=await fixture();try{
+    const s=await f.create('a');
+    const common=crypto.randomUUID(), unmatched=crypto.randomUUID(), optional=crypto.randomUUID();
+    await f.db.insert(schema.classSubjects).values([
+      {classId:'a',subjectId:common},{classId:'b',subjectId:common},
+      {classId:'a',subjectId:unmatched},{classId:'a',subjectId:optional},{classId:'b',subjectId:optional}
+    ]);
+    await f.db.insert(schema.classSubjectSessionSettings).values({classId:'b',subjectId:optional,session:'2026/2027',isOptional:true});
+    const entry={studentId:s.id,term:'First Term',session:'2026/2027'};
+    await f.db.insert(schema.assessments).values([
+      {...entry,classId:'a',subjectId:common,firstCA:0,secondCA:15,exam:40,confirmedZeroMask:1,total:55},
+      {...entry,classId:'b',subjectId:common,firstCA:null,secondCA:19,exam:null,total:19},
+      {...entry,classId:'a',subjectId:unmatched,firstCA:10,secondCA:null,exam:null,total:10},
+      {...entry,classId:'a',subjectId:optional,firstCA:12,secondCA:null,exam:null,total:12},
+      {...entry,classId:'a',subjectId:common,term:'Third Term',session:'2025/2026',firstCA:20,total:20}
+    ]);
+    const command={currentClassId:'a',nextClassId:'b',studentIds:[s.id],carryScores:true,scorePeriod:{term:'First Term',session:'2026/2027'}};
+    await assert.rejects(promoteWithHistory(f.db,{...command,scorePeriod:{term:'Second Term',session:'2026/2027'}},context),/active term or session has changed/);
+    assert.equal((await f.pg.query('SELECT class_id FROM students WHERE id=$1',[s.id])).rows[0].class_id,'a');
+    const result=await promoteWithHistory(f.db,command,{...context,requestId:'carry-test'});
+    assert.deepEqual(result.carriedScores,{copiedSubjects:1,copiedMarks:2,skippedUnmatched:1,skippedUnregistered:1,preservedDestinationMarks:1});
+    const marks=(await f.pg.query('SELECT class_id,first_ca,second_ca,exam,confirmed_zero_mask,total FROM assessments WHERE student_id=$1 AND subject_id=$2 AND term=$3 ORDER BY class_id',[s.id,common,'First Term'])).rows;
+    assert.deepEqual(marks,[{class_id:'a',first_ca:0,second_ca:15,exam:40,confirmed_zero_mask:1,total:55},{class_id:'b',first_ca:0,second_ca:19,exam:40,confirmed_zero_mask:1,total:59}]);
+    assert.equal((await f.pg.query('SELECT class_id FROM students WHERE id=$1',[s.id])).rows[0].class_id,'b');
+    assert.equal((await f.pg.query("SELECT count(*)::int AS n FROM assessments WHERE student_id=$1 AND class_id='b'",[s.id])).rows[0].n,1);
+    assert.equal((await promoteWithHistory(f.db,command,{...context,requestId:'carry-test'})).idempotent,true);
+  }finally{await f.pg.close();}
+});
+test('ordinary class move without carry leaves scores in original class',async()=>{
+  const f=await fixture();try{
+    const s=await f.create('a');
+    const subjectId=crypto.randomUUID();
+    await f.db.insert(schema.assessments).values({studentId:s.id,classId:'a',subjectId,term:'First Term',session:'2026/2027',firstCA:12,total:12});
+    await promoteWithHistory(f.db,{currentClassId:'a',nextClassId:'b',studentIds:[s.id]},context);
+    const rows=(await f.pg.query('SELECT class_id FROM assessments WHERE student_id=$1',[s.id])).rows;
+    assert.deepEqual(rows,[{class_id:'a'}]);
+  }finally{await f.pg.close();}
 });
