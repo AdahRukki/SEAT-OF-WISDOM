@@ -189,14 +189,12 @@ function generateClassicReport(params: ReportCardParams): string {
     ${behavioralInterpretation ? `<div style="text-align:center;margin-top:6px;font-size:9px;font-weight:700;color:#1e3a8a;">${safeComment(behavioralInterpretation)}</div>` : ''}
   `;
 
-  const signatureHtml = `<div style="height:48px;margin-bottom:4px;display:flex;align-items:flex-end;justify-content:center;"><img src="${absUrl(principalSignatureUrl || '/principal-stamp.png')}" alt="Principal Signature" style="max-height:48px;max-width:160px;" /></div>`;
+  const signatureHtml = `<div class="report-stamp-slot"><img class="report-stamp" src="${absUrl(principalSignatureUrl || '/principal-stamp.png')}" alt="Principal Signature" /></div>`;
 
   return `<!DOCTYPE html>
 <html>
   <head>
     <title>Report Card - ${safeComment(studentName)}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
       @page { size: A4 portrait; margin: 12mm; }
@@ -337,7 +335,7 @@ function generateBlaqReport(p: ReportCardParams): string {
   '<section class="academic">'+head('Academic performance')+'<table><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th><th>Subject avg.</th><th>Position</th></tr></thead><tbody>'+rows+'</tbody></table></section>'+
   '<div class="split"><section>'+head('Performance summary')+'<table>'+pair('Total score',total+' / '+p.subjects.length*100)+pair('Average score',avg.toFixed(1)+'%')+pair('Overall grade',grade.grade)+pair('Overall remark',grade.remark) +'</table></section><section>'+head('Behavioural assessment')+'<table>'+ratings.map(([n,v])=>pair(n,getRatingText(normalizeReportRating(v)))).join('')+'</table>'+behavioralRatingKeyHtml()+'</section></div>'+
   '<div class="comments"><section>'+head("Teacher’s comment")+'<p>'+escape(p.teacherComment||'—')+'</p></section><section>'+head("Principal’s comment")+'<p>'+escape(p.principalComment||'—')+'</p></section><section>'+head(p.term==='Third Term'?'Promotion decision':'Next term begins')+'<p class="decision">'+escape(p.term==='Third Term'?p.promotionText||'Pending':date)+'</p></section></div>'+
-  '<section class="key">'+head('Grading key')+'<table><tr>'+bands.map(([lo,hi])=>'<th>'+lo+'–'+hi+'</th>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).grade)+'</td>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).remark)+'</td>').join('')+'</tr></table></section><div class="signatures"><div><div class="sig">'+(sig?'<img src="'+sig+'" alt="Principal signature">':'')+'</div><div class="siglabel">Principal</div></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
+  '<section class="key">'+head('Grading key')+'<table><tr>'+bands.map(([lo,hi])=>'<th>'+lo+'–'+hi+'</th>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).grade)+'</td>').join('')+'</tr><tr>'+bands.map(([lo])=>'<td>'+escape(calculateGrade(lo).remark)+'</td>').join('')+'</tr></table></section><div class="signatures"><div><div class="sig report-stamp-slot">'+(sig?'<img class="report-stamp" src="'+sig+'" alt="Principal signature">':'')+'</div><div class="siglabel">Principal</div></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
 }
 
 /** Both monochrome designs use identical archived academic data. */
@@ -445,7 +443,7 @@ function generateMonoReport(p: ReportCardParams, template: "bloom" | "crest"): s
     + '<section>' + heading("Academic performance") + '<table><colgroup>' + (stats ? [4,25,7,7,7,8,7,15,10,10] : [5,32,8,8,9,10,8,20]).map(width => '<col style="width:' + width + '%">').join("") + '</colgroup><thead><tr><th>S/N</th><th>Subject</th><th>CA 1<br>(20)</th><th>CA 2<br>(20)</th><th>Exam<br>(60)</th><th>Total<br>(100)</th><th>Grade</th><th>Remark</th>' + (stats ? '<th>Subject avg.</th><th>Position</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></section>'
     + '<div class="mono-panels"><section class="mono-panel">' + heading("Behavioural assessment") + ratings.map(([n,v]) => '<div class="mono-rating"><span>' + e(n) + '</span><strong>' + e(getRatingText(normalizeReportRating(v))) + '</strong></div>').join("") + (p.behavioralInterpretation ? '<div class="mono-behaviour-summary">' + e(p.behavioralInterpretation) + '</div>' : '') + behavioralRatingKeyHtml() + '</section><section class="mono-panel mono-comments">' + heading("Comments") + '<strong>Class teacher</strong><p>' + e(p.teacherComment || '—') + '</p><strong>Principal</strong><p>' + e(p.principalComment || '—') + '</p></section></div>'
     + '<div class="mono-decision"><strong>' + (p.term === "Third Term" ? "Promotion decision: " : "Next term begins: ") + '</strong>' + e(p.term === "Third Term" ? p.promotionText || "Pending" : nextDate) + (p.term === "Third Term" && p.nextTermDate && nextDate !== "TBA" ? ' · <strong>Next term begins: </strong>' + e(nextDate) : '') + '</div>'
-    + '<div class="mono-footer"><div class="mono-key"><strong>GRADING KEY</strong><div class="mono-key-items">' + bands.map(([lo,hi]) => '<span><strong>' + e(calculateGrade(lo).grade) + '</strong> ' + lo + "–" + hi + " · " + e(calculateGrade(lo).remark) + '</span>').join("") + '</div></div><div class="mono-sign">' + (signature ? '<img src="' + signature + '" alt="Principal signature">' : '') + '<strong>Principal</strong></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
+    + '<div class="mono-footer"><div class="mono-key"><strong>GRADING KEY</strong><div class="mono-key-items">' + bands.map(([lo,hi]) => '<span><strong>' + e(calculateGrade(lo).grade) + '</strong> ' + lo + "–" + hi + " · " + e(calculateGrade(lo).remark) + '</span>').join("") + '</div></div><div class="mono-sign">' + (signature ? '<div class="report-stamp-slot"><img class="report-stamp" src="' + signature + '" alt="Principal signature"></div>' : '') + '<strong>Principal</strong></div></div></div><button class="print-button" onclick="window.print()">Print Report Card</button></body></html>';
 }
 
 /** Neutral print palette and a single physical content width, shared by every design. */
@@ -456,11 +454,19 @@ export const REPORT_PRINT_CSS = `
     width: ${REPORT_WIDTH_PX}px !important; max-width: none !important;
     margin: 0 auto !important; box-shadow: none !important;
     box-sizing: border-box !important; background: #fff !important; color: #111 !important;
-    border-color: #444 !important; font-family: Arial, sans-serif !important;
+    border-color: #444 !important; font-family: "Times New Roman", "Liberation Serif", Times, serif !important;
     overflow: visible !important; overflow-wrap: anywhere;
   }
   .report-card *, .report-card *::before, .report-card *::after { box-sizing: border-box; }
-  .report-card * { color: #111 !important; border-color: #777 !important; min-width: 0; }
+  .report-card * { color: #111 !important; border-color: #777 !important; min-width: 0; font-family: "Times New Roman", "Liberation Serif", Times, serif !important; }
+  /* Give the existing stamp/signature artwork a much larger dedicated box.
+     Preserve its aspect ratio and the shared single-page A4 fit. */
+  .report-card .report-stamp-slot { display: flex; align-items: center; justify-content: center; width: 100%; height: 90px !important; margin: 0 auto 4px; }
+  .report-card .report-stamp-slot img.report-stamp { display: block; width: 100% !important; height: 90px !important; max-width: 180px !important; max-height: 90px !important; object-fit: contain; margin: 0 auto !important; }
+  .report-card .mono-footer { grid-template-columns: minmax(0,1fr) 180px; gap: 10px; }
+  .report-card .signatures > div { width: 190px; }
+  .report-card.report-fit-compact .report-stamp-slot { height: 78px !important; }
+  .report-card.report-fit-compact .report-stamp-slot img.report-stamp { height: 78px !important; max-height: 78px !important; }
   .report-card img { filter: grayscale(1); }
   .report-card .report-contact-block { margin: 3px 0 4px; min-width: 0; text-align: inherit; }
   .report-card .report-contact { font-size: 11px !important; font-weight: 600; line-height: 1.4 !important; margin: 0 !important; letter-spacing: .15px; overflow-wrap: anywhere; }
@@ -501,7 +507,6 @@ export const REPORT_PRINT_CSS = `
   .report-card[data-template="classic"] > div:nth-child(3) { padding: 10px 12px !important; }
   .report-card[data-template="classic"] table:first-of-type th:first-child { width: 30%; }
   .report-card[data-template="classic"] td, .report-card[data-template="classic"] th { padding: 4px 4px !important; }
-  .report-card[data-template="classic"] [style*="Playfair Display"] { font-family: Georgia, serif !important; }
   .report-card.report-fit-compact { padding: 8px !important; }
   .report-card.report-fit-compact td, .report-card.report-fit-compact th {
     padding: 3px 4px !important; line-height: 1.4 !important;
