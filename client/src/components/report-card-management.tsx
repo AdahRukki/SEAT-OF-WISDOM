@@ -127,12 +127,17 @@ interface GeneratedReportCard {
 }
 
 export function ReportCardManagement({
-  classes,
+  classes: parentClasses,
   user,
   selectedSchoolId: initialSchoolId = "",
   schools = [],
 }: ReportCardManagementProps) {
   const [activeSchoolId, setActiveSchoolId] = useState(initialSchoolId);
+  const {data:classes = parentClasses} = useQuery<any[]>({
+    queryKey:["/api/admin/classes",activeSchoolId],
+    queryFn:()=>apiRequest("/api/admin/classes?schoolId="+encodeURIComponent(activeSchoolId)),
+    enabled:!!activeSchoolId,
+  });
   const [selectedClass, setSelectedClass] = useState("");
   const [selectedTerm, setSelectedTerm] = useState("");
   const [selectedSession, setSelectedSession] = useState("");
@@ -173,12 +178,6 @@ export function ReportCardManagement({
     queryFn: () => apiRequest(activeSchoolId ? `/api/admin/generated-reports?schoolId=${activeSchoolId}` : "/api/admin/generated-reports"),
   });
 
-  // Fetch students for selected class
-  const { data: students = [], isError: studentsError, refetch: retryStudents } = useQuery<any[]>({
-    queryKey: [`/api/admin/students/class/${selectedClass}`],
-    enabled: !!selectedClass,
-  });
-
   // Use same academic info query as Settings for synchronization (school-aware)
   const { data: academicInfo } = useQuery<{
     currentSession: string | null;
@@ -197,6 +196,16 @@ export function ReportCardManagement({
     queryKey: ["/api/admin/promotion-status", activeSchoolId, promotionStatusSession],
     queryFn: () => apiRequest(`/api/admin/promotion-status?schoolId=${activeSchoolId}${promotionStatusSession ? `&session=${encodeURIComponent(promotionStatusSession)}` : ""}`),
     enabled: !!activeSchoolId,
+  });
+
+  const historicalRoster = (promotionStatus?.promoted && promotionStatus.session === selectedSession)
+    || academicInfo?.currentTerm !== selectedTerm || academicInfo?.currentSession !== selectedSession;
+  const { data: students = [], isError: studentsError, refetch: retryStudents } = useQuery<any[]>({
+    queryKey: [`/api/admin/students/class/${selectedClass}`,selectedTerm,selectedSession,historicalRoster],
+    queryFn: () => apiRequest(historicalRoster
+      ? "/api/admin/students/historical-by-class?" + new URLSearchParams({classId:selectedClass,term:selectedTerm,session:selectedSession})
+      : `/api/admin/students/class/${selectedClass}`),
+    enabled: !!selectedClass && !!academicInfo && !!selectedSession && !!selectedTerm,
   });
 
   // Fetch academic sessions
@@ -451,13 +460,23 @@ export function ReportCardManagement({
     void queryClient.invalidateQueries({queryKey:["/api/admin/validate-report-data-bulk"]});
   };
 
-  // Generate all report cards for the entire school with date selection
+  const [reportTarget, setReportTarget] = useState<{id:string; name:string; classId:string} | null>(null);
+  const [generationIssues, setGenerationIssues] = useState<string[]>([]);
+  useEffect(() => {
+    setGenerationIssues([]);
+    setSkippedStudents([]);
+    setGenerationSummary(null);
+    setShowResumptionDateDialog(false);
+    setReportTarget(null);
+  }, [activeSchoolId,selectedClass,selectedTerm,selectedSession]);
   const handleGenerateAllReports = async () => {
     if (user?.role !== "admin" || generationLock.current) return;
     generationLock.current = true;
     setIsGeneratingReports(true);
     setShowResumptionDateDialog(false);
     setSkippedStudents([]);
+    setGenerationIssues([]);
+    setShowPromotionPrompt(false);
     setGenerationSummary(null);
     setIndividuallyGenerated(new Set());
 
@@ -472,132 +491,78 @@ export function ReportCardManagement({
       const resumptionDateStr = dateResult.data?.date;
       if (dateResult.isError || !validNextTermDate(resumptionDateStr)) throw new Error("Set the Next Term Begins date in General School before generating reports.");
 
-      // Always validate the selected school and period immediately before generation.
-      // Do not use potentially stale class-level validation from React state.
-      await queryClient.cancelQueries({queryKey:schoolValidationKey});
-      const fresh = await schoolValidateMutation.mutateAsync(period) as SchoolValidation;
-      const freshClasses = fresh.classes;
-      const freshStudents = fresh.studentResults;
-      queryClient.setQueryData(schoolValidationKey, fresh);
-
-      // Split students into validated and skipped groups
-      const validatedStudentIds = new Set<string>();
+      const currentClasses: any[] = await apiRequest("/api/admin/classes?schoolId="+encodeURIComponent(activeSchoolId));
+      const targets = currentClasses.filter(c => (c.schoolId === activeSchoolId || c.school?.id === activeSchoolId)
+        && (!selectedClass || c.id === selectedClass));
+      if (!targets.length || (reportTarget && reportTarget.classId !== selectedClass))
+        throw new Error("Check the selected school and class.");
+      const issues: string[] = [];
+      const participating = new Set<string>();
       const newSkippedStudents: SkippedStudent[] = [];
-
-      Object.entries(freshStudents).forEach(([studentId, validation]) => {
-        if (validation.hasAllScores) {
-          validatedStudentIds.add(studentId);
-        }
-      });
-
-      if (validatedStudentIds.size === 0 && !isThirdTerm) {
-        toast({
-          title: "No Validated Students",
-          description: "No students found with complete scores. Please ensure at least one student has all scores recorded.",
-          variant: "destructive",
-        });
-        return;
-      }
-
       let generatedCount = 0;
-
-      // Publish scores and generate reports for validated students only
-      for (const classId in freshClasses) {
-        const classResult = freshClasses[classId];
-
-        // Get students for this class. If the one-time bulk promotion already ran
-        // for the session being generated, students have MOVED to their next classes,
-        // so the current roster is wrong — use the historical roster (students who
-        // had assessments / promotion-ledger membership in this class+session) instead.
-        const promotedForThisSession =
-          promotionStatus?.promoted && promotionStatus.session === currentSession;
-        const classStudents = (promotedForThisSession || academicInfo?.currentTerm !== currentTerm || academicInfo?.currentSession !== currentSession)
-          ? await apiRequest(
-              `/api/admin/students/historical-by-class?classId=${encodeURIComponent(classId)}&term=${encodeURIComponent(currentTerm || "")}&session=${encodeURIComponent(currentSession || "")}`,
-            )
-          : await apiRequest(`/api/admin/students/class/${classId}`);
-
-        // Collect skipped students for this class.
-        // In Third Term, students in classes with zero validated students are excluded from
-        // report generation but must NOT be added to skippedStudents — they still need
-        // to be promoted/graduated. Only add to skipped when the class has some validated
-        // students (i.e. the class participates in report generation this term).
-        for (const student of classStudents) {
-          if (!validatedStudentIds.has(student.id)) {
-            const validation = freshStudents[student.id];
-            newSkippedStudents.push({
-              studentId: student.id,
-              studentName: formatStudentName(student.user),
-              classId,
-              className: classResult.className,
-              missingSubjects: validation?.missingSubjects || [],
-              hasAttendance: validation?.hasAttendance || false,
-            });
+      const reason = (e:unknown) => e instanceof Error ? e.message : "Request failed";
+      for (const cls of targets) {
+        const classId = cls.id;
+        const body = {classId, term:currentTerm, session:currentSession};
+        try {
+          // Validate each class independently. Never reuse another class's result for a transferred student.
+          const {results}: {results:Record<string,ValidationResult>} =
+            await apiRequest("/api/admin/validate-report-data-bulk",{method:"POST",body});
+          const historical = (promotionStatus?.promoted && promotionStatus.session === currentSession)
+            || academicInfo?.currentTerm !== currentTerm || academicInfo?.currentSession !== currentSession;
+          const roster: any[] = historical
+            ? await apiRequest("/api/admin/students/historical-by-class?" + new URLSearchParams(body))
+            : await apiRequest(`/api/admin/students/class/${classId}`);
+          const members = roster.filter(student => !reportTarget || student.id === reportTarget.id);
+          if (reportTarget && !members.length) throw new Error("Student missing from this period’s roster.");
+          if (!reportTarget && Object.keys(results).some(id => !members.some(s=>s.id===id)))
+            issues.push(cls.name + " — Some validated students are absent from the roster.");
+          const ready = [];
+          for (const student of members) {
+            const validation = results[student.id];
+            const studentName = formatStudentName(student.user);
+            if (!validation) {
+              issues.push(cls.name + " · " + studentName + " — No validation record for this period.");
+            } else if (!validation.hasAllScores) {
+              newSkippedStudents.push({studentId:student.id,studentName,classId,className:cls.name,
+                missingSubjects:validation.missingSubjects || [],hasAttendance:validation.hasAttendance});
+            } else ready.push({studentId:student.id,studentName});
           }
-        }
-
-        const classHasValidatedStudents = classStudents.some((s: any) => validatedStudentIds.has(s.id));
-
-        if (classHasValidatedStudents) {
-          // Publish scores for this class (only affects validated students server-side)
-          try {
-            await apiRequest('/api/admin/publish-scores', {
-              method: 'POST',
-              body: {
-                classId: classId,
-                term: currentTerm,
-                session: currentSession,
-                nextTermResumes: resumptionDateStr
-              }
-            });
-          } catch (publishError) {
-            console.error(`Failed to publish scores for class ${classId}:`, publishError);
-            throw publishError;
-          }
-
-          for (const student of classStudents) {
-            if (validatedStudentIds.has(student.id)) {
-              try {
-                await createReportMutation.mutateAsync({
-                  studentId: student.id,
-                  classId: classId,
-                  term: currentTerm,
-                  session: currentSession,
-                  studentName: formatStudentName(student.user),
-                  className: classResult.className,
-                  totalScore: "0",
-                  averageScore: "0",
-                  attendancePercentage: "0",
-                  resumptionDate: resumptionDateStr,
-                });
-                generatedCount++;
-              } catch (error) {
-                console.error(
-                  `Failed to generate report for student ${student.id}:`,
-                  error,
-                );
-                throw error;
-              }
+          if (!ready.length) continue;
+          await apiRequest("/api/admin/publish-scores",{method:"POST",body:{...body,nextTermResumes:resumptionDateStr}});
+          participating.add(classId);
+          for (const student of ready) {
+            try {
+              await apiRequest("/api/admin/generated-reports",{method:"POST",body:{...body,...student,
+                className:cls.name,resumptionDate:resumptionDateStr}});
+              generatedCount++;
+            } catch (error) {
+              issues.push(cls.name + " · " + student.studentName + " — " + reason(error));
             }
           }
+        } catch (error) {
+          issues.push(cls.name + " — " + reason(error));
         }
       }
+      setGenerationIssues(issues);
+      void queryClient.invalidateQueries({queryKey:["/api/admin/generated-reports",activeSchoolId]});
+      refreshValidation();
 
       setSkippedStudents(newSkippedStudents);
       setGenerationSummary({ generated: generatedCount, skipped: newSkippedStudents.length });
       setSkippedPanelOpen(true);
 
       toast({
-        title: "Reports Generated",
-        description: `Reports generated for ${generatedCount} student${generatedCount !== 1 ? "s" : ""}. ${newSkippedStudents.length > 0 ? `${newSkippedStudents.length} student${newSkippedStudents.length !== 1 ? "s were" : " was"} skipped due to incomplete data.` : ""}`.trim(),
+        title: issues.length ? "Generation incomplete" : "Generation complete",
+        description: `${generatedCount} generated · ${newSkippedStudents.length} skipped · ${issues.length} errors`,
       });
 
       // Only a successful current-period generation may advance the calendar.
-      if (generatedCount > 0 && academicInfo?.currentTerm === currentTerm &&
+      if (!selectedClass && !reportTarget && !issues.length && generatedCount > 0 && academicInfo?.currentTerm === currentTerm &&
           academicInfo?.currentSession === currentSession) {
         if (isThirdTerm) {
-          // Preserve the existing promotion policy for classes with no report-ready students.
-          setPendingSkippedIds(new Set(newSkippedStudents.filter(s => freshClasses[s.classId]?.validatedStudents > 0).map(s => s.studentId)));
+          setPendingSkippedIds(new Set(newSkippedStudents.filter(s => participating.has(s.classId)).map(s => s.studentId)));
+
           setPromotionPeriod(period);
           setShowPromotionPrompt(true);
         } else {
@@ -803,8 +768,6 @@ export function ReportCardManagement({
     },
   });
 
-
-
   // Handle individual validate & generate for a skipped student
   const handleIndividualValidateAndGenerate = async (skipped: SkippedStudent) => {
     setIndividualValidating((prev) => new Set(prev).add(skipped.studentId));
@@ -943,31 +906,13 @@ export function ReportCardManagement({
   };
 
   const handleGenerateReportCard = (student: any) => {
-    // This would trigger the existing report card generation logic
-    // For now, we'll create a record that the report was generated
-    const validation = validationResults[student.id];
-    if (!validation || !canGenerateReport(student.id)) {
-      toast({
-        title: "Cannot Generate Report",
-        description:
-          "Student data is incomplete. Please ensure all scores and attendance are recorded.",
-        variant: "destructive",
-      });
+    if (!selectedClass || !canGenerateReport(student.id)) return;
+    if (user?.role === "sub-admin") {
+      createReportMutation.mutate({studentId:student.id, classId:selectedClass, term:selectedTerm, session:selectedSession});
       return;
     }
-
-    // Create report card record
-    createReportMutation.mutate({
-      studentId: student.id,
-      classId: selectedClass,
-      term: selectedTerm,
-      session: selectedSession,
-      studentName: formatStudentName(student.user),
-      className: classes.find((c) => c.id === selectedClass)?.name || "",
-      totalScore: "0", // This would be calculated from actual scores
-      averageScore: "0", // This would be calculated from actual scores
-      attendancePercentage: "0", // This would be calculated from attendance data
-    });
+    setReportTarget({id:student.id, name:formatStudentName(student.user), classId:selectedClass});
+    setShowResumptionDateDialog(true);
   };
 
   // Batch generation function
@@ -1271,8 +1216,14 @@ export function ReportCardManagement({
 
       <Dialog open={showResumptionDateDialog} onOpenChange={setShowResumptionDateDialog}>
         <DialogContent className="sm:max-w-md">
-          <DialogHeader><DialogTitle>Generate School Report Cards</DialogTitle>
-            <DialogDescription>Automatically check the selected school and reporting period, generate ready reports, and list incomplete records. This publishes eligible results. The existing term advancement rules still apply.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{reportTarget ? "Generate Student Report" : selectedClass ? "Generate Class Reports" : "Generate School Report Cards"}</DialogTitle>
+            <DialogDescription>
+              {schools.find(s=>s.id===activeSchoolId)?.name} · {classes.find(c=>c.id===selectedClass)?.name || "All classes"} · {selectedTerm} {selectedSession}.
+              {reportTarget ? " Issue only the report for " + reportTarget.name + ". Scores are published for the whole class." :
+                " Publish class scores and issue reports for eligible students."}
+              {selectedClass ? " The academic term will stay unchanged." : " A successful school run can advance the term or prompt for promotion."}
+            </DialogDescription></DialogHeader>
+
           <p className="text-sm">Next term begins: <strong>{nextTermDate.data?.date || "Not configured"}</strong></p>
           <DialogFooter className="flex gap-2">
             <Button variant="outline" onClick={()=>setShowResumptionDateDialog(false)}>Cancel</Button>
@@ -1434,18 +1385,18 @@ export function ReportCardManagement({
                 {!validAttendancePeriod(selectedTerm,selectedSession) ? <p>Select a term and session to check report readiness.</p> :
                   validationError ? <p className="text-destructive">Could not load validation results. The system will retry automatically. <button type="button" className="underline" onClick={refreshValidation}>Retry now</button></p> :
                   isValidating && !schoolValidation.data ? <p>Checking records automatically…</p> :
-                  schoolValidation.data ? <><p className="font-medium">{schoolValidation.data.summary.readyStudents} of {schoolValidation.data.summary.totalStudents} students ready</p><p className="text-xs text-muted-foreground">{isValidating ? "Updating…" : "Automatically checked · refreshes every minute while this tab is open."}</p></> :
+                  selectedClass && classValidation.data ? <p>{readyCount} of {students.length} students ready in this class</p> : schoolValidation.data ? <><p className="font-medium">{schoolValidation.data.summary.readyStudents} of {schoolValidation.data.summary.totalStudents} students ready</p><p className="text-xs text-muted-foreground">{isValidating ? "Updating…" : "Automatically checked · refreshes every minute while this tab is open."}</p></> :
                   <p>Checking report readiness…</p>}
               </div>
               <Button
-                onClick={() => setShowResumptionDateDialog(true)}
+                onClick={() => { setReportTarget(null); setShowResumptionDateDialog(true); }}
                 disabled={user?.role !== "admin" || !activeSchoolId || !selectedTerm || !selectedSession || !nextTermDate.data?.date || nextTermDate.isError || isGeneratingReports}
                 size="sm"
                 className="h-8 text-xs bg-green-600 hover:bg-green-700 text-white disabled:opacity-50"
                 data-testid="button-generate-all-reports"
               >
                 <BookOpen className="w-3.5 h-3.5 mr-1.5" />
-                {isGeneratingReports ? "Validating & generating…" : "Generate All Report Cards"}
+                {isGeneratingReports ? "Validating & generating…" : selectedClass ? "Generate Class Reports" : "Generate All Report Cards"}
               </Button>
             </div>
 
@@ -1576,10 +1527,14 @@ export function ReportCardManagement({
               </CardContent>
             </Card>
           )}
-
+          {generationIssues.length > 0 && <div role="alert" className="rounded-lg border border-red-300 p-3 text-sm">
+            <strong>Generation incomplete · {generationIssues.length} issues</strong>
+            <ul className="max-h-60 overflow-auto list-disc pl-5">{generationIssues.map((issue,i)=><li key={i}>{issue}</li>)}</ul>
+            <p>Correct the issues and retry the affected class or student.</p>
+          </div>}
           {/* Generation Summary Banner */}
           {generationSummary && (
-            <div className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2.5 text-sm ${generationSummary.skipped === 0 ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+            <div className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2.5 text-sm ${!generationIssues.length && generationSummary.skipped === 0 ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
               <CheckCircle className="w-4 h-4 shrink-0" />
               <span className="flex-1">
                 Reports generated for <strong>{generationSummary.generated}</strong> student{generationSummary.generated !== 1 ? "s" : ""}.
@@ -1806,14 +1761,14 @@ export function ReportCardManagement({
                           <Button
                             size="sm"
                             variant={isReady ? "default" : "outline"}
-                            disabled={!canGenerateReport(student.id) || generatingReports.has(student.id)}
+                            disabled={(user?.role === "admin" && !activeSchoolId) || !canGenerateReport(student.id) || isGeneratingReports || (user?.role === "admin" && (!nextTermDate.data?.date || nextTermDate.isError)) || generatingReports.has(student.id)}
                             onClick={() => handleGenerateReportCard(student)}
                             className="h-7 px-2 text-xs shrink-0"
                           >
                             {generatingReports.has(student.id) ? (
                               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                             ) : (
-                              <><Download className="w-3.5 h-3.5 sm:mr-1" /><span className="hidden sm:inline">Generate</span></>
+                              <><Download className="w-3.5 h-3.5 sm:mr-1" /><span className="inline">Generate</span></>
                             )}
                           </Button>
                         </div>
