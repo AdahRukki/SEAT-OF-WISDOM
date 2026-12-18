@@ -7,6 +7,7 @@ import { createReportAssetLoader } from "./report-pdf-assets";
 import { createReportPdfDocument, type PdfLayoutReport } from "./report-pdf-document";
 import { printReportDocument, ServerPdfUnavailable } from "./report-pdf-chromium";
 import { createReportPdfCache } from "./report-pdf-cache";
+import { assertCompleteReportPdfPages } from "./report-pdf-verification";
 import type { ReportPdfSnapshot } from "./report-pdf-data";
 import { MAX_SERVER_REPORT_PDF_PAGES } from "@shared/server-report-pdf";
 
@@ -55,7 +56,7 @@ export async function renderServerReportPdf(reports: ReportPdfSnapshot[], option
   // Authorization and fresh snapshot/asset contents are read before every
   // lookup. Include scope, order, versions, current contact and exact artwork
   // bytes through the generated markup and content-hashed asset keys.
-  const key = createHash("sha256").update(JSON.stringify([scope, reports.map(r=>[r.reportId,r.version]),layout])).digest("hex");
+  const key = createHash("sha256").update(JSON.stringify(["a4-layout-v2",scope, reports.map(r=>[r.reportId,r.version]),layout])).digest("hex");
   const cached = cache.get(key);
   if (cached) return { ...cached, cacheHit:true };
   const html = createReportPdfDocument(layout,loader.assets);
@@ -65,16 +66,22 @@ export async function renderServerReportPdf(reports: ReportPdfSnapshot[], option
     if (error instanceof ServerPdfUnavailable) throw error;
     throw new ServerPdfUnavailable("Chromium could not start or render the batch");
   }
-  // Guard against an extra or missing page caused by browser pagination.
-  // pdf-parse is already an installed production dependency.
+  // Verify the page count AND lower-page contents before returning/caching.
+  // A clipped report can otherwise have a perfectly valid page count.
   try {
     const { PDFParse } = createRequire(import.meta.url)("pdf-parse");
     const parser = new PDFParse({data:new Uint8Array(result.pdf)});
     try {
       const info = await parser.getInfo();
       if (info.total !== reports.length) throw new ServerPdfUnavailable("Server PDF page count did not match the selection");
+      const extracted = await parser.getText();
+      assertCompleteReportPdfPages(extracted.pages,reports.map((report,i)=>({
+        studentId:report.params.studentId,
+        requireNextTerm:layout[i].html.includes('class="next-term-label"'),
+        requirePromotion:report.params.term==="Third Term" && (layout[i].html.includes("Promotion decision") || layout[i].html.includes("Final Decision")),
+      })));
     } finally { await parser.destroy(); }
-  } catch { throw new ServerPdfUnavailable("Could not verify the server PDF page count"); }
+  } catch { throw new ServerPdfUnavailable("Could not verify complete report pages; using the browser exporter"); }
   if (signal.aborted) throw new ServerPdfUnavailable("Server PDF rendering was cancelled");
   cache.set(key,result);
   return { ...result, cacheHit:false };

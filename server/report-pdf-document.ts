@@ -18,9 +18,10 @@ export function createReportPdfDocument(reports: PdfLayoutReport[], assets: Reco
 <title>Seat of Wisdom Academy reports</title><style>
 @page{size:A4 portrait;margin:0}
 html,body{margin:0;padding:0;background:white}
-.pdf-sheet{position:relative;display:block;width:209.8mm;height:296.8mm;overflow:hidden;break-inside:avoid;page-break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+.pdf-sheet{position:relative;display:flow-root;box-sizing:border-box;width:209.8mm;height:296.8mm;break-inside:avoid;page-break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 .pdf-sheet+.pdf-sheet{break-before:page;page-break-before:always}
-.pdf-host{position:absolute;transform-origin:top left;margin:0;padding:0;font-family:"Times New Roman","Liberation Serif",Times,serif}
+.pdf-position{display:flow-root;margin:0;padding:0}
+.pdf-host{display:block;margin:0;padding:0;font-family:"Times New Roman","Liberation Serif",Times,serif}
 </style></head><body><main id="pages"></main>
 <script type="application/json" id="report-payload">${payload}</script>
 <script nonce="${nonce}">
@@ -37,7 +38,7 @@ window.__reportPdfReady = (async () => {
     if (!stylesheet) {
       stylesheet = new CSSStyleSheet();
       stylesheet.replaceSync(css + "\\n:host{display:block;print-color-adjust:exact;-webkit-print-color-adjust:exact}");
-      // Use the exact measured screen layout when printing. Template-specific
+      // Keep one stable layout in print media. Template-specific
       // @page and print declarations must not override the shared A4 geometry.
       for (let i = stylesheet.cssRules.length - 1; i >= 0; i--) {
         const rule = stylesheet.cssRules[i];
@@ -47,6 +48,8 @@ window.__reportPdfReady = (async () => {
     }
     const sheet = document.createElement("section");
     sheet.className = "pdf-sheet";
+    const position = document.createElement("div");
+    position.className = "pdf-position";
     const host = document.createElement("div");
     host.className = "pdf-host";
     host.style.width = width + "px";
@@ -73,8 +76,8 @@ window.__reportPdfReady = (async () => {
       while (cell.firstChild) content.appendChild(cell.firstChild);
       cell.appendChild(content);
     }
-    root.appendChild(card); sheet.appendChild(host); pages.appendChild(sheet);
-    sheets.push({card,host,name:report.name});
+    root.appendChild(card); position.appendChild(host); sheet.appendChild(position); pages.appendChild(sheet);
+    sheets.push({card,host,position,sheet});
   }
   await Promise.all(images.map(image=>image.decode()));
   await document.fonts.ready;
@@ -83,18 +86,58 @@ window.__reportPdfReady = (async () => {
     const small = [...card.querySelectorAll("*")].filter(node=>[...node.childNodes].some(child=>child.nodeType===3 && child.textContent.trim()) && parseFloat(getComputedStyle(node).fontSize) < minFont);
     for (const node of small) node.style.setProperty("font-size",minFont+"px","important");
   }
-  const measure = card => ({width:Math.ceil(Math.max(card.getBoundingClientRect().width,card.scrollWidth)),height:Math.ceil(Math.max(card.getBoundingClientRect().height,card.scrollHeight))});
+  // CSS transforms leave the original layout box unscaled, so Chromium can
+  // fragment/clip it before painting the transformed page. CSS zoom changes
+  // the layout itself; keep the report in normal flow inside its A4 sheet.
+  if (!CSS.supports("zoom", "0.8")) throw new Error("Layout scaling is unavailable");
+  const bounds = card => {
+    const origin = card.getBoundingClientRect();
+    let left=origin.left, right=origin.right, top=origin.top, bottom=origin.bottom;
+    for (const node of card.querySelectorAll("*")) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      left=Math.min(left,rect.left); right=Math.max(right,rect.right);
+      top=Math.min(top,rect.top); bottom=Math.max(bottom,rect.bottom);
+    }
+    return {left,right,top,bottom,origin};
+  };
+  const measure = card => {
+    const box=bounds(card);
+    const right=Math.max(box.right,box.origin.left+card.scrollWidth);
+    const bottom=Math.max(box.bottom,box.origin.top+card.scrollHeight);
+    return {width:Math.ceil(right-box.left),height:Math.ceil(bottom-box.top),
+      offsetX:box.origin.left-box.left,offsetY:box.origin.top-box.top};
+  };
+  // Leave a small buffer for fractional CSS-mm and PDF page-size rounding.
+  const safeWidth=width-2, safeHeight=height-2;
   const dims = sheets.map(({card})=>measure(card));
-  sheets.forEach(({card},i)=>{ if(dims[i].height>height || dims[i].width>width+1) card.classList.add("report-fit-compact"); });
+  sheets.forEach(({card},i)=>{ if(dims[i].height>safeHeight || dims[i].width>safeWidth) card.classList.add("report-fit-compact"); });
+  const measured = sheets.map(({card})=>measure(card));
   let smallPrint = 0;
-  for (const {card,host} of sheets) {
-    const measured = measure(card);
-    if (!(measured.width>0 && measured.height>0)) throw new Error("Invalid report size");
-    const scale = Math.min(1,width/measured.width,height/measured.height);
-    host.style.left = (paperWidth-measured.width*scale)/2+"px";
-    host.style.top = margin+"px";
-    host.style.transform = "scale("+scale+")";
+  for (let i=0;i<sheets.length;i++) {
+    const {host,position,sheet}=sheets[i];
+    const fit=measured[i];
+    if (!(fit.width>0 && fit.height>0)) throw new Error("Invalid report size");
+    // A4 offset belongs to an unzoomed wrapper. Zoom only the report itself.
+    const scale = Math.min(1,safeWidth/fit.width,safeHeight/fit.height);
+    position.style.width=(fit.width*scale)+"px";
+    position.style.marginLeft=((paperWidth-fit.width*scale)/2+fit.offsetX*scale)+"px";
+    sheet.style.paddingTop=(margin+fit.offsetY*scale)+"px";
+    host.style.zoom=String(scale);
     if (scale*minPt < minPt-.15) smallPrint++;
+  }
+  // Verify the final painted geometry of every report, including all footer
+  // descendants and stamp images. Never silently hide content beyond the sheet.
+  for (const {card,sheet} of sheets) {
+    const box=bounds(card), paper=sheet.getBoundingClientRect();
+    if (box.left < paper.left+margin-1 || box.right > paper.right-margin+1 ||
+        box.top < paper.top+margin-1 || box.bottom > paper.bottom-margin+1) {
+      throw new Error("Report content exceeds the A4 printable area");
+    }
+    const stamp=card.querySelector(".report-stamp");
+    if (stamp && (!(stamp.getBoundingClientRect().height>0) || !stamp.complete || !stamp.naturalWidth)) {
+      throw new Error("Report stamp did not render");
+    }
   }
   return { pages: sheets.length, smallPrint };
 })();

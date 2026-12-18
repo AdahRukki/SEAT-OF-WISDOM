@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { printReportDocument } from "../../server/report-pdf-chromium";
 import { createReportPdfCache } from "../../server/report-pdf-cache";
 import { createReportPdfDocument } from "../../server/report-pdf-document";
+import { assertCompleteReportPdfPages } from "../../server/report-pdf-verification";
 import { reportAssetPath, rasterMime } from "../../server/report-pdf-assets";
 import { MAX_SERVER_REPORT_PDF_PAGES } from "../../shared/server-report-pdf";
 
@@ -36,6 +37,36 @@ test("the native print document keeps one sheet per report and treats report HTM
   assert.ok(script);
   // Compile, do not execute, the isolated page layout script.
   assert.doesNotThrow(()=>new Function(script));
+});
+
+
+test("a report is laid out at its scaled size before print, without hiding overflow",()=>{
+  const html=createReportPdfDocument([{name:"Test",html:'<div class="report-card">Example</div>'}],{});
+  assert.match(html,/host.style.zoom=String\(scale\)/);
+  assert.match(html,/position.style.marginLeft/);
+  assert.match(html,/Report content exceeds the A4 printable area/);
+  assert.match(html,/const safeWidth=width-2, safeHeight=height-2/);
+  assert.doesNotMatch(html,/host.style.transform/);
+  assert.doesNotMatch(html,/\.pdf-sheet\{[^}]*overflow:\s*hidden/);
+  const renderer=readFileSync("server/report-pdf-chromium.ts","utf8");
+  assert.match(renderer,/Emulation.setEmulatedMedia", \{ media:"print" \}/);
+});
+
+test("PDF verification rejects a report cut off at the behavioural rating key, even with the correct page count",()=>{
+  const expected=[{studentId:"SOWA/26/0001",requireNextTerm:true},{studentId:"SOWA/26/0002",requirePromotion:true}];
+  const footer="Behavioural rating key 5 excellent Class teacher comment Principal comment Grading key Principal";
+  const valid=[{num:1,text:"Student ID SOWA/26/0001 Next term begins "+footer},{num:2,text:"STUDENT ID SOWA / 26 / 0002 Promotion decision "+footer}];
+  assert.doesNotThrow(()=>assertCompleteReportPdfPages(valid,expected));
+  assert.throws(()=>assertCompleteReportPdfPages([valid[0],{num:2,text:"SOWA/26/0002 Promotion decision Behavioural rating key"}],expected),/missing report text/);
+  assert.throws(()=>assertCompleteReportPdfPages([valid[0],{...valid[1],text:valid[1].text.replace(/ Principal$/,"")}],expected),/footer/);
+  assert.throws(()=>assertCompleteReportPdfPages([valid[0],{...valid[1],text:valid[1].text.replace("0002","0003")}],expected),/missing report text/);
+  assert.throws(()=>assertCompleteReportPdfPages([{...valid[0],text:valid[0].text.replace("Next term begins","")},valid[1]],expected),/missing report text/);
+  assert.throws(()=>assertCompleteReportPdfPages([valid[0],{...valid[1],text:valid[1].text.replace("Promotion decision","")}],expected),/promotion decision/);
+  assert.throws(()=>assertCompleteReportPdfPages([{...valid[0],num:2},valid[1]],expected),/page order/);
+  assert.throws(()=>assertCompleteReportPdfPages([valid[0]],expected),/page count/);
+  const service=readFileSync("server/report-batch-pdf.ts","utf8");
+  assert.ok(service.indexOf("assertCompleteReportPdfPages(extracted.pages")>=0);
+  assert.ok(service.indexOf("assertCompleteReportPdfPages(extracted.pages")<service.indexOf("cache.set(key,result)"));
 });
 
 test("PDF cache is bounded, expires, and distinguishes exact scoped keys",async()=>{

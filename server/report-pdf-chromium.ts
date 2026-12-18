@@ -117,7 +117,8 @@ export async function printReportDocument(html: string, expectedPages: number, s
     await send("Page.enable");
     await send("Network.enable");
     await send("Network.setBlockedURLs", { urls: ["http://*", "https://*", "file://*", "ftp://*"] });
-    await send("Emulation.setEmulatedMedia", { media:"screen" });
+    // Measure using print media, matching the actual PDF layout.
+    await send("Emulation.setEmulatedMedia", { media:"print" });
     const { frameTree } = await send("Page.getFrameTree");
     await send("Page.setDocumentContent", { frameId:frameTree.frame.id, html });
     const layout = await send("Runtime.evaluate", { expression:"window.__reportPdfReady", awaitPromise:true, returnByValue:true });
