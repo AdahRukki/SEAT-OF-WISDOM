@@ -1099,18 +1099,6 @@ export default function StudentDashboard() {
                     {issuedReport?.onlinePayload && <p className="text-xs text-muted-foreground mb-3">
                       Online report · Shows the latest complete results released by your school.
                     </p>}
-                    {issuedReport?.current && (
-                      <p className="text-xs text-muted-foreground mb-3">
-                        Official issued report · Version {issuedReport.current.version}.
-                        Results remain as approved until the school issues a revised version.
-                      </p>
-                    )}
-                    {issuedReport?.legacy && (
-                      <p className="text-xs text-amber-700 mb-3">
-                        Legacy report: this older result has no saved official snapshot.
-                        Ask the school if an archived copy is required.
-                      </p>
-                    )}
                     {/* Subject Scores List - Compact */}
                     <div className="space-y-2 mb-4">
                       {shownSubjectRows.map((assessment, idx) => {
