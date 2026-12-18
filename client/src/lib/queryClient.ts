@@ -47,6 +47,8 @@ export async function apiRequest(
     body?: unknown;
     // Only for explicitly read-only export endpoints that use POST for IDs.
     readOnly?: boolean;
+    // Permission changes must never be queued for replay after a connection loss.
+    onlineOnly?: boolean;
     timeoutMs?: number;
   }
 ): Promise<any> {
@@ -80,14 +82,14 @@ export async function apiRequest(
       credentials: "include",
     }, options?.timeoutMs);
   } catch (err) {
-    if (!options?.readOnly && isTransportError(err) && isWriteMethod(method) && !isFormData) {
+    if (!options?.onlineOnly && !options?.readOnly && isTransportError(err) && isWriteMethod(method) && !isFormData) {
       enqueueOperation(url, method, requestBody, 'generic');
       throw new OfflineQueuedError();
     }
     throw err;
   }
 
-  if (!options?.readOnly && isWriteMethod(method) && !isFormData && await isOfflineStub(res)) {
+  if (!options?.onlineOnly && !options?.readOnly && isWriteMethod(method) && !isFormData && await isOfflineStub(res)) {
     enqueueOperation(url, method, requestBody, 'generic');
     throw new OfflineQueuedError();
   }

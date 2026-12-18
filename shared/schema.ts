@@ -351,6 +351,18 @@ export const calendarEvents = pgTable("calendar_events", {
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
+// No override means that the original published + issued rule applies.
+export const studentReportAccess = pgTable("student_report_access", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  studentId: uuid("student_id").notNull().references(() => students.id, { onDelete: "cascade" }),
+  classId: varchar("class_id", { length: 50 }).notNull().references(() => classes.id, { onDelete: "cascade" }),
+  term: varchar("term", { length: 20 }).notNull(),
+  session: varchar("session", { length: 20 }).notNull(),
+  mode: varchar("mode", { length: 10 }).notNull().$type<"online" | "issued" | "hidden">(),
+  changedBy: uuid("changed_by").references(() => users.id, { onDelete: "set null" }),
+  changedAt: timestamp("changed_at").notNull().defaultNow(),
+}, table => [unique().on(table.studentId, table.classId, table.term, table.session)]);
+
 // Generated Report Cards table
 export const generatedReportCards = pgTable("generated_report_cards", {
   id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -360,7 +372,7 @@ export const generatedReportCards = pgTable("generated_report_cards", {
   session: varchar("session", { length: 20 }).notNull(),
   studentName: varchar("student_name", { length: 200 }).notNull(),
   className: varchar("class_name", { length: 100 }).notNull(),
-  totalScore: decimal("total_score", { precision: 5, scale: 2 }),
+  totalScore: decimal("total_score", { precision: 8, scale: 2 }),
   averageScore: decimal("average_score", { precision: 5, scale: 2 }),
   attendancePercentage: decimal("attendance_percentage", { precision: 5, scale: 2 }),
   attendanceDays: varchar("attendance_days", { length: 20 }), // e.g., "85 out of 90 days"

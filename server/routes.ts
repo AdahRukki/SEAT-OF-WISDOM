@@ -1,3 +1,4 @@
+import { availableReports, changeReportAccess, isReportHidden, reportAccessRequest } from "./student-report-access";
 import { REPORT_CONTACT_SETTING_KEY, readReportContact, reportContactSchema } from "@shared/report-contact";
 import { MAX_SERVER_REPORT_PDF_PAGES } from "@shared/server-report-pdf";
 import { loadDraftPdfSnapshots, loadOfficialPdfSnapshots } from "./report-pdf-data";
@@ -3302,6 +3303,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Check if scores are published for this class/term/session
       const useClassId = classId as string || student.classId;
+      res.setHeader("Cache-Control", "private, no-store");
+      if (await isReportHidden(db, student.id, useClassId, term, session)) {
+        return res.status(403).json({ error: "This report is not available" });
+      }
       const isPublished = await storage.checkIfScoresPublished(
         useClassId,
         term as string,
@@ -3361,42 +3366,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Check whether a generated report card exists for the logged-in student
-  app.get('/api/student/report-status', authenticate, async (req, res) => {
+  // Report access is bound to the login, never to a student ID from the browser.
+  app.get("/api/student/available-reports", authenticate, async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    const actor = (req as any).user;
+    if (actor.role !== "student") return res.status(403).json({ error: "Student access required" });
     try {
-      const user = (req as any).user;
-      if (user.role !== 'student') {
-        return res.status(403).json({ error: "Student access required" });
-      }
-
-      const { term, session, classId } = req.query;
-      if (!term || !session) {
-        return res.status(400).json({ error: "term and session are required" });
-      }
-
-      const student = await storage.getStudentByUserId(user.id);
-      if (!student) {
-        return res.status(404).json({ error: "Student profile not found" });
-      }
-
-      const useClassId = (classId as string) || student.classId;
-      const reportCards = await storage.getGeneratedReportCardsByStudent(student.id);
-      const generated = reportCards.some(rc =>
-        rc.term === term &&
-        rc.session === session &&
-        (!useClassId || rc.classId === useClassId)
-      );
-
-      res.json({ generated });
+      const student = await storage.getStudentByUserId(actor.id);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      const rows = await availableReports(db, student.id);
+      res.json(rows.map(({classId, className, term, session}) => ({classId, className, term, session})));
     } catch (error) {
-      console.error("Get student report status error:", error);
-      res.status(500).json({ error: "Failed to fetch report status" });
+      console.error("Student report list error:", error);
+      res.status(500).json({ error: "Could not check report access" });
     }
   });
 
-  // Return the approved, immutable report version. For legacy records there
-  // is no archive and the client can display its existing legacy report view.
+  app.get('/api/student/report-status', authenticate, async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    const actor = (req as any).user;
+    if (actor.role !== "student") return res.status(403).json({ error: "Student access required" });
+    try {
+      const {term, session, classId} = req.query;
+      if (!term || !session) return res.status(400).json({error:"term and session are required"});
+      const student = await storage.getStudentByUserId(actor.id);
+      if (!student) return res.status(404).json({ error: "Student not found" });
+      const match = (await availableReports(db, student.id)).find(r =>
+        r.term === term && r.session === session && r.classId === (classId || student.classId));
+      res.json({generated: !!match?.reportId, available: !!match});
+    } catch (error) {
+      console.error("Student report status error:", error);
+      res.status(500).json({error:"Could not check report access"});
+    }
+  });
+
   app.get("/api/student/issued-report", authenticate, async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     const actor = (req as any).user;
     if (actor.role !== "student") return res.status(403).json({ error: "Student access required" });
     try {
@@ -3404,22 +3409,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!classId || !term || !session) return res.status(400).json({ error: "Class, term and session required" });
       const student = await storage.getStudentByUserId(actor.id);
       if (!student) return res.status(404).json({ error: "Student not found" });
-      if (!(await storage.checkIfScoresPublished(classId, term, session))) {
-        return res.status(403).json({ error: "Scores are not published" });
+      const match = (await availableReports(db, student.id)).find(r =>
+        r.classId === classId && r.term === term && r.session === session);
+      if (!match) return res.status(403).json({ error: "This report is not available" });
+      const period = { studentId: student.id, classId, term, session };
+      if (!match.reportId) {
+        // Only a main-admin release for this exact student and period reaches this branch.
+        // No saved report is created on a student's GET request.
+        const { params, averageScore, totalScore } = await buildIssuedReport(period, { studentAccess: true });
+        return res.json({ current: null, legacy: false, onlinePayload: { params, averageScore, totalScore } });
       }
-      const [report] = await db.select().from(generatedReportCards).where(and(
-        eq(generatedReportCards.studentId, student.id),
-        eq(generatedReportCards.classId, classId),
-        eq(generatedReportCards.term, term),
-        eq(generatedReportCards.session, session),
-        eq(generatedReportCards.isCurrent, true),
-      )).limit(1);
-      if (!report) return res.json({ current: null, legacy: false });
-      const version = await findCurrentIssuedVersion(report.id);
-      const legacyPayload = !version ? await buildIssuedReport({ studentId: student.id, classId, term, session }, { preview: true, legacy: true }) : null;
-      res.setHeader("Cache-Control", "no-store");
+      const version = await findCurrentIssuedVersion(match.reportId);
+      const legacyPayload = !version ? await buildIssuedReport(period, { preview: true, legacy: true }) : null;
       res.json({ current: version, legacy: !version, legacyPayload });
     } catch (error) {
+      if (error instanceof ReportIssueError) return res.status(409).json({error:"Your school is still completing this report."});
       console.error("Student issued report error:", error);
       res.status(500).json({ error: "Unable to retrieve issued report" });
     }
@@ -3441,6 +3445,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const useClassId = classId as string || student.classId;
+      res.setHeader("Cache-Control", "private, no-store");
+      if (await isReportHidden(db, student.id, useClassId, term, session)) {
+        return res.status(403).json({ error: "This report is not available" });
+      }
 
       // Check if scores are published for this class/term/session
       const isPublished = await storage.checkIfScoresPublished(
@@ -3486,6 +3494,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const useClassId = classId as string || student.classId;
+      res.setHeader("Cache-Control", "private, no-store");
+      if (await isReportHidden(db, student.id, useClassId, term, session)) {
+        return res.status(403).json({ error: "This report is not available" });
+      }
 
       const attendanceData = await storage.getAttendanceByStudent(
         student.id,
@@ -3517,6 +3529,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const useClassId = classId as string || student.classId;
+      res.setHeader("Cache-Control", "private, no-store");
+      if (await isReportHidden(db, student.id, useClassId, term, session)) {
+        return res.status(403).json({ error: "This report is not available" });
+      }
       const enrolled = await storage.getStudentEnrolledClasses(student.id);
       if (!enrolled.some(c => c.id === useClassId)) {
         return res.status(403).json({ error: "Class is not in student's academic history" });
@@ -6461,6 +6477,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error marking notification as read:", error);
       res.status(500).json({ error: "Failed to mark notification as read" });
+    }
+  });
+
+  app.post("/api/admin/student-report-access", authenticate, requireMainAdmin, requirePermission("tab_reports"), async (req, res) => {
+    const parsed = reportAccessRequest.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({error:"Select a school, reporting period and access scope."});
+    const input = parsed.data;
+    try {
+      const actor = (req as any).user;
+      const result = await changeReportAccess(db, storage, actor.id, input, await storage.getAllClasses(input.schoolId));
+      if (!result) return res.status(404).json({ error: "Class or student not found in the selected school and period." });
+      await logActivity(req, {
+        action: input.enabled ? "grant_report_access" : "hide_report_access",
+        entityType: "report_card", schoolId: input.schoolId,
+        newData: { ...input, outcomes: result.outcomes.map(({className,count,skipped,error}) =>
+          ({className,count,skipped:skipped.length,failed:!!error})) },
+      });
+      res.json(result);
+    } catch (error) {
+      console.error("Student report access error:", error);
+      res.status(500).json({error:"Could not update report access."});
     }
   });
 

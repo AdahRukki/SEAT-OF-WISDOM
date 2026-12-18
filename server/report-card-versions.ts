@@ -43,14 +43,16 @@ type DraftReportClassData = Awaited<ReturnType<typeof loadDraftReportClassData>>
 
 export async function buildIssuedReport(params: {
   studentId: string; classId: string; term: string; session: string;
-}, options: { preview?: boolean; legacy?: boolean; templateId?: ReportTemplateId; previewClassData?: DraftReportClassData } = {}): Promise<IssuedReportPayload> {
+}, options: { studentAccess?: boolean; preview?: boolean; legacy?: boolean; templateId?: ReportTemplateId; previewClassData?: DraftReportClassData } = {}): Promise<IssuedReportPayload> {
   const { studentId, classId, term, session } = params;
   const shared = options.preview && !options.legacy ? options.previewClassData : undefined;
   if (shared && (shared.classId !== classId || shared.term !== term || shared.session !== session)) throw new ReportIssueError("Report batch period mismatch");
   const publication = shared ? shared.publication : await storage.getPublishedScoreInfo(classId, term, session);
   // Old unarchived reports retain their published date; new drafts and issues use the shared calendar.
   const calendarDate = options.legacy ? null : readNextTermDate((shared ? shared.calendarSetting : await storage.getSetting(nextTermDateKey(term, session)))?.value);
-  if (!publication && !options.preview) throw new ReportIssueError("Publish the class scores before issuing a report");
+  // Only the authenticated student route can supply this after a scoped grant check.
+  // Unlike admin preview, online access still requires complete marks and comments.
+  if (!publication && !options.preview && !options.studentAccess) throw new ReportIssueError("Publish the class scores before issuing a report");
   if (!shared) {
     const validation = await storage.validateReportCardData(studentId, classId, term, session);
     if (!options.preview && !validation.hasAllScores) throw new ReportIssueError(

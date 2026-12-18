@@ -90,8 +90,8 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(request).catch(offlineResponse));
     return;
   }
-  // Health probes must always reach the network, never a stored response.
-  if (url.pathname === '/api/health') {
+  // Health and report access must always reach the network, including after a release is revoked.
+  if (url.pathname === '/api/health' || /^\/api\/student\/(available-reports|issued-report|report-status|assessments|behavioral-ratings|attendance|class-stats)\/?$/.test(url.pathname)) {
     event.respondWith(fetch(new Request(request, {cache:'no-store'})).catch(offlineResponse));
     return;
   }

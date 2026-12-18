@@ -37,6 +37,7 @@ import {
   news,
   notifications,
   publishedScores,
+  studentReportAccess,
   feePaymentRecords,
   feePaymentStudentSplits,
   paymentAuditLogs,
@@ -3096,7 +3097,14 @@ export class DatabaseStorage implements IStorage {
     const [archived] = await db.select({ id: reportCardVersions.id })
       .from(reportCardVersions).where(eq(reportCardVersions.reportCardId, reportCardId)).limit(1);
     if (archived) throw new Error("An issued report cannot be deleted. Issue a correction instead.");
-    await db.delete(generatedReportCards).where(eq(generatedReportCards.id, reportCardId));
+    await db.transaction(async tx => {
+      const [removed] = await tx.delete(generatedReportCards).where(eq(generatedReportCards.id, reportCardId)).returning();
+      if (removed?.isCurrent) await tx.delete(studentReportAccess).where(and(
+        eq(studentReportAccess.classId, removed.classId), eq(studentReportAccess.term, removed.term),
+        eq(studentReportAccess.session, removed.session), eq(studentReportAccess.studentId, removed.studentId),
+        inArray(studentReportAccess.mode, ["issued", "online"])
+      ));
+    });
   }
 
   async clearGeneratedReportCards(opts: { schoolId: string; classId?: string; term?: string; session?: string }): Promise<number> {
@@ -3108,6 +3116,7 @@ export class DatabaseStorage implements IStorage {
     if (schoolClassIds.length === 0) return 0;
 
     // Scope to a specific class if provided, otherwise all school classes
+    if (classId && !schoolClassIds.includes(classId)) throw new Error("Class outside selected school");
     const targetClassIds = classId ? [classId] : schoolClassIds;
 
     const conditions = [inArray(generatedReportCards.classId, targetClassIds)];
@@ -3122,8 +3131,18 @@ export class DatabaseStorage implements IStorage {
         .from(reportCardVersions).where(inArray(reportCardVersions.reportCardId, target.map(r => r.id))).limit(1);
       if (issued) throw new Error("One or more reports have official issued versions. Cannot clear them.");
     }
-    const deleted = await db.delete(generatedReportCards).where(and(...conditions)).returning({ id: generatedReportCards.id });
-    return deleted.length;
+    return db.transaction(async tx => {
+      // Revoke only the current reports being cleared. Leave unrelated online releases alone.
+      await tx.delete(studentReportAccess).where(and(
+        inArray(studentReportAccess.mode, ["issued", "online"]),
+        sql`(student_id, class_id, term, session) IN (
+          SELECT student_id, class_id, term, session FROM generated_report_cards
+          WHERE is_current AND ${and(...conditions)}
+        )`
+      ));
+      const deleted = await tx.delete(generatedReportCards).where(and(...conditions)).returning({ id: generatedReportCards.id });
+      return deleted.length;
+    });
   }
 
   async validateReportCardData(studentId: string, classId: string, term: string, session: string): Promise<{ hasAllScores: boolean; hasAttendance: boolean; missingSubjects: string[] }> {
@@ -4013,15 +4032,15 @@ export class DatabaseStorage implements IStorage {
   }
 
   async unpublishScores(classId: string, term: string, session: string): Promise<void> {
-    await db
-      .delete(publishedScores)
-      .where(
-        and(
-          eq(publishedScores.classId, classId),
-          eq(publishedScores.term, term),
-          eq(publishedScores.session, session)
-        )
-      );
+    await db.transaction(async tx => {
+      await tx.delete(publishedScores).where(and(
+        eq(publishedScores.classId, classId), eq(publishedScores.term, term), eq(publishedScores.session, session)
+      ));
+      await tx.delete(studentReportAccess).where(and(
+        eq(studentReportAccess.classId, classId), eq(studentReportAccess.term, term),
+        eq(studentReportAccess.session, session), inArray(studentReportAccess.mode, ["issued", "online"])
+      ));
+    });
   }
 
   async checkIfScoresPublished(classId: string, term: string, session: string): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { StudentReportAccess } from "./student-report-access";
 import { REPORT_TEMPLATES, reportTemplateId, isReportTemplateId, type SectionReportTemplates } from "@shared/report-templates";
 import { useReportTemplate, SECTION_REPORT_TEMPLATE_QUERY } from "@/lib/use-report-template";
 import { RequestError } from "@/components/request-error";
@@ -1319,6 +1320,13 @@ export function ReportCardManagement({
 
         </CardContent>
       </Card>
+      {user?.role === "admin" && <StudentReportAccess
+        key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
+        schoolId={activeSchoolId} schoolName={schools.find(s=>s.id===activeSchoolId)?.name || ""}
+        classId={selectedClass} className={classes.find(c=>c.id===selectedClass && (c.schoolId === activeSchoolId || c.school?.id === activeSchoolId))?.name || ""}
+        term={selectedTerm} session={selectedSession} students={students}
+        busy={isGeneratingReports || isPromoting || isBatchGenerating || createReportMutation.isPending}
+      />}
       <Tabs value={activeTab} onValueChange={value => { if (!isDraftPrinting && !isDownloadingA4) setActiveTab(value); }}>
         <TabsList className="w-full sm:w-auto h-auto flex-wrap justify-start">
           <TabsTrigger value="validate" className="flex-1 sm:flex-none text-xs sm:text-sm">
@@ -1355,7 +1363,7 @@ export function ReportCardManagement({
                 Report Card Management
               </CardTitle>
               <CardDescription className="text-xs">
-                Select a reporting period → Generate reports (validation is automatic)
+                Use Student report access above for online results. Generate reports here to archive official copies.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">

@@ -128,6 +128,8 @@ const ACTION_LABELS: Record<string, string> = {
   assign_subject_to_class: "Assigned subject to class",
   remove_subject_from_class: "Removed subject from class",
   rename_class_subject: "Renamed class subject",
+  grant_report_access: "Gave students report access",
+  hide_report_access: "Hid student reports",
   publish_scores: "Published scores",
   unpublish_scores: "Un-published scores",
   update_student_photo: "Updated student photo",

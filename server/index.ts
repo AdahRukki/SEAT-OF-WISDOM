@@ -246,6 +246,33 @@ async function runMigrations() {
       CREATE UNIQUE INDEX IF NOT EXISTS uq_one_current_generated_report
         ON generated_report_cards (student_id, class_id, term, session) WHERE is_current = TRUE;
 
+      -- Subject totals may exceed 999.99. Widen only the old two-decimal field.
+      DO $report_total$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+            AND table_name = 'generated_report_cards' AND column_name = 'total_score'
+            AND numeric_precision = 5 AND numeric_scale = 2
+        ) THEN
+          ALTER TABLE generated_report_cards ALTER COLUMN total_score TYPE NUMERIC(8,2);
+        END IF;
+      END $report_total$;
+
+      -- An explicit release is independent of PDF exports and class-wide score publication.
+      CREATE TABLE IF NOT EXISTS student_report_access (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        class_id VARCHAR(50) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        term VARCHAR(20) NOT NULL,
+        session VARCHAR(20) NOT NULL,
+        mode VARCHAR(10) NOT NULL CHECK (mode IN ('online','issued','hidden')),
+        changed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        changed_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        UNIQUE(student_id, class_id, term, session)
+      );
+      CREATE INDEX IF NOT EXISTS student_report_access_period
+        ON student_report_access(class_id,term,session);
+
       -- Selected comments are kept separate from mutable assessments and are
       -- copied as full text into immutable report snapshots at issue/revision.
       CREATE TABLE IF NOT EXISTS student_report_comments (

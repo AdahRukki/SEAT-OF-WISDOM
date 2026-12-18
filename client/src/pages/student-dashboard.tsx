@@ -1,3 +1,4 @@
+import { reportTemplateId } from "@shared/report-templates";
 import { RequestError } from "@/components/request-error";
 import { formatStudentName } from "@shared/student-name";
 import { useState, useEffect, useMemo } from "react";
@@ -23,7 +24,7 @@ import html2pdf from "html2pdf.js";
 import { numberToNairaWords } from "@/lib/number-to-words";
 // Logo is now loaded dynamically via useLogo hook
 import { apiRequest } from "@/lib/queryClient";
-import type { StudentWithDetails, Assessment, Subject, Class } from "@shared/schema";
+import type { StudentWithDetails, Class } from "@shared/schema";
 import { changePasswordSchema, calculateGrade } from "@shared/schema";
 import { ReportPreviewFrame } from "@/components/report-preview-frame";
 import { saveOfficialReportsAsA4Pdf } from "@/lib/bulk-report-pdf";
@@ -105,83 +106,36 @@ export default function StudentDashboard() {
     enabled: !!profile
   });
 
-  const { data: assessments = [] } = useQuery<(Assessment & { subject: Subject })[]>({ 
-    queryKey: ['/api/student/assessments', selectedTerm, selectedClass, selectedSession],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (selectedTerm) params.append('term', selectedTerm);
-      if (selectedClass) params.append('classId', selectedClass);
-      if (selectedSession) params.append('session', selectedSession);
-      
-      const token = localStorage.getItem('auth_token');
-      const headers: Record<string, string> = {};
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-      
-      const response = await fetch(`/api/student/assessments?${params}`, {
-        headers,
-        credentials: 'include'
-      });
-      if (!response.ok) throw new Error('Failed to fetch assessments');
-      return response.json();
-    },
-    enabled: !!profile && !!selectedTerm && !!selectedClass && !!selectedSession
-  });
-
-  // Check if scores are published for selected class/term/session
-  const { data: scoresPublicationStatus } = useQuery<{ published: boolean }>({ 
-    queryKey: ['/api/scores/published-status', selectedClass, selectedTerm, selectedSession],
-    queryFn: () => apiRequest(`/api/scores/published-status?classId=${selectedClass}&term=${selectedTerm}&session=${selectedSession}`),
-    enabled: !!selectedClass && !!selectedTerm && !!selectedSession
-  });
-
-  // Get full published score info including next term resume date
-  const { data: publishedScoreInfo } = useQuery<{
-    id: string;
-    classId: string;
-    term: string;
-    session: string;
-    publishedBy: string;
-    publishedAt: string;
-    nextTermResumes: string | null;
-  } | null>({ 
-    queryKey: ['/api/scores/published-info', selectedClass, selectedTerm, selectedSession],
-    queryFn: () => apiRequest(`/api/scores/published-info?classId=${selectedClass}&term=${selectedTerm}&session=${selectedSession}`),
-    enabled: !!selectedClass && !!selectedTerm && !!selectedSession && scoresPublicationStatus?.published === true
-  });
-
-  // Check whether an admin has generated the report card for this student/class/term/session
-  const { data: reportStatus, isLoading: reportStatusLoading } = useQuery<{ generated: boolean }>({
-    queryKey: ['/api/student/report-status', selectedClass, selectedTerm, selectedSession],
-    queryFn: () => apiRequest(`/api/student/report-status?classId=${selectedClass}&term=${selectedTerm}&session=${selectedSession}`),
-    enabled: !!selectedClass && !!selectedTerm && !!selectedSession && scoresPublicationStatus?.published === true
-  });
-
-  // Official reports use the immutable issued snapshot. Older reports without
-  // a snapshot remain in a clearly identified legacy mode.
+  // Reports have their own period selector. Neither fees nor a term rollover
+  // should prevent students from finding an earlier released report.
+  type Period = { classId: string; className: string; term: string; session: string };
+  type Payload = { params: import("@/lib/report-card-template").ReportCardParams; totalScore: number; averageScore: number };
   type IssuedReport = {
-    current: {
-      version: number;
-      issuedAt: string;
-      snapshot: {
-        params: import("@/lib/report-card-template").ReportCardParams;
-        totalScore: number;
-        averageScore: number;
-      };
-    } | null;
+    current: { version: number; issuedAt: string; snapshot: Payload } | null;
     legacy: boolean;
-    legacyPayload?: { params: import('@/lib/report-card-template').ReportCardParams; totalScore: number; averageScore: number } | null;
+    legacyPayload?: Payload | null;
+    onlinePayload?: Payload | null;
   };
-  const { data: issuedReport, isLoading: isIssuedReportLoading, isError: issuedReportError } =
-    useQuery<IssuedReport>({
-      queryKey: ['/api/student/issued-report', selectedClass, selectedTerm, selectedSession],
-      queryFn: () => apiRequest(`/api/student/issued-report?classId=${encodeURIComponent(selectedClass)}&term=${encodeURIComponent(selectedTerm)}&session=${encodeURIComponent(selectedSession)}`),
-      enabled: !!selectedClass && !!selectedTerm && !!selectedSession &&
-        scoresPublicationStatus?.published === true && reportStatus?.generated === true,
-    });
-  const officialSnapshot = issuedReport?.current?.snapshot || null;
-  const reportPayload = officialSnapshot || issuedReport?.legacyPayload || null;
+  const [reportChoice, setReportChoice] = useState("");
+  const periodKey = (r: Period) => JSON.stringify([r.classId,r.session,r.term]);
+  const available = useQuery<Period[]>({
+    queryKey: ["/api/student/available-reports", user?.id],
+    queryFn: () => apiRequest("/api/student/available-reports", { readOnly:true }),
+    enabled: !!user?.id, staleTime: 0, gcTime: 0, refetchInterval: 60000, refetchOnWindowFocus: true,
+  });
+  const periods = available.isError ? [] : available.data || [];
+  const period = periods.find(r => periodKey(r) === reportChoice) ?? periods[0];
+  const reportQuery = useQuery<IssuedReport>({
+    queryKey: ["/api/student/issued-report", user?.id, period?.classId, period?.term, period?.session],
+    queryFn: () => apiRequest("/api/student/issued-report?" + new URLSearchParams({
+      classId: period!.classId, term: period!.term, session: period!.session,
+    }), { readOnly: true }),
+    enabled: !!period, gcTime: 0, staleTime: 0, refetchOnWindowFocus: true,
+  });
+  const issuedReport = period && !reportQuery.isError ? reportQuery.data : undefined;
+  const reportPayload = issuedReport?.current?.snapshot ?? issuedReport?.legacyPayload ?? issuedReport?.onlinePayload ?? null;
+  const selectedReportKey = period && periodKey(period);
+  useEffect(() => { setShowReportDialog(false); }, [selectedReportKey, reportQuery.isError]);
 
   // Student financial data — fetch ALL records (no term/session filter)
   // so the Fees tab can show data even when school-level current term/session
@@ -415,31 +369,6 @@ export default function StudentDashboard() {
     return map;
   }, [studentFees, paymentHistory, confirmedPaymentRecords]);
 
-  // Fetch behavioral ratings
-  const { data: behavioralRating = null } = useQuery<any>({ 
-    queryKey: ['/api/student/behavioral-ratings', selectedTerm, selectedClass, selectedSession],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (selectedTerm) params.append('term', selectedTerm);
-      if (selectedClass) params.append('classId', selectedClass);
-      if (selectedSession) params.append('session', selectedSession);
-      
-      const token = localStorage.getItem('auth_token');
-      const headers: Record<string, string> = {};
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-      
-      const response = await fetch(`/api/student/behavioral-ratings?${params}`, {
-        headers,
-        credentials: 'include'
-      });
-      if (!response.ok) return null;
-      return response.json();
-    },
-    enabled: !!profile && !!selectedTerm && !!selectedClass && !!selectedSession
-  });
-
   // Fetch notifications
   const { data: notifications = [] } = useQuery<Notification[]>({ 
     queryKey: ['/api/notifications'],
@@ -460,73 +389,9 @@ export default function StudentDashboard() {
     enabled: !!user
   });
 
-  // Fetch attendance data
-  const { data: attendanceData } = useQuery<{ presentDays: number; absentDays: number; totalDays: number }>({ 
-    queryKey: ['/api/student/attendance', selectedTerm, selectedClass, selectedSession],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (selectedTerm) params.append('term', selectedTerm);
-      if (selectedClass) params.append('classId', selectedClass);
-      if (selectedSession) params.append('session', selectedSession);
-      
-      const token = localStorage.getItem('auth_token');
-      const headers: Record<string, string> = {};
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-      
-      const response = await fetch(`/api/student/attendance?${params}`, {
-        headers,
-        credentials: 'include'
-      });
-      if (!response.ok) return { presentDays: 0, absentDays: 0, totalDays: 0 };
-      return response.json();
-    },
-    enabled: !!profile && !!selectedTerm && !!selectedClass && !!selectedSession
-  });
-
-  // Fetch class statistics (averages and positions)
-  const { data: classStats = {} } = useQuery<Record<string, { classAverage: number; position: number; totalStudents: number }>>({ 
-    queryKey: ['/api/student/class-stats', selectedTerm, selectedClass, selectedSession],
-    queryFn: async () => {
-      const params = new URLSearchParams();
-      if (selectedTerm) params.append('term', selectedTerm);
-      if (selectedClass) params.append('classId', selectedClass);
-      if (selectedSession) params.append('session', selectedSession);
-      
-      const token = localStorage.getItem('auth_token');
-      const headers: Record<string, string> = {};
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-      
-      const response = await fetch(`/api/student/class-stats?${params}`, {
-        headers,
-        credentials: 'include'
-      });
-      if (!response.ok) return {};
-      return response.json();
-    },
-    enabled: !!profile && !!selectedTerm && !!selectedClass && !!selectedSession
-  });
-
-  const calculateOverallAverage = () => {
-    if (assessments.length === 0) return 0;
-    const total = assessments.reduce((acc, a) => acc + Number(a.firstCA ?? 0) + Number(a.secondCA ?? 0) + Number(a.exam ?? 0), 0);
-    return Math.round(total / assessments.length);
-  };
-
-  const overallAverage = reportPayload
-    ? Math.round(reportPayload.averageScore) : calculateOverallAverage();
+  const overallAverage = Math.round(reportPayload?.averageScore ?? 0);
   const overallGrade = calculateGrade(overallAverage);
-  const shownSubjectRows = reportPayload?.params.subjects || assessments.map(assessment => {
-    const firstCA = Number(assessment.firstCA ?? 0);
-    const secondCA = Number(assessment.secondCA ?? 0);
-    const exam = Number(assessment.exam ?? 0);
-    const total = firstCA + secondCA + exam;
-    return { name: assessment.subject.name, firstCA, secondCA, exam, total,
-      grade: calculateGrade(total).grade, remark: calculateGrade(total).remark };
-  });
+  const shownSubjectRows = reportPayload?.params.subjects ?? [];
 
   // Helper function to calculate age from date of birth
   const calculateAge = (dateOfBirth: string | Date | null): number | string => {
@@ -1022,7 +887,7 @@ export default function StudentDashboard() {
     if (!reportPayload) { toast({ title: "Report unavailable", variant: "destructive" }); return; }
     const params = reportPayload.params;
     try {
-      const result = await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, "blaq");
+      const result = await saveOfficialReportsAsA4Pdf([{ reportId: '', studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: issuedReport?.current?.version || 0, params }], "Report_Card_" + params.studentName + "_" + params.term + "_" + params.session, undefined, reportTemplateId(params.templateId));
       toast({ title: "Report card downloaded", description: result.smallPrint.length ? "This report fits one A4 page, but some text may be below 8 pt." : undefined });
     } catch (error: any) { toast({ title: "Report download failed", description: error?.message || "Try again", variant: "destructive" }); }
   };
@@ -1147,7 +1012,7 @@ export default function StudentDashboard() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-[10px] sm:text-xs text-muted-foreground">Subjects</p>
-                    <p className="text-lg sm:text-xl font-bold">{assessments.length}</p>
+                    <p className="text-lg sm:text-xl font-bold">{shownSubjectRows.length}</p>
                   </div>
                   <BookOpen className="h-4 w-4 sm:h-5 sm:w-5 text-muted-foreground" />
                 </div>
@@ -1174,138 +1039,66 @@ export default function StudentDashboard() {
               </Card>
             </div>
 
-            {/* View Termly Performance */}
-            <div className="mb-2">
-              <h3 className="text-sm sm:text-base font-semibold text-gray-900 dark:text-white">View Termly Performance</h3>
-            </div>
-            <Card className="p-3 sm:p-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4">
-                <div>
-                  <label className="text-[10px] sm:text-xs font-medium mb-1 block text-muted-foreground">Session</label>
-                  <Select value={selectedSession} onValueChange={setSelectedSession} disabled={!academicSessionsFetched}>
-                    <SelectTrigger data-testid="select-report-session" className="h-8 sm:h-9 text-xs sm:text-sm">
-                      <SelectValue placeholder="Select session" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableSessions.map(session => (
-                        <SelectItem key={session} value={session}>{session}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {academicSessionsError && (
-                    <p role="alert" className="mt-1 text-xs text-destructive">
-                      Could not load previous academic sessions. Refresh to try again.
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="text-[10px] sm:text-xs font-medium mb-1 block text-muted-foreground">Class</label>
-                  <Select value={selectedClass} onValueChange={setSelectedClass} disabled={enrolledClasses.length === 0}>
-                    <SelectTrigger data-testid="select-class" className="h-8 sm:h-9 text-xs sm:text-sm">
-                      <SelectValue placeholder={enrolledClasses.length > 0 ? "Select" : "..."} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {enrolledClasses.map((classItem) => (
-                        <SelectItem key={classItem.id} value={classItem.id}>
-                          {classItem.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <label className="text-[10px] sm:text-xs font-medium mb-1 block text-muted-foreground">Term</label>
-                  <Select value={selectedTerm} onValueChange={setSelectedTerm}>
-                    <SelectTrigger data-testid="select-term" className="h-8 sm:h-9 text-xs sm:text-sm">
-                      <SelectValue placeholder="Select" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="First Term">First Term</SelectItem>
-                      <SelectItem value="Second Term">Second Term</SelectItem>
-                      <SelectItem value="Third Term">Third Term</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </Card>
-
-            {/* Academic Performance & Report Card */}
             <Card>
-              <CardHeader className="pb-2 sm:pb-4">
-                <CardTitle className="text-base sm:text-lg">Performance - {selectedTerm}</CardTitle>
-                <CardDescription className="text-xs sm:text-sm">
-                  {selectedSession}
-                </CardDescription>
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-lg">My reports</CardTitle>
+                  <Button size="sm" variant="outline" disabled={available.isFetching || reportQuery.isFetching}
+                    onClick={async () => {
+                      const fresh = await available.refetch();
+                      if (period && fresh.data?.some(r => periodKey(r) === selectedReportKey)) await reportQuery.refetch();
+                    }}>Refresh</Button>
+                </div>
+                {period && <Select value={selectedReportKey} onValueChange={setReportChoice}>
+                  <SelectTrigger aria-label="Available reports" data-testid="select-report-session">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {periods.map(r => <SelectItem key={periodKey(r)} value={periodKey(r)}>
+                      {r.term} · {r.session} · {r.className}
+                    </SelectItem>)}
+                  </SelectContent>
+                </Select>}
               </CardHeader>
               <CardContent className="pt-0">
-                {!scoresPublicationStatus?.published && selectedClass && selectedTerm && selectedSession ? (
-                  <div className="text-center py-12 px-4">
-                    <AlertCircle className="mx-auto h-16 w-16 text-yellow-500 mb-4" />
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-                      Scores Not Yet Published
-                    </h3>
-                    <p className="text-gray-600 dark:text-gray-400 max-w-md mx-auto">
-                      Your scores for {selectedTerm}, {selectedSession} have not been published yet. 
-                      Please check back later or contact your school administrator.
-                    </p>
-                  </div>
-                ) : scoresPublicationStatus?.published && !publishedScoreInfo?.nextTermResumes && !reportStatus?.generated ? (
-                  <div className="text-center py-12 px-4">
-                    <AlertCircle className="mx-auto h-16 w-16 text-orange-500 mb-4" />
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-                      Report Card Not Ready
-                    </h3>
-                    <p className="text-gray-600 dark:text-gray-400 max-w-md mx-auto">
-                      Your report card for {selectedTerm}, {selectedSession} is being prepared. 
-                      Please check back later or contact your school administrator.
-                    </p>
-                  </div>
-                ) : reportStatusLoading ? (
-                  <div className="text-center py-12 px-4" data-testid="report-status-loading">
-                    <p className="text-gray-600 dark:text-gray-400">Loading…</p>
-                  </div>
-                ) : !reportStatus?.generated ? (
-                  <div className="text-center py-12 px-4" data-testid="report-card-not-ready">
-                    <AlertCircle className="mx-auto h-16 w-16 text-orange-500 mb-4" />
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-                      Report Card Not Ready
-                    </h3>
-                    <p className="text-gray-600 dark:text-gray-400 max-w-md mx-auto">
-                      Your report card for {selectedTerm}, {selectedSession} has not been generated yet. 
-                      Please check back later or contact your school administrator.
-                    </p>
-                  </div>
-                ) : isIssuedReportLoading ? (
-                  <div className="text-center p-10 text-sm text-muted-foreground">Loading the official issued report…</div>
-                ) : issuedReportError ? (
-                  <div className="text-center p-10 text-sm text-red-600">Could not verify the official report. Please try again.</div>
-                ) : shownSubjectRows.length === 0 ? (
-                  <div className="text-center py-12 px-4">
-                    <div className="mb-4">
-                      <svg
-                        className="mx-auto h-16 w-16 text-gray-400"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                        />
-                      </svg>
-                    </div>
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-                      No Scores Available
-                    </h3>
-                    <p className="text-gray-600 dark:text-gray-400 max-w-md mx-auto">
-                      No scores have been recorded for {selectedTerm}, {selectedSession} yet. 
-                      Please check back later or contact your school administrator.
-                    </p>
-                  </div>
+                {available.isLoading || reportQuery.isLoading ? (
+                  <p role="status" className="text-sm">Loading your reports…</p>
+                ) : available.isError || reportQuery.isError ? (
+                  <p role="alert" className="text-sm text-destructive">Unable to open this report. Refresh to check access or contact your school.</p>
+                ) : !reportPayload || !shownSubjectRows.length ? (
+                  <p className="text-sm text-muted-foreground" data-testid="report-card-not-ready">
+                    Your school has not released a report for you yet. Select Refresh to check again.
+                  </p>
                 ) : (
                   <>
+                    <div className="mb-3 flex gap-2">
+                      <Button
+                        onClick={() => setShowReportDialog(true)}
+                        size="sm"
+                        variant="outline"
+                        className="flex-1 text-xs sm:text-sm"
+                        disabled={!reportPayload}
+                        data-testid="button-view-full-report"
+                      >
+                        <Eye className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
+                        <span className="hidden sm:inline">View Full Report</span>
+                        <span className="sm:hidden">View</span>
+                      </Button>
+                      <Button
+                        onClick={handlePrintDetailedReport}
+                        size="sm"
+                        className="flex-1 text-xs sm:text-sm"
+                        disabled={!reportPayload}
+                        data-testid="button-download-report-card"
+                      >
+                        <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
+                        <span className="hidden sm:inline">Download Report Card</span>
+                        <span className="sm:hidden">Download</span>
+                      </Button>
+                    </div>
+                    {issuedReport?.onlinePayload && <p className="text-xs text-muted-foreground mb-3">
+                      Online report · Shows the latest complete results released by your school.
+                    </p>}
                     {issuedReport?.current && (
                       <p className="text-xs text-muted-foreground mb-3">
                         Official issued report · Version {issuedReport.current.version}.
@@ -1355,32 +1148,6 @@ export default function StudentDashboard() {
                       </div>
                     </div>
 
-                    {/* Report Buttons — report card is generated at this point */}
-                    <div className="flex gap-2">
-                      <Button
-                        onClick={() => setShowReportDialog(true)}
-                        size="sm"
-                        variant="outline"
-                        className="flex-1 text-xs sm:text-sm"
-                        disabled={!reportPayload}
-                        data-testid="button-view-full-report"
-                      >
-                        <Eye className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
-                        <span className="hidden sm:inline">View Full Report</span>
-                        <span className="sm:hidden">View</span>
-                      </Button>
-                      <Button
-                        onClick={handlePrintDetailedReport}
-                        size="sm"
-                        className="flex-1 text-xs sm:text-sm"
-                        disabled={!reportPayload}
-                        data-testid="button-download-report-card"
-                      >
-                        <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
-                        <span className="hidden sm:inline">Download Report Card</span>
-                        <span className="sm:hidden">Download</span>
-                      </Button>
-                    </div>
                   </>
                 )}
               </CardContent>
@@ -1485,7 +1252,14 @@ export default function StudentDashboard() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <Select value={selectedSession} onValueChange={setSelectedSession} disabled={!academicSessionsFetched}>
+                      <SelectTrigger aria-label="Fees session"><SelectValue placeholder="Select session" /></SelectTrigger>
+                      <SelectContent>
+                        {availableSessions.map(session => <SelectItem key={session} value={session}>{session}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    {academicSessionsError && <p role="alert">Could not load previous sessions.</p>}
                     <Select value={selectedClass} onValueChange={setSelectedClass} disabled={enrolledClasses.length === 0}>
                       <SelectTrigger>
                         <SelectValue placeholder={enrolledClasses.length > 0 ? "Select class" : "Loading..."} />
@@ -1917,7 +1691,7 @@ export default function StudentDashboard() {
             <DialogTitle>Report Card Preview</DialogTitle>
             <div className="flex"><Button size="sm" onClick={() => void handlePrintDetailedReport()} disabled={!reportPayload}><Download className="h-4 w-4 mr-2" />Download PDF</Button></div>
           </DialogHeader>
-          {showReportDialog && reportPayload && <ReportPreviewFrame title="Report Card Preview" params={reportPayload.params} template={"blaq"} className="w-full min-h-0 flex-1 bg-white rounded border" />}
+          {showReportDialog && reportPayload && <ReportPreviewFrame title="Report Card Preview" params={reportPayload.params} template={reportTemplateId(reportPayload.params.templateId)} className="w-full min-h-0 flex-1 bg-white rounded border" />}
         </DialogContent>
       </Dialog>
 
