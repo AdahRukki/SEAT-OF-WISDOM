@@ -20,6 +20,7 @@ interface AttendanceManagementProps {
   selectedSchoolId?: string;
   teacherContext?: AttendanceContext;
   adminContext?: AttendanceContext;
+  readOnly?: boolean;
 }
 const EMPTY_ATTENDANCE: AttendanceEntry[] = [];
 
@@ -43,7 +44,7 @@ function rememberDraft(scope: string, value: AttendanceDrafts) {
   notifyDrafts();
 }
 
-export function AttendanceManagement({ selectedSchoolId, teacherContext, adminContext }: AttendanceManagementProps) {
+export function AttendanceManagement({ selectedSchoolId, teacherContext, adminContext, readOnly = false }: AttendanceManagementProps) {
   const shared = teacherContext ?? adminContext;
   const [classId, setClassId] = useState("");
   const [term, setTerm] = useState("");
@@ -73,11 +74,11 @@ export function AttendanceManagement({ selectedSchoolId, teacherContext, adminCo
       <div><Label>Term</Label><Select value={term} onValueChange={setTerm}><SelectTrigger><SelectValue placeholder="Select term"/></SelectTrigger><SelectContent>{["First Term","Second Term","Third Term"].map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent></Select></div>
       <div><Label>Session</Label><Select value={session} onValueChange={setSession}><SelectTrigger><SelectValue placeholder="Select session"/></SelectTrigger><SelectContent>{Array.from(new Set(["2023/2024","2024/2025","2025/2026",academicInfo?.currentSession,session].filter((s): s is string => !!s))).map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent></Select></div>
     </div>}
-    {context.classId && validAttendancePeriod(context.term, context.session) ? <AttendanceRegister key={scope} scope={scope} context={context} teacher={!!teacherContext} adminShared={!!adminContext} owner={owner}/> : <p className="text-sm text-muted-foreground">Select a class, term and session.</p>}
+    {context.classId && validAttendancePeriod(context.term, context.session) ? <AttendanceRegister readOnly={readOnly} key={scope} scope={scope} context={context} teacher={!!teacherContext} adminShared={!!adminContext} owner={owner}/> : <p className="text-sm text-muted-foreground">Select a class, term and session.</p>}
   </div>;
 }
 
-function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { scope: string; context: AttendanceContext; teacher: boolean; adminShared: boolean; owner: string }) {
+function AttendanceRegister({ scope, context, teacher, adminShared, owner, readOnly }: { readOnly: boolean; scope: string; context: AttendanceContext; teacher: boolean; adminShared: boolean; owner: string }) {
   const { classId, term, session } = context;
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -89,9 +90,11 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
   const [errors, setErrors] = useState<Record<string, string>>({});
   const inputRefs = useRef(new Map<string, HTMLInputElement>());
   const attendanceKey = ["/api/admin/attendance/class", classId, term, session];
+  const historyUrl = readOnly && adminShared
+    ? "/api/admin/students/historical-by-class?" + new URLSearchParams({classId, term, session}) : "";
   const roster = useQuery<StudentWithDetails[]>({
-    queryKey: teacher ? ["/api/teacher/students", classId] : adminShared ? [`/api/admin/students/by-class/${classId}`] : ["/api/admin/classes", classId, "students"],
-    queryFn: () => apiRequest(teacher ? `/api/teacher/students?classId=${encodeURIComponent(classId)}` : adminShared ? `/api/admin/students/by-class/${classId}` : `/api/admin/classes/${classId}/students`),
+    queryKey: historyUrl ? [historyUrl] : teacher ? ["/api/teacher/students", classId] : adminShared ? [`/api/admin/students/by-class/${classId}`] : ["/api/admin/classes", classId, "students"],
+    queryFn: () => apiRequest(historyUrl ? historyUrl : teacher ? `/api/teacher/students?classId=${encodeURIComponent(classId)}` : adminShared ? `/api/admin/students/by-class/${classId}` : `/api/admin/classes/${classId}/students`),
   });
   const attendance = useQuery<AttendanceEntry[]>({
     queryKey: attendanceKey,
@@ -114,7 +117,7 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
   const rows = eligibleRows.filter(s => matchesAttendanceStudent(formatStudentName(s.user), s.studentId, studentSearch));
   const isSearching = studentSearch.trim().length > 0;
   const rowNumbers = new Map(students.map((student, index) => [student.id, index + 1]));
-  const ready = !roster.isError && !attendance.isError && !totalError && !roster.isPending && !attendance.isPending && !totalLoading && validTotalSchoolDays(totalDaysForClass);
+  const ready = !readOnly && !roster.isError && !attendance.isError && !totalError && !roster.isPending && !attendance.isPending && !totalLoading && validTotalSchoolDays(totalDaysForClass);
   const updateDrafts = (next: AttendanceDrafts) => { if (draftOwner === owner) rememberDraft(scope, next); };
   const edit = (id: string, value: string) => {
     const next = { ...drafts };
@@ -206,7 +209,7 @@ function AttendanceRegister({ scope, context, teacher, adminShared, owner }: { s
           return <div key={student.id} className="border-t px-2 py-2">
             <div className="grid grid-cols-[minmax(0,1fr)_4rem_3.2rem_2.7rem] sm:grid-cols-[minmax(0,1fr)_5rem_4rem_4rem] gap-2 items-center">
               <div className="min-w-0"><p className="text-sm font-medium break-words">{rowNumbers.get(student.id)}. {formatStudentName(student.user)}</p><p className="text-[11px] text-muted-foreground break-words">{student.studentId} {dirty ? "· Unsaved" : record ? "· Saved" : previousRecord ? "· Review record" : "· Not recorded"}</p></div>
-              <Input ref={el => { if(el) inputRefs.current.set(student.id,el); else inputRefs.current.delete(student.id); }} aria-label={`Present days for ${formatStudentName(student.user)}`} aria-invalid={invalidValue} data-testid={`attendance-present-${student.id}`} type="text" inputMode="numeric" className={`h-10 min-w-0 px-1 text-center tabular-nums ${invalidValue?"border-destructive":""}`} value={value} placeholder="—" disabled={saving} onChange={e => edit(student.id,e.target.value)} onKeyDown={e => { if(e.key==="Enter"){ e.preventDefault(); const next=rows[index+1]; if(next) inputRefs.current.get(next.id)?.focus(); else e.currentTarget.blur(); } }}/>
+              <Input ref={el => { if(el) inputRefs.current.set(student.id,el); else inputRefs.current.delete(student.id); }} aria-label={`Present days for ${formatStudentName(student.user)}`} aria-invalid={invalidValue} data-testid={`attendance-present-${student.id}`} type="text" inputMode="numeric" className={`h-10 min-w-0 px-1 text-center tabular-nums ${invalidValue?"border-destructive":""}`} value={value} placeholder="—" readOnly={readOnly} disabled={saving} onChange={e => edit(student.id,e.target.value)} onKeyDown={e => { if(e.key==="Enter"){ e.preventDefault(); const next=rows[index+1]; if(next) inputRefs.current.get(next.id)?.focus(); else e.currentTarget.blur(); } }}/>
               <span className="text-center text-sm tabular-nums">{present === null ? "—" : totalDaysForClass-present}</span>
               <span className="text-center text-xs tabular-nums">{present === null ? "—" : Math.round(present/totalDaysForClass*100)+"%"}</span>
             </div>

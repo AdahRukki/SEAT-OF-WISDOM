@@ -182,16 +182,16 @@ async function main() {
     await db.insert(classSubjects).values([oldClassId,newClassId].flatMap(classId =>
       [subjA!,subjB!,subjC!].map(subject => ({classId,subjectId:subject.id}))));
     const baseScore={studentId:student.id,subjectId:subjA.id,term:TERM,session:CURRENT_SESSION,firstCA:12,secondCA:15,exam:40};
-    const old=await storage.createOrUpdateAssessment({...baseScore,classId:oldClassId},true);
+    const old=await storage.createOrUpdateAssessment({...baseScore,classId:oldClassId},{role:"admin"},true);
     await db.insert(promotionRecords).values({schoolId:school.id,session:CURRENT_SESSION,studentId:student.id,fromClassId:oldClassId,toClassId:newClassId,isBulk:false});
-    const moved=await storage.createOrUpdateAssessment({...baseScore,classId:newClassId,firstCA:18,secondCA:undefined,exam:undefined},true);
+    const moved=await storage.createOrUpdateAssessment({...baseScore,classId:newClassId,firstCA:18,secondCA:undefined,exam:undefined},{role:"admin"},true);
     check("different class has its own score row",moved.id!==old.id && moved.classId===newClassId);
     check("no carry-over marks",moved.secondCA===null && moved.exam===null);
     const oldRows=await db.select().from(assessments).where(eq(assessments.id,old.id));
     check("old scores unchanged",oldRows[0].firstCA===12 && oldRows[0].secondCA===15 && oldRows[0].exam===40);
-    await storage.createOrUpdateAssessment({...baseScore,classId:oldClassId,subjectId:subjB.id,session:PAST_SESSION},true);
+    await storage.createOrUpdateAssessment({...baseScore,classId:oldClassId,subjectId:subjB.id,session:PAST_SESSION},{role:"admin"},true);
     let rejected=false;
-    try{await storage.createOrUpdateAssessment({...baseScore,classId:newClassId,subjectId:subjB.id,session:PAST_SESSION},true);}catch{rejected=true;}
+    try{await storage.createOrUpdateAssessment({...baseScore,classId:newClassId,subjectId:subjB.id,session:PAST_SESSION},{role:"admin"},true);}catch{rejected=true;}
     check("historical cross-class save refused",rejected);
 
   } finally {

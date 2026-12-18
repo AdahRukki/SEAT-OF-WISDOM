@@ -10,6 +10,7 @@ export interface QueuedOperation {
   body: unknown;
   timestamp: number;
   retryCount: number;
+  periodLocked?: boolean;
   ownerId?: string | null;
   type: string;
 }
@@ -49,6 +50,7 @@ export interface SyncStatus {
   stillPendingFailures?: number;
   networkFailures?: number;
   authenticationRequired?: boolean;
+  periodLockedCount?: number;
   // Per-operation outcomes so UIs can correlate optimistic rows by clientRequestId
   succeededOps?: OpResult[];
   droppedOps?: OpResult[];   // permanently failed (retry budget exhausted)
@@ -156,7 +158,7 @@ function enqueue(url: string, method: string, body: unknown, type = 'generic'): 
   };
   const queue = getQueue();
   const requestId = extractClientRequestId(body);
-  const duplicate = requestId && queue.find(row => row.ownerId === op.ownerId && row.url === url && row.method === method && extractClientRequestId(row.body) === requestId);
+  const duplicate = requestId && queue.find(row => !row.periodLocked && row.ownerId === op.ownerId && row.url === url && row.method === method && extractClientRequestId(row.body) === requestId);
   if (duplicate) return duplicate;
   queue.push(op);
   saveQueue(queue);
@@ -176,16 +178,20 @@ if (startupOwner) {
 }
 function ownedQueue() {
   const owner = getSessionUserId();
-  return owner ? getQueue().filter(op => op.ownerId === owner) : [];
+  return owner ? getQueue().filter(op => op.ownerId === owner && !op.periodLocked) : [];
 }
 
-type ReplayResult = 'success' | 'server-failure' | 'network-failure' | 'authentication-required';
+type ReplayResult = 'success' | 'period-locked' | 'server-failure' | 'network-failure' | 'authentication-required';
 async function replayOperation(op: QueuedOperation, token: string): Promise<ReplayResult> {
   try {
     const res = await fetchWithTimeout(op.url, {
       method: op.method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: op.body ? JSON.stringify(op.body) : undefined, credentials: 'include',
     });
+    if (res.status === 403) {
+      const reason = await res.json().catch(() => null);
+      if (reason?.code === "ACADEMIC_PERIOD_LOCKED") return "period-locked";
+    }
     if (res.status === 401 || res.status === 403) return 'authentication-required';
     if (res.status === 503) {
       try { const body = await res.clone().json(); if (body.offline || body.error === 'offline') return 'network-failure'; } catch { /* retry */ }
@@ -223,7 +229,7 @@ async function replayOwnedQueue() {
   if (!queue.length) return;
   notify({ syncing: true, pendingCount: queue.length, justSynced: false });
   const succeededOps: OpResult[] = [], retryingOps: OpResult[] = [];
-  let networkFailures = 0, authenticationRequired = false, studentsChanged = false;
+  let networkFailures = 0, periodLockedCount = 0, authenticationRequired = false, studentsChanged = false;
   try {
     for (let index = 0; index < queue.length; index++) {
       if (getSessionUserId() !== owner || localStorage.getItem('auth_token') !== token) break;
@@ -244,6 +250,13 @@ async function replayOwnedQueue() {
       const request = group.length === 1 ? group[0] : { ...group[0], body: { ...(group[0].body as any), scores: group.flatMap(op => (op.body as any).scores) } };
       const result = await replayOperation(request, token);
       const ids = new Set(group.map(op=>op.id));
+      if (result === "period-locked") {
+        // Retain the original draft locally, without retrying it under a new period
+        // or blocking other classes and payments behind a permanently closed term.
+        saveQueue(getQueue().map(op => ids.has(op.id) ? { ...op, periodLocked: true } : op));
+        periodLockedCount += group.length;
+        continue;
+      }
       if (result === 'success') {
         // Merge with the CURRENT queue, preserving work entered during sync.
         saveQueue(getQueue().filter(op=>!ids.has(op.id)));
@@ -266,7 +279,7 @@ async function replayOwnedQueue() {
     }
   } finally {
     notify({ syncing:false,pendingCount:ownedQueue().length,justSynced:true,studentsChanged,
-      succeededCount:succeededOps.length,failedCount:retryingOps.length+networkFailures+(authenticationRequired?1:0),
+      periodLockedCount, succeededCount:succeededOps.length,failedCount:periodLockedCount+retryingOps.length+networkFailures+(authenticationRequired?1:0),
       droppedCount:0,stillPendingFailures:retryingOps.length,networkFailures,authenticationRequired,succeededOps,retryingOps,droppedOps:[] });
   }
 }

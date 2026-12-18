@@ -1,3 +1,4 @@
+import { mayEditAcademicPeriod, periodReadOnlyMessage, type SchoolPeriod } from "@shared/academic-period-access";
 import { StudentClassListDownload } from "@/components/student-class-list-download";
 import { ReportContactSettings } from "@/components/report-contact-settings";
 import { schoolQueryUrl } from "@/lib/school-query-url";
@@ -1031,10 +1032,10 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // Sync scores term and session with actual academic calendar
   useEffect(() => {
     if (academicInfo?.currentTerm) {
-      setScoresTerm(academicInfo.currentTerm);
+      setScoresTerm(term => term || academicInfo.currentTerm!);
     }
     if (academicInfo?.currentSession) {
-      setScoresSession(academicInfo.currentSession);
+      setScoresSession(session => session || academicInfo.currentSession!);
     }
   }, [academicInfo]);
 
@@ -1605,15 +1606,19 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   // wrong school's current session and incorrectly show current students instead of
   // the historical roster.
   const scoresClassSchoolId = (classes as any[]).find((c: any) => c.id === scoresClassId)?.schoolId as string | undefined;
-  const { data: scoresAcademicInfo } = useQuery<{ currentSession: string | null; currentTerm: string | null }>({
+  const { data: scoresAcademicInfo, isError: calendarError } = useQuery<SchoolPeriod>({
     queryKey: ['/api/current-academic-info', scoresClassSchoolId],
     queryFn: () => apiRequest(`/api/current-academic-info?schoolId=${scoresClassSchoolId}`),
-    enabled: scoresPageActive && !!scoresClassSchoolId
+    enabled: scoresPageActive && !!scoresClassSchoolId,
+    refetchOnWindowFocus: "always", refetchInterval: user?.role === "sub-admin" ? 60000 : false,
   });
 
   // Prefer scoresAcademicInfo (class-school-specific) over the top-level academicInfo
   // so the historical detection is always against the correct school's active term/session.
   const _scoresInfoForComparison = scoresAcademicInfo ?? academicInfo;
+  const academicReadOnly = !mayEditAcademicPeriod(user?.role,
+    !calendarError && scoresClassSchoolId && scoresClassSchoolId === user?.schoolId ? scoresAcademicInfo : undefined,
+    scoresTerm, scoresSession);
   const isHistoricalScores = !!(scoresTerm && scoresSession && _scoresInfoForComparison &&
     (scoresTerm !== _scoresInfoForComparison.currentTerm || scoresSession !== _scoresInfoForComparison.currentSession));
 
@@ -3448,6 +3453,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   }, [isStudentDialogOpen, selectedClassForStudents]);
 
   const handleScoreChange = (studentId: string, field: string, value: string) => {
+    if (academicReadOnly) return;
     // Validate score limits based on field type
     let numValue = parseInt(value) || 0;
     let maxScore = 20; // Default for CA
@@ -3485,6 +3491,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
   };
 
   const handleSaveAllScores = () => {
+    if (academicReadOnly) return;
     // SAFETY CHECK: Prevent saving if term/session are not set
     if (!scoresTerm || !scoresSession) {
       toast({
@@ -3551,6 +3558,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
 
   // Handle Excel file upload (supports both single and multi-subject files)
   const handleExcelUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (academicReadOnly) return;
     const file = event.target.files?.[0];
     if (!file) return;
 
@@ -5255,6 +5263,8 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   </div>
                 </div>
             </CardContent></Card>
+            {academicReadOnly && scoresClassId && scoresTerm && scoresSession &&
+              <p role="status" className="rounded-md border bg-muted p-3 text-sm">{periodReadOnlyMessage}</p>}
             {perm('tab_scores') && <section hidden={assessmentTab !== 'scores'} className="space-y-4" aria-label="Score entry">
             {classSubjectsError && <RequestError message="Subjects for this class could not be loaded." retry={() => void retryClassSubjects()} busy={fetchingClassSubjects} />}
             {scoresClassId && scoreStudentsError && <RequestError message="Student list for this class could not be loaded." retry={() => { if (isHistoricalScores) void retryHistoricalStudents(); else void currentScoreRoster.refetch(); }} />}
@@ -5411,7 +5421,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                   accept=".xlsx,.xls,.csv"
                   className="hidden"
                   onChange={handleExcelUpload}
-                  disabled={!scoresClassId}
+                  disabled={academicReadOnly || !scoresClassId}
                 />
 
                 {scoresClassId && scoresSubjectId ? (
@@ -5468,7 +5478,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         </div>
 
                         {/* Shared original Scores grid — also used for teachers */}
-                        {scoreStudentsPending ? <div role="status" aria-label="Loading class students" className="p-4"><Loader2 className="h-5 w-5 animate-spin mx-auto" /></div> : scoreStudentsLoaded && <ScoreEntryGrid
+                        {scoreStudentsPending ? <div role="status" aria-label="Loading class students" className="p-4"><Loader2 className="h-5 w-5 animate-spin mx-auto" /></div> : scoreStudentsLoaded && <ScoreEntryGrid readOnly={academicReadOnly}
                           filteredStudents={filteredStudents}
                           classAssessments={classAssessments}
                           scoreInputs={scoreInputs}
@@ -5482,12 +5492,12 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         {/* Save footer */}
                         <div className="flex items-center justify-between gap-3 px-3 py-3 bg-muted/40 border-t">
                           <p className="text-xs text-muted-foreground hidden sm:block">
-                            Use Tab / Enter to move between cells
+                            {academicReadOnly ? "Read only" : "Use Tab / Enter to move between cells"}
                           </p>
                           <Button
                             className="w-full sm:w-auto h-9 px-6 font-medium"
                             onClick={handleSaveAllScores}
-                            disabled={updateScoresMutation.isPending || isLoadingAssessments || isScoreRosterLoading ||
+                            disabled={academicReadOnly || updateScoresMutation.isPending || isLoadingAssessments || isScoreRosterLoading ||
                               scoreRosterError || assessmentsError || (!scoreStudentsLoaded || scoreStudentsError) || !scoreEntryRoster || !scoresTerm || !scoresSession}
                           >
                             {updateScoresMutation.isPending ? (
@@ -5521,7 +5531,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
             </Card>
             </section>}
             {assessmentTabs.some(tab => tab.id === 'ratings') && <section hidden={assessmentTab !== 'ratings'} aria-label="Student ratings">
-              {scoresClassId && scoresTerm && scoresSession ? <TeacherGradesInterface
+              {scoresClassId && scoresTerm && scoresSession ? <TeacherGradesInterface readOnly={academicReadOnly}
                 key={`ratings-${scoresClassId}-${scoresTerm}-${scoresSession}`}
                 currentTerm={scoresTerm} currentSession={scoresSession}
                 sharedClassId={scoresClassId}
@@ -5530,13 +5540,13 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
             </section>}
             {assessmentTabs.some(tab => tab.id === 'attendance') && <section hidden={assessmentTab !== 'attendance'} aria-label="Student attendance">
               {scoresClassId && scoresTerm && scoresSession ? <Card><CardHeader><CardTitle>Attendance Management</CardTitle></CardHeader><CardContent>
-                <AttendanceManagement key={`attendance-${scoresClassId}-${scoresTerm}-${scoresSession}`}
+                <AttendanceManagement readOnly={academicReadOnly} key={`attendance-${scoresClassId}-${scoresTerm}-${scoresSession}`}
                   selectedSchoolId={user?.role === 'admin' ? selectedSchoolId : user?.schoolId}
                   adminContext={{ classId: scoresClassId, className: classes.find(cls => cls.id === scoresClassId)?.name ?? '', term: scoresTerm, session: scoresSession }} />
               </CardContent></Card> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter attendance.</CardContent></Card>}
             </section>}
             {assessmentTabs.some(tab => tab.id === 'comments') && <section hidden={assessmentTab !== 'comments'} aria-label="Teacher comments">
-              {scoresClassId && scoresTerm && scoresSession ? <ReportCommentSelector
+              {scoresClassId && scoresTerm && scoresSession ? <ReportCommentSelector readOnly={academicReadOnly}
                 key={`comments-${scoresClassId}-${scoresTerm}-${scoresSession}`}
                 classId={scoresClassId} term={scoresTerm} session={scoresSession} mode="teacher" defaultExpanded
               /> : <Card><CardContent className="p-4 text-sm text-muted-foreground">Select a class, term and session to enter teacher comments.</CardContent></Card>}
@@ -6390,7 +6400,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                         <h3 className="text-lg font-medium">Universal Settings</h3>
                         <p className="text-sm text-gray-500">Global term and session management for the entire academy</p>
                       </div>
-                      <Button onClick={() => setIsSettingsDialogOpen(true)}>
+                      <Button disabled={user?.role !== "admin"} onClick={() => setIsSettingsDialogOpen(true)}>
                         <Settings className="w-4 h-4 mr-2" />
                         Manage Settings
                       </Button>
@@ -6428,6 +6438,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           <Button
                             variant="outline"
                             size="sm"
+                            disabled={user?.role !== "admin"}
                             onClick={() => { setSchoolToAdvanceTerm(school); setIsAdvanceTermDialogOpen(true); }}
                           >
                             <ChevronRight className="h-4 w-4 mr-1" />
@@ -6668,6 +6679,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           <Button 
                             size="sm" 
                             variant="outline"
+                            disabled={user?.role !== "admin"}
                             onClick={() => setIsSubjectManagementDialogOpen(true)}
                           >
                             <Plus className="h-4 w-4 mr-2" />
@@ -6770,7 +6782,7 @@ export default function AdminDashboard({ schoolId }: { schoolId?: string } = {})
                           )}
                         </span>
                       )}
-                      {editingClassSubjectId !== subject.id && (
+                      {user?.role === "admin" && editingClassSubjectId !== subject.id && (
                         <div className="flex items-center gap-0.5 shrink-0">
                           <Button
                             size="sm"

@@ -1,3 +1,4 @@
+import { AcademicPeriodLocked, assertAcademicWrite, type AcademicActor } from "./academic-period-access";
 import { matchesReportPeriod } from "../shared/report-period";
 import { connectSubjectDb, preserveSubjectReports } from "./subject-db-client";
 import { loadReportPeriodSubjects, loadPreservedSubjectReport } from "./report-subject-history";
@@ -175,8 +176,8 @@ export interface IStorage {
   
   // Assessment operations
   getScoreSubjectRegistration(classId: string, subjectId: string, session: string): Promise<{ isOptional: boolean; studentIds: string[] }>;
-  createOrUpdateAssessment(assessmentData: InsertAssessment, explicitScores?: boolean): Promise<Assessment>;
-  deleteAssessment(assessmentId: string): Promise<void>;
+  createOrUpdateAssessment(assessmentData: InsertAssessment, actor: AcademicActor, explicitScores?: boolean): Promise<Assessment>;
+  deleteAssessment(assessmentId: string, actor: AcademicActor): Promise<void>;
   getStudentAssessments(studentId: string, term: string, session: string, classId?: string): Promise<(Assessment & { subject: Subject })[]>;
   getAssessmentsByClassTermSession(classId: string, term: string, session: string): Promise<(Assessment & { subject: Subject })[]>;
   getStudentsByClassTermSession(classId: string, term: string, session: string): Promise<StudentWithDetails[]>;
@@ -184,7 +185,7 @@ export interface IStorage {
   getStudentEnrolledClasses(studentId: string): Promise<Class[]>;
   
   // Non-academic rating operations
-  createOrUpdateNonAcademicRating(ratingData: InsertNonAcademicRating): Promise<NonAcademicRating>;
+  createOrUpdateNonAcademicRating(ratingData: InsertNonAcademicRating, actor: AcademicActor): Promise<NonAcademicRating>;
   getNonAcademicRatingsByClass(classId: string, term: string, session: string): Promise<NonAcademicRating[]>;
   getNonAcademicRatingByStudent(studentId: string, classId: string, term: string, session: string): Promise<NonAcademicRating | undefined>;
   
@@ -385,7 +386,7 @@ export interface IStorage {
   getStudentAttendance(studentId: string, term?: string, session?: string): Promise<Attendance[]>;
   getClassAttendance(classId: string, term: string, session: string): Promise<(Attendance & { student: StudentWithDetails })[]>;
   setAcademyAttendanceTotal(term: string, session: string, totalDays: number): Promise<{ totalDays: number; updatedCount: number }>;
-  upsertAttendance(attendanceData: InsertAttendance, requireAcademyTotal?: boolean): Promise<Attendance>;
+  upsertAttendance(attendanceData: InsertAttendance, actor: AcademicActor, requireAcademyTotal?: boolean): Promise<Attendance>;
   getAttendanceByStudent(studentId: string, term: string, session: string, classId?: string): Promise<Attendance | undefined>;
 
   // Report Card operations
@@ -393,9 +394,9 @@ export interface IStorage {
   getGeneratedReportCardsByStudent(studentId: string): Promise<GeneratedReportCard[]>;
   getGeneratedReportCardsByClass(classId: string): Promise<GeneratedReportCard[]>;
   hasGeneratedReportCard(studentId: string, classId: string, term: string, session: string): Promise<boolean>;
-  createGeneratedReportCard(reportCardData: InsertGeneratedReportCard): Promise<GeneratedReportCard>;
-  deleteGeneratedReportCard(reportCardId: string): Promise<void>;
-  clearGeneratedReportCards(opts: { schoolId: string; classId?: string; term?: string; session?: string }): Promise<number>;
+  createGeneratedReportCard(reportCardData: InsertGeneratedReportCard, actor: AcademicActor): Promise<GeneratedReportCard>;
+  deleteGeneratedReportCard(reportCardId: string, actor: AcademicActor): Promise<void>;
+  clearGeneratedReportCards(opts: { schoolId: string; classId?: string; term?: string; session?: string }, actor: AcademicActor): Promise<number>;
   validateReportCardData(studentId: string, classId: string, term: string, session: string): Promise<{ hasAllScores: boolean; hasAttendance: boolean; missingSubjects: string[] }>;
   validateReportCardDataBulk(classId: string, term: string, session: string): Promise<{
     results: Record<string, { hasAllScores: boolean; hasAttendance: boolean; missingSubjects: string[] }>;
@@ -1116,8 +1117,9 @@ export class DatabaseStorage implements IStorage {
     };
   }
 
-  async createOrUpdateAssessment(assessmentData: InsertAssessment, explicitScores = false): Promise<Assessment> {
+  async createOrUpdateAssessment(assessmentData: InsertAssessment, actor: AcademicActor, explicitScores = false): Promise<Assessment> {
     return db.transaction(async tx => {
+      await assertAcademicWrite(tx, actor, assessmentData);
       // Serialise the natural assessment key across devices/replays without
       // changing existing records or requiring a destructive uniqueness migration.
       // Keep the existing broader lock so old offline replays cannot race a
@@ -1247,8 +1249,16 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async deleteAssessment(assessmentId: string): Promise<void> {
-    await db.delete(assessments).where(eq(assessments.id, assessmentId));
+  async deleteAssessment(assessmentId: string, actor: AcademicActor): Promise<void> {
+    await db.transaction(async tx => {
+      const [record] = await tx.select().from(assessments).where(eq(assessments.id, assessmentId)).limit(1);
+      if (!record) return;
+      await assertAcademicWrite(tx, actor, record);
+      await tx.delete(assessments).where(and(
+        eq(assessments.id, assessmentId), eq(assessments.classId, record.classId),
+        eq(assessments.term, record.term), eq(assessments.session, record.session),
+      ));
+    });
   }
 
   async getStudentAssessments(studentId: string, term: string, session: string, classId?: string): Promise<(Assessment & { subject: Subject })[]> {
@@ -2987,9 +2997,10 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async upsertAttendance(attendanceData: InsertAttendance, requireAcademyTotal = true): Promise<Attendance> {
+  async upsertAttendance(attendanceData: InsertAttendance, actor: AcademicActor, requireAcademyTotal = true): Promise<Attendance> {
     const key = attendanceTotalKey(attendanceData.term, attendanceData.session);
     return db.transaction(async tx => {
+      await assertAcademicWrite(tx, actor, attendanceData);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
       const [setting] = await tx.select({ value: settings.value }).from(settings).where(eq(settings.key, key));
       const total = readAttendanceTotal(setting?.value);
@@ -3002,6 +3013,9 @@ export class DatabaseStorage implements IStorage {
           eq(attendance.session, attendanceData.session)
         )).limit(1);
       if (existing.length > 0) {
+        if (actor.role !== "admin" && existing[0].classId !== attendanceData.classId) {
+          throw new AcademicPeriodLocked("Attendance belongs to a different class. Contact the main admin.");
+        }
         const [updated] = await tx.update(attendance).set({
           totalDays: attendanceData.totalDays, presentDays: attendanceData.presentDays,
           absentDays: attendanceData.absentDays, updatedAt: new Date(),
@@ -3070,34 +3084,40 @@ export class DatabaseStorage implements IStorage {
     return !!existing;
   }
 
-  async createGeneratedReportCard(reportCardData: InsertGeneratedReportCard): Promise<GeneratedReportCard> {
-    // Re-generation refreshes the one current report; older legacy duplicates
-    // are kept inactive for audit. A partial unique index prevents concurrent
-    // requests from inserting two current rows.
-    const [existing] = await db.select().from(generatedReportCards).where(and(
-      eq(generatedReportCards.studentId, reportCardData.studentId),
-      eq(generatedReportCards.classId, reportCardData.classId),
-      eq(generatedReportCards.term, reportCardData.term),
-      eq(generatedReportCards.session, reportCardData.session),
-      eq(generatedReportCards.isCurrent, true),
-    )).orderBy(desc(generatedReportCards.generatedAt)).limit(1);
-    if (existing) {
-      // Repeated Generate is idempotent. Even issue metadata is preserved.
-      return existing;
-    }
-    // Concurrent creation will be rejected by uq_one_current_generated_report.
-    // The calling API may safely retry if a second request won the race.
-    const [created] = await db.insert(generatedReportCards).values({
-      ...reportCardData, isCurrent: true,
-    }).returning();
-    return created;
+  async createGeneratedReportCard(reportCardData: InsertGeneratedReportCard, actor: AcademicActor): Promise<GeneratedReportCard> {
+    return db.transaction(async tx => {
+      await assertAcademicWrite(tx, actor, reportCardData);
+      // Re-generation refreshes the one current report; older legacy duplicates
+      // are kept inactive for audit. A partial unique index prevents concurrent
+      // requests from inserting two current rows.
+      const [existing] = await tx.select().from(generatedReportCards).where(and(
+        eq(generatedReportCards.studentId, reportCardData.studentId),
+        eq(generatedReportCards.classId, reportCardData.classId),
+        eq(generatedReportCards.term, reportCardData.term),
+        eq(generatedReportCards.session, reportCardData.session),
+        eq(generatedReportCards.isCurrent, true),
+      )).orderBy(desc(generatedReportCards.generatedAt)).limit(1);
+      if (existing) {
+        // Repeated Generate is idempotent. Even issue metadata is preserved.
+        return existing;
+      }
+      // Concurrent creation will be rejected by uq_one_current_generated_report.
+      // The calling API may safely retry if a second request won the race.
+      const [created] = await tx.insert(generatedReportCards).values({
+        ...reportCardData, isCurrent: true,
+      }).returning();
+      return created;
+    });
   }
 
-  async deleteGeneratedReportCard(reportCardId: string): Promise<void> {
+  async deleteGeneratedReportCard(reportCardId: string, actor: AcademicActor): Promise<void> {
     const [archived] = await db.select({ id: reportCardVersions.id })
       .from(reportCardVersions).where(eq(reportCardVersions.reportCardId, reportCardId)).limit(1);
     if (archived) throw new Error("An issued report cannot be deleted. Issue a correction instead.");
     await db.transaction(async tx => {
+      const [record] = await tx.select().from(generatedReportCards).where(eq(generatedReportCards.id, reportCardId)).limit(1);
+      if (!record) return;
+      await assertAcademicWrite(tx, actor, record);
       const [removed] = await tx.delete(generatedReportCards).where(eq(generatedReportCards.id, reportCardId)).returning();
       if (removed?.isCurrent) await tx.delete(studentReportAccess).where(and(
         eq(studentReportAccess.classId, removed.classId), eq(studentReportAccess.term, removed.term),
@@ -3107,7 +3127,7 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async clearGeneratedReportCards(opts: { schoolId: string; classId?: string; term?: string; session?: string }): Promise<number> {
+  async clearGeneratedReportCards(opts: { schoolId: string; classId?: string; term?: string; session?: string }, actor: AcademicActor): Promise<number> {
     const { schoolId, classId, term, session } = opts;
 
     // Build the set of class IDs that belong to this school
@@ -3132,6 +3152,7 @@ export class DatabaseStorage implements IStorage {
       if (issued) throw new Error("One or more reports have official issued versions. Cannot clear them.");
     }
     return db.transaction(async tx => {
+      await assertAcademicWrite(tx, actor, opts);
       // Revoke only the current reports being cleared. Leave unrelated online releases alone.
       await tx.delete(studentReportAccess).where(and(
         inArray(studentReportAccess.mode, ["issued", "online"]),
@@ -3701,40 +3722,43 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
-  async createOrUpdateNonAcademicRating(ratingData: InsertNonAcademicRating): Promise<NonAcademicRating> {
-    // Check if rating already exists
-    const existing = await db
-      .select()
-      .from(nonAcademicRatings)
-      .where(
-        and(
-          eq(nonAcademicRatings.studentId, ratingData.studentId),
-          eq(nonAcademicRatings.classId, ratingData.classId),
-          eq(nonAcademicRatings.term, ratingData.term),
-          eq(nonAcademicRatings.session, ratingData.session)
+  async createOrUpdateNonAcademicRating(ratingData: InsertNonAcademicRating, actor: AcademicActor): Promise<NonAcademicRating> {
+    return db.transaction(async tx => {
+      await assertAcademicWrite(tx, actor, ratingData);
+      // Check if rating already exists
+      const existing = await tx
+        .select()
+        .from(nonAcademicRatings)
+        .where(
+          and(
+            eq(nonAcademicRatings.studentId, ratingData.studentId),
+            eq(nonAcademicRatings.classId, ratingData.classId),
+            eq(nonAcademicRatings.term, ratingData.term),
+            eq(nonAcademicRatings.session, ratingData.session)
+          )
         )
-      )
-      .limit(1);
+        .limit(1);
 
-    if (existing.length > 0) {
-      // Update existing rating
-      const [updated] = await db
-        .update(nonAcademicRatings)
-        .set({
-          ...ratingData,
-          updatedAt: new Date()
-        })
-        .where(eq(nonAcademicRatings.id, existing[0].id))
-        .returning();
-      return updated;
-    } else {
-      // Create new rating
-      const [created] = await db
-        .insert(nonAcademicRatings)
-        .values(ratingData)
-        .returning();
-      return created;
-    }
+      if (existing.length > 0) {
+        // Update existing rating
+        const [updated] = await tx
+          .update(nonAcademicRatings)
+          .set({
+            ...ratingData,
+            updatedAt: new Date()
+          })
+          .where(eq(nonAcademicRatings.id, existing[0].id))
+          .returning();
+        return updated;
+      } else {
+        // Create new rating
+        const [created] = await tx
+          .insert(nonAcademicRatings)
+          .values(ratingData)
+          .returning();
+        return created;
+      }
+    });
   }
 
   async getNonAcademicRatingsByClass(classId: string, term: string, session: string): Promise<NonAcademicRating[]> {

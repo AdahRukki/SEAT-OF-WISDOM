@@ -50,10 +50,11 @@ interface TeacherGradesInterfaceProps {
   userSchoolId?: string;
   sharedClassId?: string;
   teacherMode?: boolean;
+  readOnly?: boolean;
 }
 
 export function TeacherGradesInterface({
-  currentTerm, currentSession, userSchoolId, sharedClassId, teacherMode = false
+  currentTerm, currentSession, userSchoolId, sharedClassId, teacherMode = false, readOnly = false
 }: TeacherGradesInterfaceProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -80,7 +81,9 @@ export function TeacherGradesInterface({
     queryKey: ["/api/admin/academic-sessions"],
     enabled: !sharedClassId && !teacherMode,
   });
-  const rosterUrl = teacherMode ? `/api/teacher/students?${new URLSearchParams({ classId: selectedClassId })}` : `/api/admin/students/by-class/${selectedClassId}`;
+  const rosterUrl = readOnly && !teacherMode
+    ? "/api/admin/students/historical-by-class?" + new URLSearchParams({ classId: selectedClassId, term: selectedTerm, session: selectedSession })
+    : teacherMode ? `/api/teacher/students?${new URLSearchParams({ classId: selectedClassId })}` : `/api/admin/students/by-class/${selectedClassId}`;
   const { data: classStudents = [], isLoading: studentsLoading, isError: studentsError, refetch: retryStudents } = useQuery<StudentWithDetails[]>({
     queryKey: [rosterUrl], queryFn: () => apiRequest(rosterUrl), enabled: !!selectedClassId,
   });
@@ -157,7 +160,7 @@ export function TeacherGradesInterface({
     studentId: selectedStudent?.id, classId: selectedClassId, term: selectedTerm, session: selectedSession, ...draft,
   });
   const save = (advance: boolean) => {
-    if (!payload.success || pending || !selectedStudent) return;
+    if (readOnly || !payload.success || pending || !selectedStudent) return;
     saveNonAcademicRatingMutation.mutate({
       data: payload.data, scope, draftKey,
       nextId: advance ? filtered[selectedIndex + 1]?.id : undefined,
@@ -231,22 +234,22 @@ export function TeacherGradesInterface({
             <div className="space-y-2">
               <p className="text-sm font-medium">Quick select — apply to all five traits</p>
               <div className="grid grid-cols-4 gap-2">
-                {RATING_OPTIONS.map(n => <Button key={n} variant="outline" className="min-h-11 min-w-0 px-1" disabled={pending} onClick={() => setAll(n)} data-testid={`rating-all-${n}`}>All {n}</Button>)}
+                {RATING_OPTIONS.map(n => <Button key={n} variant="outline" className="min-h-11 min-w-0 px-1" disabled={readOnly || pending} onClick={() => setAll(n)} data-testid={`rating-all-${n}`}>All {n}</Button>)}
               </div>
             </div>
             <div className="grid min-w-0 gap-3 lg:grid-cols-2">
               {TRAITS.map(({key,label}) => <div key={key} className="min-w-0 space-y-1.5" role="group" aria-label={label}>
                 <Label className="block text-sm">{label}</Label>
                 <div className="grid grid-cols-4 gap-2">
-                  {RATING_OPTIONS.map(n => <Button key={n} type="button" variant={draft[key] === n ? "default" : "outline"} aria-pressed={draft[key] === n} aria-label={`${label}: ${n} ${getRatingText(n)}`} className={`min-h-11 min-w-0 flex-col gap-0 px-0.5 py-1 ${draft[key] === n ? "bg-green-700 text-white hover:bg-green-800" : ""}`} disabled={pending} onClick={() => setRating(key,n)} data-testid={`rating-${key}-${n}`}>
+                  {RATING_OPTIONS.map(n => <Button key={n} type="button" variant={draft[key] === n ? "default" : "outline"} aria-pressed={draft[key] === n} aria-label={`${label}: ${n} ${getRatingText(n)}`} className={`min-h-11 min-w-0 flex-col gap-0 px-0.5 py-1 ${draft[key] === n ? "bg-green-700 text-white hover:bg-green-800" : ""}`} disabled={readOnly || pending} onClick={() => setRating(key,n)} data-testid={`rating-${key}-${n}`}>
                     <span className="text-base font-semibold">{n}</span><span className="text-[10px] leading-tight">{getRatingText(n)}</span>
                   </Button>)}
                 </div>
               </div>)}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" className="min-h-11 flex-1" disabled={pending || !payload.success} onClick={() => save(false)} data-testid="button-save-ratings"><Save className="mr-1 h-4 w-4" />Save</Button>
-              <Button className="min-h-11 flex-[2]" disabled={pending || !payload.success} onClick={() => save(true)} data-testid="button-save-next-ratings">{pending ? "Saving…" : selectedIndex === filtered.length-1 ? "Save ratings" : "Save & Next Student"}<ChevronRight className="ml-1 h-4 w-4" /></Button>
+              <Button variant="outline" className="min-h-11 flex-1" disabled={readOnly || pending || !payload.success} onClick={() => save(false)} data-testid="button-save-ratings"><Save className="mr-1 h-4 w-4" />Save</Button>
+              <Button className="min-h-11 flex-[2]" disabled={readOnly || pending || !payload.success} onClick={() => save(true)} data-testid="button-save-next-ratings">{pending ? "Saving…" : selectedIndex === filtered.length-1 ? "Save ratings" : "Save & Next Student"}<ChevronRight className="ml-1 h-4 w-4" /></Button>
             </div>
             {!payload.success && <p className="text-xs text-muted-foreground">Select all five ratings before saving.</p>}
           </div>}

@@ -29,13 +29,14 @@ type CommentsResponse = {
 type CommentRole = "teacher" | "principal";
 
 export function ReportCommentSelector({
-  classId, term, session, mode = "teacher", canEditPrincipal = false, defaultExpanded = false, onSaved,
+  classId, term, session, mode = "teacher", canEditPrincipal = false, readOnly = false, defaultExpanded = false, onSaved,
 }: {
   classId: string;
   term: string;
   session: string;
   mode?: "teacher" | "principal" | "both";
   canEditPrincipal?: boolean;
+  readOnly?: boolean;
   defaultExpanded?: boolean;
   onSaved?: () => void;
 }) {
@@ -86,7 +87,7 @@ export function ReportCommentSelector({
     [data],
   );
   const saveChoice = (studentId: string, role: CommentRole, id: string) => {
-    if (mutation.isPending) return;
+    if (readOnly || mutation.isPending) return;
     mutation.mutate({ studentId, role, commentId: id === "__none__" ? null : id });
   };
   const renderSelection = (student: StudentComment, role: CommentRole) => {
@@ -95,7 +96,7 @@ export function ReportCommentSelector({
     const suggestion = role === "principal" && !value
       ? allOptions.get(student.principalSuggestedId || "") : null;
     const chosen = value ? allOptions.get(value) ?? (role === "principal" ? student.savedPrincipalComment : null) : null;
-    const disabled = mutation.isPending || (role === "principal" && !canEditPrincipal);
+    const disabled = readOnly || mutation.isPending || (role === "principal" && !canEditPrincipal);
     return (
       <div className="min-w-0 space-y-1.5">
         <Select value={value || "__none__"} onValueChange={id => saveChoice(student.studentId, role, id)}

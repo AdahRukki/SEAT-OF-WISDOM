@@ -1,3 +1,4 @@
+import { mayEditAcademicPeriod, periodReadOnlyMessage, type SchoolPeriod } from "@shared/academic-period-access";
 import { StudentReportAccess } from "./student-report-access";
 import { REPORT_TEMPLATES, reportTemplateId, isReportTemplateId, type SectionReportTemplates } from "@shared/report-templates";
 import { useReportTemplate, SECTION_REPORT_TEMPLATE_QUERY } from "@/lib/use-report-template";
@@ -180,10 +181,8 @@ export function ReportCardManagement({
   });
 
   // Use same academic info query as Settings for synchronization (school-aware)
-  const { data: academicInfo } = useQuery<{
-    currentSession: string | null;
-    currentTerm: string | null;
-  }>({
+  const { data: academicInfo, isError: calendarError } = useQuery<SchoolPeriod>({
+    refetchOnWindowFocus: "always", refetchInterval: user?.role === "sub-admin" ? 60000 : false,
     queryKey: activeSchoolId ? ["/api/current-academic-info", activeSchoolId] : ["/api/current-academic-info"],
     queryFn: () => apiRequest(activeSchoolId ? `/api/current-academic-info?schoolId=${activeSchoolId}` : "/api/current-academic-info"),
   });
@@ -199,6 +198,11 @@ export function ReportCardManagement({
     enabled: !!activeSchoolId,
   });
 
+  const canEditReportPeriod = (term: string, session: string) => mayEditAcademicPeriod(
+    user?.role, !calendarError && activeSchoolId && activeSchoolId === user?.schoolId ? academicInfo : undefined,
+    term, session,
+  );
+  const periodReadOnly = !canEditReportPeriod(selectedTerm, selectedSession);
   const historicalRoster = (promotionStatus?.promoted && promotionStatus.session === selectedSession)
     || academicInfo?.currentTerm !== selectedTerm || academicInfo?.currentSession !== selectedSession;
   const { data: students = [], isError: studentsError, refetch: retryStudents } = useQuery<any[]>({
@@ -861,6 +865,7 @@ export function ReportCardManagement({
   };
 
   const canGenerateReport = (studentId: string) => {
+    if (periodReadOnly) return false;
     const validation = validationResults[studentId];
     return validation && validation.hasAllScores;
   };
@@ -1320,6 +1325,8 @@ export function ReportCardManagement({
 
         </CardContent>
       </Card>
+      {periodReadOnly && selectedTerm && selectedSession &&
+        <p role="status" className="rounded-md border bg-muted p-3 text-sm">{periodReadOnlyMessage}</p>}
       {user?.role === "admin" && <StudentReportAccess
         key={JSON.stringify([activeSchoolId, selectedClass, selectedTerm, selectedSession])}
         schoolId={activeSchoolId} schoolName={schools.find(s=>s.id===activeSchoolId)?.name || ""}
@@ -1378,6 +1385,7 @@ export function ReportCardManagement({
               session={selectedSession}
               mode={user?.role === "admin" ? "both" : "teacher"}
               canEditPrincipal={user?.role === "admin"}
+              readOnly={periodReadOnly}
               onSaved={() => {
                 refreshValidation();
                 void queryClient.invalidateQueries({queryKey:["/api/admin/report-card-preview"]});
@@ -1803,7 +1811,7 @@ export function ReportCardManagement({
                     {filteredReports.length} of {generatedReports.length} reports
                   </CardDescription>
                 </div>
-                {generatedReports.length > 0 && activeSchoolId && (
+                {generatedReports.length > 0 && activeSchoolId && !periodReadOnly && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1811,8 +1819,8 @@ export function ReportCardManagement({
                     onClick={() => {
                       setClearScope("class");
                       setClearClassId(selectedClass || (reportClasses[0]?.classId ?? ""));
-                      setClearTerm("__all__");
-                      setClearSession("__all__");
+                      setClearTerm(user?.role === "admin" ? "__all__" : selectedTerm);
+                      setClearSession(user?.role === "admin" ? "__all__" : selectedSession);
                       setIsClearDialogOpen(true);
                     }}
                   >
@@ -1870,7 +1878,7 @@ export function ReportCardManagement({
                   {/* Term */}
                   <div className="space-y-1.5">
                     <Label className="text-xs font-medium">Term</Label>
-                    <Select value={clearTerm} onValueChange={setClearTerm}>
+                    <Select disabled={user?.role !== "admin"} value={clearTerm} onValueChange={setClearTerm}>
                       <SelectTrigger className="h-9 text-sm">
                         <SelectValue />
                       </SelectTrigger>
@@ -1886,7 +1894,7 @@ export function ReportCardManagement({
                   {/* Session */}
                   <div className="space-y-1.5">
                     <Label className="text-xs font-medium">Session</Label>
-                    <Select value={clearSession} onValueChange={setClearSession}>
+                    <Select disabled={user?.role !== "admin"} value={clearSession} onValueChange={setClearSession}>
                       <SelectTrigger className="h-9 text-sm">
                         <SelectValue />
                       </SelectTrigger>
@@ -1924,7 +1932,7 @@ export function ReportCardManagement({
                   <Button
                     size="sm"
                     className="bg-red-600 hover:bg-red-700 text-white"
-                    disabled={clearReportsMutation.isPending || (clearScope === "class" && !clearClassId)}
+                    disabled={!canEditReportPeriod(clearTerm, clearSession) || clearReportsMutation.isPending || (clearScope === "class" && !clearClassId)}
                     onClick={() => {
                       clearReportsMutation.mutate({
                         schoolId: activeSchoolId,
@@ -2060,7 +2068,7 @@ export function ReportCardManagement({
                           <Eye className="w-3.5 h-3.5 sm:mr-1" />
                           <span className="hidden sm:inline">View</span>
                         </Button>
-                        {!report.issuedVersion && <AlertDialog>
+                        {!report.issuedVersion && canEditReportPeriod(report.term, report.session) && <AlertDialog>
                           <AlertDialogTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-red-500 hover:text-red-700 hover:bg-red-50">
                               <Trash2 className="w-3.5 h-3.5" />

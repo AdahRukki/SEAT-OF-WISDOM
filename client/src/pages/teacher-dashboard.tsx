@@ -1,3 +1,4 @@
+import { mayEditAcademicPeriod, periodReadOnlyMessage, type SchoolPeriod } from "@shared/academic-period-access";
 import { useEffect, useState } from "react";
 import type { ReportCardParams } from "@/lib/report-card-template";
 import { ReportPreviewFrame } from "@/components/report-preview-frame";
@@ -72,15 +73,23 @@ export default function TeacherDashboard() {
     retry: false, staleTime: 0, refetchOnMount: "always"
   });
 
+  const calendar = useQuery<SchoolPeriod>({
+    queryKey: ["/api/current-academic-info", user?.schoolId],
+    queryFn: () => teacherRequest<SchoolPeriod>(`/api/current-academic-info?schoolId=${user?.schoolId}`, token),
+    enabled: !!token && !!user?.schoolId,
+    refetchOnWindowFocus: "always", refetchInterval: 60000,
+  });
   useEffect(() => {
-    if (!token || !user?.schoolId) return;
-    teacherRequest<{ currentTerm?: string; currentSession?: string }>(`/api/current-academic-info?schoolId=${user.schoolId}`, token)
-      .then(info => {
-        if (info.currentTerm) { setTerm(info.currentTerm); setCurrentTerm(info.currentTerm); }
-        if (info.currentSession) setSession(info.currentSession);
-      })
-      .catch(err => setError(err.message));
-  }, [token, user?.schoolId]);
+    // A refresh must never move a draft to a different term.
+    const info = calendar.data;
+    if (currentTerm || !info?.currentTerm || !info.currentSession) return;
+    setTerm(info.currentTerm);
+    setCurrentTerm(info.currentTerm);
+    setSession(info.currentSession);
+  }, [calendar.data, currentTerm]);
+  const activePeriod = calendar.isError ? undefined : calendar.data;
+  const scoresReadOnly = !mayEditAcademicPeriod(user?.role, activePeriod, term, session);
+  const registerReadOnly = !mayEditAcademicPeriod(user?.role, activePeriod, currentTerm, session);
 
   useEffect(() => {
     if (!token || user?.role !== "teacher") return;
@@ -147,6 +156,7 @@ export default function TeacherDashboard() {
   }
 
   async function saveScore(studentId: string) {
+    if (scoresReadOnly) return setError(periodReadOnlyMessage);
     if (!assignedClass || !subjectId || !session) return setError("Select a class, subject and session first.");
     if (loadedContext !== [selectedClassId, subjectId, term, session].join("|")) return setError("Load scores for the selected subject, term and session before saving.");
     const values = scores[studentId];
@@ -202,6 +212,7 @@ export default function TeacherDashboard() {
     logout();
   }
   async function saveAllScores() {
+    if (scoresReadOnly) return setError(periodReadOnlyMessage);
     if (busy || !assignedClass || rosterReady !== selectedClassId || loadedContext !== context) return setError("Load scores for the selected subject and term before saving.");
     if (!dirtyStudents.length) return setSavedMessage("No changes to save.");
     for (const student of dirtyStudents) {
@@ -232,6 +243,7 @@ export default function TeacherDashboard() {
     } finally { setBusy(false); }
   }
   function changeScore(id: string, field: string, value: string) {
+    if (scoresReadOnly) return;
     setScores(prev => ({
       ...prev,
       [id]: {
@@ -276,6 +288,8 @@ export default function TeacherDashboard() {
       </label>
     </div>
     {error && <p role="alert" className="text-red-600">{error}</p>}
+    {!calendar.isPending && (activeTab === "scores" ? scoresReadOnly : registerReadOnly) &&
+      <p role="status" className="rounded-md border bg-muted p-3 text-sm">{periodReadOnlyMessage}</p>}
     <section hidden={activeTab !== "scores"} aria-label="Score entry">
     {savedMessage && <p role="status" className="text-green-700">{savedMessage}</p>}
     <Card><CardHeader><CardTitle className="text-base">Published report cards</CardTitle><CardDescription>Read-only reports for your assigned class. Uses the academy's selected design.</CardDescription></CardHeader><CardContent className="space-y-3">
@@ -319,7 +333,7 @@ export default function TeacherDashboard() {
                 return v && (v.firstCA !== "" || v.secondCA !== "" || v.exam !== "");
               }).length} / {students.length} scored</span>
             </div>
-            <ScoreEntryGrid
+            <ScoreEntryGrid readOnly={scoresReadOnly}
               filteredStudents={[...students].sort((a,b) => (a.studentId || "").localeCompare(b.studentId || ""))}
               classAssessments={assessments}
               scoreInputs={scores}
@@ -328,7 +342,7 @@ export default function TeacherDashboard() {
               calculateGrade={(total) => ({grade: total >= 70 ? "A" : total >= 60 ? "B" : total >= 50 ? "C" : total >= 40 ? "D" : "F"})}
             />
             <div className="flex justify-end px-3 py-3 bg-muted/40 border-t">
-              <Button onClick={saveAllScores} disabled={busy || dirtyStudents.length === 0}><Save className="h-4 w-4 mr-2" />{busy ? "Saving…" : "Save All Scores"}</Button>
+              <Button onClick={saveAllScores} disabled={scoresReadOnly || busy || dirtyStudents.length === 0}><Save className="h-4 w-4 mr-2" />{busy ? "Saving…" : "Save All Scores"}</Button>
             </div>
           </div>
         </> : <div className="py-12 text-center border-2 border-dashed rounded-xl text-muted-foreground">Select a subject and load scores for your assigned class.</div>}
@@ -336,11 +350,11 @@ export default function TeacherDashboard() {
     </Card>
     </section>
     {canSelectComments && <section hidden={activeTab !== "ratings"} aria-label="Student ratings">
-      {assignedClass && currentTerm && session ? <TeacherGradesInterface key={`ratings-${assignedClass.id}-${currentTerm}-${session}`} currentTerm={currentTerm} currentSession={session} sharedClassId={assignedClass.id} userSchoolId={user?.schoolId} teacherMode /> : <p className="p-4 text-sm text-muted-foreground">Select an assigned class and current academic period.</p>}
+      {assignedClass && currentTerm && session ? <TeacherGradesInterface readOnly={registerReadOnly} key={`ratings-${assignedClass.id}-${currentTerm}-${session}`} currentTerm={currentTerm} currentSession={session} sharedClassId={assignedClass.id} userSchoolId={user?.schoolId} teacherMode /> : <p className="p-4 text-sm text-muted-foreground">Select an assigned class and current academic period.</p>}
     </section>}
     {canSelectComments && <section hidden={activeTab !== "comments"} aria-label="Teacher comments">
     {assignedClass && currentTerm && session ? (
-      <ReportCommentSelector key={`comments-${assignedClass.id}-${currentTerm}-${session}`}
+      <ReportCommentSelector readOnly={registerReadOnly} key={`comments-${assignedClass.id}-${currentTerm}-${session}`}
         classId={assignedClass.id} term={currentTerm} session={session} mode="teacher" defaultExpanded />
     ) : <p className="p-4 text-sm text-muted-foreground">Select an assigned class. The current academic term and session must be configured.</p>}
     </section>}
@@ -349,7 +363,7 @@ export default function TeacherDashboard() {
       <Card>
         <CardHeader><CardTitle>Attendance</CardTitle><CardDescription>{assignedClass.name} · {currentTerm} · {session}</CardDescription></CardHeader>
         <CardContent>
-          <AttendanceManagement key={`attendance-${assignedClass.id}-${currentTerm}-${session}`}
+          <AttendanceManagement readOnly={registerReadOnly} key={`attendance-${assignedClass.id}-${currentTerm}-${session}`}
             selectedSchoolId={user?.schoolId} teacherContext={{ classId: assignedClass.id, className: assignedClass.name, term: currentTerm, session }} />
         </CardContent>
       </Card>

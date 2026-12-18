@@ -1,3 +1,4 @@
+import { AcademicPeriodLocked, assertAcademicWrite, assertRegistrationWrite, schoolPeriod } from "./academic-period-access";
 import { availableReports, changeReportAccess, isReportHidden, reportAccessRequest } from "./student-report-access";
 import { REPORT_CONTACT_SETTING_KEY, readReportContact, reportContactSchema } from "@shared/report-contact";
 import { MAX_SERVER_REPORT_PDF_PAGES } from "@shared/server-report-pdf";
@@ -630,7 +631,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Directly set a school's active term and session
-  app.put('/api/admin/schools/:id/academic-info', authenticate, requireAdmin, async (req, res) => {
+  app.put('/api/admin/schools/:id/academic-info', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { id } = req.params;
       const { term, session } = req.body;
@@ -842,7 +843,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Advance term automatically: First → Second → Third → First (next session)
-  app.post('/api/admin/advance-term', authenticate, requireAdmin, async (req, res) => {
+  app.post('/api/admin/advance-term', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { schoolId, expectedTerm, expectedSession } = req.body;
       if (schoolId) {
@@ -864,7 +865,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Initialize academic calendar if none exists
-  app.post('/api/admin/initialize-academic-calendar', authenticate, requireAdmin, async (req, res) => {
+  app.post('/api/admin/initialize-academic-calendar', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const result = await storage.initializeAcademicCalendar();
       await logActivity(req, { action: 'initialize_academic_calendar', entityType: 'term', schoolId: null, newData: result as any });
@@ -1286,7 +1287,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch('/api/admin/subjects/:id', authenticate, requireAdmin, async (req, res) => {
+  app.patch('/api/admin/subjects/:id', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { id } = req.params;
       const { name } = req.body;
@@ -1324,7 +1325,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Admin routes - Assign subject to class
-  app.post('/api/admin/classes/:classId/subjects/:subjectId', authenticate, requireAdmin, async (req, res) => {
+  app.post('/api/admin/classes/:classId/subjects/:subjectId', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { classId, subjectId } = req.params;
       await storage.assignSubjectToClass(classId, subjectId);
@@ -1338,7 +1339,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Alternative endpoint for subject assignment (used by overview tab)
-  app.post('/api/admin/classes/assign-subject', authenticate, requireAdmin, async (req, res) => {
+  app.post('/api/admin/classes/assign-subject', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { classId, subjectId } = req.body;
       await storage.assignSubjectToClass(classId, subjectId);
@@ -1352,7 +1353,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Bulk subject assignments: optimistic concurrency prevents overwriting another admin's changes.
-  app.post('/api/admin/classes/bulk-subjects', authenticate, requireAdmin, async (req, res) => {
+  app.post('/api/admin/classes/bulk-subjects', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { classIds, subjectIds, mode, expected } = req.body ?? {};
       if (!Array.isArray(classIds) || !Array.isArray(subjectIds) ||
@@ -1403,7 +1404,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Remove subject from class without deleting scores or historical reports.
-  app.delete('/api/admin/classes/:classId/subjects/:subjectId', authenticate, requireAdmin, async (req, res) => {
+  app.delete('/api/admin/classes/:classId/subjects/:subjectId', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { classId, subjectId } = req.params;
       if (!z.string().uuid().safeParse(subjectId).success) {
@@ -1455,7 +1456,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Update per-class subject name override
-  app.patch('/api/admin/classes/:classId/subjects/:subjectId/name', authenticate, requireAdmin, async (req, res) => {
+  app.patch('/api/admin/classes/:classId/subjects/:subjectId/name', authenticate, requireMainAdmin, async (req, res) => {
     try {
       const { classId, subjectId } = req.params;
       const { customName } = req.body;
@@ -3128,6 +3129,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Authorize the entire batch before writing any scores. A single unauthorized
       // row must not cause partial updates to students in another school.
       const actor = (req as any).user;
+      // Check every row before the first write, including offline replays.
+      await assertAcademicWrite(db, actor, scores);
       const classCache = new Map<string, any>();
       for (const score of scores) {
         if (!score || typeof score.classId !== 'string' || typeof score.studentId !== 'string') {
@@ -3194,10 +3197,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
             exam: scoreData.exam == null ? undefined : exam,
             total,
             grade
-          }, scoreData.scoreEntryVersion === 2);
+          }, actor, scoreData.scoreEntryVersion === 2);
           results.push(assessment);
           console.log(`Successfully updated score for student ${scoreData.studentId}`);
         } catch (scoreError) {
+          if (scoreError instanceof AcademicPeriodLocked) throw scoreError;
           console.error(`Error updating score for student ${scoreData.studentId}:`, scoreError);
           errors.push({
             studentId: scoreData.studentId,
@@ -3232,6 +3236,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ message: "Scores updated successfully", results });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Bulk score update error:", error);
       res.status(500).json({ error: "Failed to update scores: " + error.message });
     }
@@ -3790,7 +3795,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         firstCA: score.firstCA,
         secondCA: score.secondCA,
         exam: score.exam,
-      }, score.scoreEntryVersion === 2);
+      }, actor, score.scoreEntryVersion === 2);
       await logActivity(req, {
         action: 'teacher_save_score',
         entityType: 'assessment',
@@ -3800,6 +3805,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json(assessment);
     } catch (error: any) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error('Teacher score save error:', error);
       res.status(400).json({ error: 'Failed to save teacher score' });
     }
@@ -3923,7 +3929,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!input.success) return res.status(400).json({ error: 'Provide all five ratings as whole numbers between 2 and 5 and a valid academic period' });
       const ratingData = input.data;
       if (user.role === 'teacher') {
-        if (!(await canTeacherAccessClassPeriod(user, ratingData.classId, ratingData.term, ratingData.session, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
+        if (!(await canTeacherAccessClass(user, ratingData.classId, 'report_comments_teacher_access'))) return res.status(403).json({ error: 'Ratings are limited to your assigned classes and current term' });
         const roster = await storage.getStudentsByClass(ratingData.classId);
         if (!roster.some(student => student.id === ratingData.studentId)) return res.status(403).json({ error: 'Student is not in your assigned class' });
       }
@@ -3936,11 +3942,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rating = await storage.createOrUpdateNonAcademicRating({
         ...ratingData,
         ratedBy: user.id
-      });
+      }, user);
       const ratingClass = ratingData?.classId ? await storage.getClassById(ratingData.classId) : undefined;
       await logActivity(req, { action: 'save_non_academic_rating', entityType: 'assessment', entityId: (rating as any)?.id, schoolId: ratingClass?.schoolId ?? undefined, newData: rating as any });
       res.json(rating);
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Create/update non-academic rating error:", error);
       res.status(400).json({ error: "Failed to save rating" });
     }
@@ -3963,7 +3970,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!assessmentClass || (actor.role === 'sub-admin' && assessmentClass.schoolId !== actor.schoolId)) {
         return res.status(403).json({ error: 'Assessment is outside your school' });
       }
-      await storage.deleteAssessment(assessmentId);
+      await storage.deleteAssessment(assessmentId, actor);
       await logActivity(req, {
         action: 'delete_score',
         entityType: 'assessment',
@@ -3973,6 +3980,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ success: true });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Delete assessment error:", error);
       res.status(500).json({ error: "Failed to delete assessment" });
     }
@@ -4004,7 +4012,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         firstCA: assessmentData.firstCA,
         secondCA: assessmentData.secondCA,
         exam: assessmentData.exam
-      }, assessmentData.scoreEntryVersion === 2);
+      }, actor, assessmentData.scoreEntryVersion === 2);
 
       const scoreClass = await storage.getClassById(assessmentData.classId);
       await logActivity(req, {
@@ -4017,13 +4025,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(assessment);
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Create/update assessment error:", error);
       res.status(400).json({ error: "Failed to save assessment" });
     }
   });
 
   // Excel upload for bulk score updates (supports both single and multi-subject files)
-  app.post('/api/assessments/upload', authenticate, upload.single('excelFile'), async (req, res) => {
+  app.post('/api/assessments/upload', authenticate, requirePermission('tab_scores'), upload.single('excelFile'), async (req, res) => {
     try {
       const user = (req as any).user;
       if (user.role !== 'admin' && user.role !== 'sub-admin') {
@@ -4045,6 +4054,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
+      await assertAcademicWrite(db, user, {term, session});
       // Parse Excel file
       const workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
       const sheetCount = workbook.SheetNames.length;
@@ -4129,6 +4139,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
               continue;
             }
 
+            if (user.role === "sub-admin" && student.classId !== classId) {
+              sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: Student is outside this class`);
+              continue;
+            }
             // Validate scores
             if (firstCA !== undefined && (!Number.isInteger(firstCA) || firstCA < 0 || firstCA > 20)) {
               sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: First CA must be between 0-20`);
@@ -4153,7 +4167,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               firstCA,
               secondCA,
               exam
-            }, true);
+            }, user, true);
 
             sheetResults.push({
               sheet: sheetName,
@@ -4167,6 +4181,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             });
 
           } catch (error) {
+            if (error instanceof AcademicPeriodLocked) throw error;
             console.error(`Error processing row ${i + 2} in sheet "${sheetName}":`, error);
             sheetErrors.push(`Sheet "${sheetName}", Row ${i + 2}: ${(error as Error).message || 'Processing error'}`);
           }
@@ -4210,6 +4225,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Excel upload error:", error);
       res.status(500).json({ error: "Failed to process Excel file" });
     }
@@ -4587,7 +4603,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/current-academic-info', async (req, res) => {
     try {
       const schoolId = req.query.schoolId as string | undefined;
-      const currentInfo = await storage.getCurrentAcademicInfo(schoolId || undefined);
+      const currentInfo = schoolId ? await schoolPeriod(db, schoolId) : await storage.getCurrentAcademicInfo();
       res.json(currentInfo);
     } catch (error) {
       console.error("Error fetching current academic info:", error);
@@ -5108,11 +5124,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Reuse the existing attendance and comment APIs without granting admin access.
-  const canTeacherAccessClassPeriod = async (actor: any, classId: string, term: string, session: string, permission: string) => {
+  const canTeacherAccessClass = async (actor: any, classId: string, permission: string) => {
     if (actor?.role !== 'teacher' || !actor.schoolId || !teacherClassIds(actor).includes(classId) ||
         !hasPermission(actor.role, actor.permissions, permission)) return false;
     const cls = await storage.getClassById(classId);
-    if (!cls || cls.schoolId !== actor.schoolId) return false;
+    return cls?.schoolId === actor.schoolId;
+  };
+
+  // Keep existing read permissions. Staff writes check the period under the
+  // school lock inside the transaction, including saves from offline sessions.
+  const canTeacherAccessClassPeriod = async (actor: any, classId: string, term: string, session: string, permission: string) => {
+    if (!(await canTeacherAccessClass(actor, classId, permission))) return false;
     const academic = await storage.getCurrentAcademicInfo(actor.schoolId);
     return !!term && !!session && academic.currentTerm === term && academic.currentSession === session;
   };
@@ -5224,7 +5246,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       if (user.role === "teacher") {
         const { classId, term, session, studentId } = validatedData;
-        if (!(await canTeacherAccessClassPeriod(user, classId, term, session, "teacher_attendance_access"))) {
+        if (!(await canTeacherAccessClass(user, classId, "teacher_attendance_access"))) {
           return res.status(403).json({ error: "Attendance access is limited to approved teachers, assigned classes and the current term" });
         }
         const roster = await storage.getStudentsByClass(classId);
@@ -5238,10 +5260,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const roster = await storage.getStudentsByClass(validatedData.classId);
         if (!roster.some(student => student.id === validatedData.studentId)) return res.status(403).json({ error: "Student is not in this class" });
       }
-      const attendance = await storage.upsertAttendance(validatedData, true);
+      const attendance = await storage.upsertAttendance(validatedData, user, true);
       
       res.json(attendance);
     } catch (error: any) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       if (error.name === "ZodError") {
         return res.status(400).json({ error: "Invalid attendance data", details: error.errors });
       }
@@ -5378,7 +5401,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (input.data.role === "principal" && actor.role !== "admin") {
         return res.status(403).json({ error: "Only the main administrator can approve principal remarks" });
       }
-      if (actor.role === "teacher" && !(await canTeacherAccessClassPeriod(actor, classId, term, session, "report_comments_teacher_access"))) {
+      if (actor.role === "teacher" && !(await canTeacherAccessClass(actor, classId, "report_comments_teacher_access"))) {
         return res.status(403).json({ error: "Comments are limited to your assigned classes and the current term" });
       }
       const cls = await storage.getClassById(classId);
@@ -5409,13 +5432,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const values = input.data.role === "teacher"
         ? { teacherCommentId: input.data.commentId, teacherUpdatedBy: actor.id, updatedAt: new Date() }
         : { principalCommentId: input.data.commentId, principalUpdatedBy: actor.id, updatedAt: new Date() };
-      await db.insert(studentReportComments).values({
-        studentId, classId, term, session,
-        ...values,
-      }).onConflictDoUpdate({
-        target: [studentReportComments.studentId, studentReportComments.classId,
-          studentReportComments.term, studentReportComments.session],
-        set: values,
+      await db.transaction(async tx => {
+        await assertAcademicWrite(tx, actor, {term, session});
+        await tx.insert(studentReportComments).values({
+          studentId, classId, term, session,
+          ...values,
+        }).onConflictDoUpdate({
+          target: [studentReportComments.studentId, studentReportComments.classId,
+            studentReportComments.term, studentReportComments.session],
+          set: values,
+        });
       });
       await logActivity(req, {
         action: input.data.role === "teacher" ? "save_teacher_comment" : "save_principal_remark",
@@ -5424,6 +5450,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ success: true, ...values });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Unable to save report comment:", error);
       res.status(500).json({ error: "Unable to save report comment" });
     }
@@ -5801,7 +5828,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
           terms: [...new Set([...(old?.terms || []), row.term])],
         });
       }
-      res.json({ availableSubjects, registrations, existingScores: [...evidence.values()] });
+      let readOnlyReason: string | null = null;
+      try {
+        await assertRegistrationWrite(db, actor, classId, session);
+      } catch (error) {
+        if (!(error instanceof AcademicPeriodLocked)) throw error;
+        readOnlyReason = error.message;
+      }
+      res.json({ availableSubjects, registrations, existingScores: [...evidence.values()], readOnlyReason });
     } catch (error) {
       console.error("Failed to fetch elective registrations:", error);
       res.status(500).json({ error: "Could not fetch elective registrations" });
@@ -5834,15 +5868,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         eq(classSubjectSessionSettings.subjectId, subjectId),
         eq(classSubjectSessionSettings.session, session),
       )).limit(1);
-      if (previous) {
-        await db.update(classSubjectSessionSettings)
-          .set({ isOptional: parsed.data.isOptional, updatedAt: new Date() })
-          .where(eq(classSubjectSessionSettings.id, previous.id));
-      } else {
-        await db.insert(classSubjectSessionSettings).values({
-          classId, subjectId, session, isOptional: parsed.data.isOptional,
-        });
-      }
+      await db.transaction(async tx => {
+        await assertRegistrationWrite(tx, actor, classId, session);
+        if (previous) {
+          await tx.update(classSubjectSessionSettings)
+            .set({ isOptional: parsed.data.isOptional, updatedAt: new Date() })
+            .where(eq(classSubjectSessionSettings.id, previous.id));
+        } else {
+          await tx.insert(classSubjectSessionSettings).values({
+            classId, subjectId, session, isOptional: parsed.data.isOptional,
+          });
+        }
+      });
       await logActivity(req, {
         action: "classify_senior_subject",
         entityType: "subject",
@@ -5853,6 +5890,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ success: true, classId, subjectId, session, isOptional: parsed.data.isOptional });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Failed to classify optional subject:", error);
       res.status(500).json({ error: "Could not update subject category" });
     }
@@ -5916,6 +5954,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       await db.transaction(async tx => {
+        await assertRegistrationWrite(tx, actor, classId, session);
         for (const st of classStudents) {
           const old = byId.get(st.id);
           const subjectIds = new Set(old?.subjectIds || []);
@@ -5942,6 +5981,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ success: true, classId, session, subjectId, selectedCount: chosen.size });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Failed to save elective student selections:", error);
       res.status(500).json({ error: "Could not save elective subject selections" });
     }
@@ -6046,6 +6086,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       if (!(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: "Class is outside your school" });
 
+      await assertAcademicWrite(db, user, {term, session});
       const alreadyGenerated = await storage.hasGeneratedReportCard(studentId, classId, term, session);
       // Template is chosen by the server from the actual class, never by the request.
       // Repeating Generate MUST NOT resnapshot scores or change an issued report's template.
@@ -6062,9 +6103,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             studentId, classId, term, session,
             studentName: [studentRecord[0].user.firstName, studentRecord[0].user.middleName, studentRecord[0].user.lastName].filter(Boolean).join(" "),
             className: cls.name, generatedBy: user.id,
-          })
+          }, user)
         : await createInitialIssuedReport({
-            studentId, classId, term, session, actorId: user.id,
+            studentId, classId, term, session, actorId: user.id, actor: user,
             payload: payload!,
           });
       const reportClass = await storage.getClassById(classId);
@@ -6094,6 +6135,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json(reportCard);
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Error creating report card record:", error);
       const known = error instanceof ReportIssueError;
       res.status(known ? error.status : 500).json({
@@ -6220,7 +6262,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!schoolId) return res.status(400).json({ error: "schoolId is required" });
       if (user.role === 'sub-admin' && schoolId !== user.schoolId) return res.status(403).json({ error: 'School is outside your scope' });
       if (classId && !(await mayAccessReportClass(user, classId))) return res.status(403).json({ error: 'Class is outside your school' });
-      const count = await storage.clearGeneratedReportCards({ schoolId, classId, term, session });
+      // A missing filter would otherwise clear every session or every term.
+      await assertAcademicWrite(db, user, {term, session});
+      const count = await storage.clearGeneratedReportCards({ schoolId, classId, term, session }, user);
       await logActivity(req, {
         action: 'clear_report_cards',
         entityType: 'report_card',
@@ -6229,6 +6273,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ success: true, count, message: `${count} report card(s) deleted` });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Error clearing report cards:", error);
       res.status(500).json({ error: "Failed to clear report cards" });
     }
@@ -6250,7 +6295,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         .limit(1);
       if (!reportBefore) return res.status(404).json({ error: 'Report not found' });
       if (!(await mayAccessReportClass(user, reportBefore.classId))) return res.status(403).json({ error: 'Report is outside your school' });
-      await storage.deleteGeneratedReportCard(reportId);
+      await assertAcademicWrite(db, user, reportBefore);
+      await storage.deleteGeneratedReportCard(reportId, user);
       const reportCls = reportBefore?.classId ? await storage.getClassById(reportBefore.classId) : undefined;
       await logActivity(req, {
         action: 'delete_report_card',
@@ -6261,6 +6307,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       res.json({ success: true, message: "Report card deleted successfully" });
     } catch (error) {
+      if (error instanceof AcademicPeriodLocked) return res.status(403).json({ code: "ACADEMIC_PERIOD_LOCKED", error: error.message });
       console.error("Error deleting report card:", error);
       res.status(500).json({ error: "Failed to delete report card" });
     }

@@ -5,7 +5,7 @@ import { formatStudentName } from "@shared/student-name";
 import { recordedScoreText } from "@shared/score-completion";
 
 /** Shared score grid: used by the administrator Scores tab and teacher score entry. */
-export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs, handleScoreChange, handleKeyDown, calculateGrade, onDelete, deleting = false }: {
+export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs, handleScoreChange, handleKeyDown, calculateGrade, onDelete, deleting = false, readOnly = false }: {
  filteredStudents: any[];
  classAssessments: any[];
  scoreInputs: Record<string, {firstCA?: string; secondCA?: string; exam?: string}>;
@@ -14,6 +14,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
  calculateGrade: (total: number) => {grade: string};
  onDelete?: (id: string) => void;
  deleting?: boolean;
+ readOnly?: boolean;
 }) {
  const fieldHasScore = (typed: string | undefined, saved: string) => (typed ?? saved) !== "";
  return <>
@@ -71,6 +72,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                     <td className="px-1.5 py-2 text-center">
                                       <Input
                                         type="number"
+                                        readOnly={readOnly}
                                         inputMode="numeric"
                                         min="0"
                                         max="20"
@@ -87,6 +89,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                     <td className="px-1.5 py-2 text-center">
                                       <Input
                                         type="number"
+                                        readOnly={readOnly}
                                         inputMode="numeric"
                                         min="0"
                                         max="20"
@@ -103,6 +106,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                     <td className="px-1.5 py-2 text-center">
                                       <Input
                                         type="number"
+                                        readOnly={readOnly}
                                         inputMode="numeric"
                                         min="0"
                                         max="60"
@@ -129,7 +133,7 @@ export function ScoreEntryGrid({ filteredStudents, classAssessments, scoreInputs
                                       )}
                                     </td>
                                     <td className="px-1 py-2 text-center">
-                                      {assessment && onDelete && (
+                                      {!readOnly && assessment && onDelete && (
                                         <Button
                                           variant="ghost"
                                           size="icon"

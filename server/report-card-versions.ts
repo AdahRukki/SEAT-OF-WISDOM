@@ -1,3 +1,4 @@
+import { assertAcademicWrite, type AcademicActor } from "./academic-period-access";
 import { nextTermDateKey, readNextTermDate } from "@shared/next-term-date";
 import { SECTION_REPORT_TEMPLATE_KEY, readSectionReportTemplates, templateForReportClass, type ReportTemplateId } from "@shared/report-templates";
 import { and, desc, eq, sql } from "drizzle-orm";
@@ -245,10 +246,11 @@ export async function buildIssuedReport(params: {
 // A failed transaction leaves neither an orphan marker nor a partial snapshot.
 export async function createInitialIssuedReport(args: {
   studentId: string; classId: string; term: string; session: string;
-  actorId: string; payload: IssuedReportPayload;
+  actorId: string; actor: AcademicActor; payload: IssuedReportPayload;
 }) {
   const { studentId, classId, term, session, actorId, payload } = args;
   return db.transaction(async tx => {
+    await assertAcademicWrite(tx, args.actor, args);
     const attendanceDays = payload.params.attendanceDays;
     const [report] = await tx.insert(generatedReportCards).values({
       studentId, classId, term, session,

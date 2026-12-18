@@ -24,6 +24,7 @@ interface ExistingScoreEvidence {
   terms: string[];
 }
 interface RegistrationResponse {
+  readOnlyReason?: string | null;
   availableSubjects: SubjectOption[];
   registrations: Registration[];
   existingScores: ExistingScoreEvidence[];
@@ -46,6 +47,7 @@ export function SeniorSubjectRegistration({
     queryFn: () => apiRequest(`/api/admin/report-subjects/${classId}/${encodeURIComponent(session)}`),
     enabled: !!classId && !!session,
   });
+  const readOnly = !!data?.readOnlyReason;
   const subjects = data?.availableSubjects || [];
   const mandatory = subjects.filter(subject => !subject.isOptional);
   const optional = subjects.filter(subject => subject.isOptional);
@@ -129,6 +131,7 @@ export function SeniorSubjectRegistration({
     <Card>
       <CardHeader>
         <CardTitle className="text-base">SS2 / SS3 Subject Register</CardTitle>
+        {readOnly && <p role="status" className="text-sm">{data.readOnlyReason}</p>}
         <CardDescription>
           Mandatory subjects automatically apply to everyone in this session. Choose an optional subject and tick
           only the students offering it for {session}. Other classes are unaffected.
@@ -157,7 +160,7 @@ export function SeniorSubjectRegistration({
                   <span className="text-sm">{subject.customName || subject.name}</span>
                   <Button
                     size="sm"
-                    disabled={classification.isPending || save.isPending || changed}
+                    disabled={readOnly || classification.isPending || save.isPending || changed}
                     variant={subject.isOptional ? "secondary" : "outline"}
                     onClick={() => {
                       const nextType = subject.isOptional ? "mandatory" : "optional";
@@ -209,19 +212,19 @@ export function SeniorSubjectRegistration({
                 </p>
               )}
               <Button variant="outline" size="sm"
-                disabled={markedStudentIds.length === 0 || save.isPending || classification.isPending}
+                disabled={readOnly || markedStudentIds.length === 0 || save.isPending || classification.isPending}
                 onClick={() => setSelectedStudents(current => [...new Set([...current, ...markedStudentIds])])}>
                 Suggest students from existing marks
               </Button>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm"
-                disabled={save.isPending || classification.isPending || filteredStudents.length === 0}
+                disabled={readOnly || save.isPending || classification.isPending || filteredStudents.length === 0}
                 onClick={() => setSelectedStudents(current => [
                   ...new Set([...current, ...filteredStudents.map(st => st.id)]),
                 ])}>Select all visible</Button>
               <Button variant="outline" size="sm"
-                disabled={save.isPending || classification.isPending || filteredStudents.length === 0}
+                disabled={readOnly || save.isPending || classification.isPending || filteredStudents.length === 0}
                 onClick={() => {
                   const visible = new Set(filteredStudents.map(st => st.id));
                   setSelectedStudents(current => current.filter(id => !visible.has(id)));
@@ -235,7 +238,7 @@ export function SeniorSubjectRegistration({
               ) : filteredStudents.map(student => (
                 <label key={student.id} className="flex gap-3 items-center p-3 text-sm cursor-pointer">
                   <Checkbox checked={selectedStudents.includes(student.id)}
-                    disabled={save.isPending || classification.isPending}
+                    disabled={readOnly || save.isPending || classification.isPending}
                     onCheckedChange={v => toggleStudent(student.id, v === true)} />
                   <span className="flex-1">{student.user.firstName} {student.user.middleName || ""} {student.user.lastName}</span>
                   {evidence.get(student.id)?.hasPositiveMark ? (
@@ -250,7 +253,7 @@ export function SeniorSubjectRegistration({
               <p className="text-xs text-muted-foreground">
                 Unchecked students do not offer this optional subject. A recorded zero mark remains valid for selected students.
               </p>
-              <Button disabled={!selectedSubject || !changed || markedNotSelected.length > 0 || save.isPending || classification.isPending || isLoading}
+              <Button disabled={readOnly || !selectedSubject || !changed || markedNotSelected.length > 0 || save.isPending || classification.isPending || isLoading}
                 onClick={() => save.mutate()}>
                 {save.isPending ? "Saving..." : "Save Subject Registration"}
               </Button>
