@@ -83,7 +83,7 @@ import {
   calculateGrade,
 } from "@shared/schema";
 import {
-  buildIssuedReport, createInitialIssuedReport, findCurrentIssuedVersion, issueReportVersion,
+  buildIssuedReport, loadDraftReportClassData, createInitialIssuedReport, findCurrentIssuedVersion, issueReportVersion,
   getIssuedVersionHistory, ReportIssueError,
 } from "./report-card-versions";
 import { resolveReportCommentClassCode, getReportCommentOptions, validateReportCommentId, getSuggestedPrincipalOption } from "@shared/report-comment-policy";
@@ -5525,6 +5525,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error instanceof ReportIssueError) return res.status(error.status).json({ error: error.message });
       console.error("Report card preview error:", error);
       res.status(500).json({ error: "Could not load report preview" });
+    }
+  });
+
+  // Small, read-only draft batches share the class data and authorization check.
+  // Keep school scope, historical roster membership and the existing builder's
+  // mark checks; never publish or create official versions here.
+  app.get("/api/admin/report-card-preview-batch", authenticate, requirePermission("tab_reports"), async (req, res) => {
+    try {
+      const { classId, term, session, studentIds } = req.query;
+      const parsed = z.object({
+        classId: z.string().min(1),
+        term: z.enum(["First Term", "Second Term", "Third Term"]),
+        session: z.string().regex(/^\d{4}\/\d{4}$/),
+        studentIds: z.string().transform(value => value.split(",")).pipe(z.array(z.string().uuid()).min(1).max(12)),
+      }).safeParse({ classId, term, session, studentIds });
+      if (!parsed.success) return res.status(400).json({ error: "Select up to 12 students in a class, term and session" });
+      const period = parsed.data;
+      const ids = Array.from(new Set(period.studentIds));
+      const actor = (req as any).user;
+      const cls = await storage.getClassById(period.classId);
+      if (!cls || (actor.role !== "admin" && (!actor.schoolId || actor.schoolId !== cls.schoolId))) {
+        return res.status(403).json({ error: "Class is outside your school" });
+      }
+      const academic = await storage.getCurrentAcademicInfo(cls.schoolId || undefined);
+      const promoted = cls.schoolId ? await storage.hasBulkPromotionForSession(cls.schoolId, period.session) : { promoted: false };
+      const historical = promoted.promoted || academic.currentSession !== period.session || academic.currentTerm !== period.term;
+      const roster = historical ? await storage.getStudentsByClassTermSession(period.classId, period.term, period.session) : await storage.getStudentsByClass(period.classId);
+      const rosterIds = new Set(roster.map(student => student.id));
+      if (ids.some(id => !rosterIds.has(id))) return res.status(404).json({ error: "A selected student is not in this class and period. Refresh the roster." });
+      const previewClassData = await loadDraftReportClassData(period.classId, period.term, period.session);
+      const reports = [];
+      for (const studentId of ids) {
+        try {
+          const payload = await buildIssuedReport({ studentId, classId: period.classId, term: period.term, session: period.session }, { preview: true, previewClassData });
+          reports.push({ studentId, params: payload.params });
+        } catch (error) {
+          if (error instanceof ReportIssueError) {
+            const student = roster.find(row => row.id === studentId);
+            throw new ReportIssueError((student ? formatStudentName(student.user) + ": " : "") + error.message, error.status);
+          }
+          throw error;
+        }
+      }
+      res.setHeader("Cache-Control", "no-store, private");
+      res.json({ reports });
+    } catch (error) {
+      if (error instanceof ReportIssueError) return res.status(error.status).json({ error: error.message });
+      console.error("Batch draft report preview error:", error);
+      res.status(500).json({ error: "Could not load selected report previews" });
     }
   });
 

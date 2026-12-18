@@ -82,7 +82,9 @@ import { AcademicBroadsheet } from "./academic-broadsheet";
 import { DraftReportPreview } from "./draft-report-preview";
 import { ReportPrintQueue } from "./report-print-queue";
 import { updateDraftPrintQueue, type DraftPrintEntry } from "@shared/report-print-queue";
-import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
+import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, exportReportBatches, type OfficialReportExport } from "@/lib/bulk-report-pdf";
+import { requestReportExport } from "@/lib/report-export-request";
+import { orderReportBatch, streamReportBatches } from "@shared/report-export-batches";
 
 interface ReportCardManagementProps {
   classes: any[];
@@ -380,7 +382,7 @@ export function ReportCardManagement({
     setDraftQueue({scope:printScope,entries:[]});
   },[printScope]);
   const [isDownloadingA4, setIsDownloadingA4] = useState(false);
-  const [a4DownloadPercent, setA4DownloadPercent] = useState(0);
+  const [a4DownloadProgress, setA4DownloadProgress] = useState("");
 
   // Clear reports dialog state
   const [isClearDialogOpen, setIsClearDialogOpen] = useState(false);
@@ -1082,44 +1084,29 @@ export function ReportCardManagement({
 
     batchPrintLock.current = true;
     setIsDownloadingA4(true);
-    setA4DownloadPercent(0);
+    setA4DownloadProgress("Loading reports…");
     let printWindow: Window | undefined;
     try {
       if (print) printWindow = openBatchReportPrintWindow();
       const ordered = [...requestedReports].sort((a,b) => compareStudentIdNumbers(a.displayId,b.displayId) || a.studentName.localeCompare(b.studentName) || a.id.localeCompare(b.id));
-      const archived: OfficialReportExport[] = [];
-      // The API caps each request at 80 report IDs. Keep responses smaller to
-      // avoid mobile memory spikes, even for whole-school exports.
-      for (let offset = 0; offset < ordered.length; offset += 50) {
-        const batch = ordered.slice(offset, offset + 50);
-        const result: { reports: OfficialReportExport[] } = await apiRequest(
-          "/api/admin/generated-reports/export-snapshots",
-          { method: "POST", body: { reportIds: batch.map(report => report.id) } },
+      const batches = streamReportBatches(ordered, async batch => {
+        const response = await requestReportExport<{ reports: OfficialReportExport[] }>(
+          "/api/admin/generated-reports/export-snapshots", { reportIds: batch.map(report => report.id) }
         );
-        if (!result?.reports || result.reports.length !== batch.length) {
-          throw new Error("Some official reports were not returned. No incomplete PDF was downloaded.");
-        }
-        const byId = new Map(result.reports.map(report => [report.reportId, report]));
-        for (const report of batch) {
-          const snapshot = byId.get(report.id);
-          if (!snapshot) throw new Error("An official report is missing; no incomplete PDF was downloaded.");
-          archived.push(snapshot);
-        }
-      }
+        return orderReportBatch(batch.map(report => report.id), response.reports ?? [], report => report.reportId);
+      });
       const classNames = new Set(ordered.map(report => report.className));
       const periods = new Set(ordered.map(report => `${report.term}_${report.session}`));
       const classLabel = classNames.size === 1 ? ordered[0].className : "All_Classes";
       const periodLabel = periods.size === 1
         ? `${ordered[0].term}_${ordered[0].session}` : "Selected_Terms";
       const filename = `Seat_of_Wisdom_Reports_${classLabel}_${periodLabel}_A4`;
-      const result = await saveOfficialReportsAsA4Pdf(
-        archived, filename,
-        (completed, total) => setA4DownloadPercent(Math.round(completed / total * 100)),
-        undefined, true, printWindow,
-      );
+      const result = await exportReportBatches(batches, ordered.length, filename, {
+        onProgress: setA4DownloadProgress, useReportTemplates: true, printWindow,
+      });
       toast({
         title: print ? "A4 reports ready to print" : "A4 reports downloaded",
-        description: `${archived.length} official reports ${print ? "prepared for browser printing" : "saved in one PDF"}, with a separate A4 page for each student.${result.smallPrint.length ? ` Review ${result.smallPrint.length} scaled report(s) for small text before printing.` : ""}`,
+        description: `${ordered.length} official reports ${print ? "prepared for browser printing" : "saved in one PDF"}, with a separate A4 page for each student.${result.smallPrint.length ? ` Review ${result.smallPrint.length} scaled report(s) for small text before printing.` : ""}`,
       });
     } catch (error: any) {
       if (printWindow && !printWindow.closed) printWindow.close();
@@ -1131,7 +1118,7 @@ export function ReportCardManagement({
     } finally {
       batchPrintLock.current = false;
       setIsDownloadingA4(false);
-      setA4DownloadPercent(0);
+      setA4DownloadProgress("");
     }
   };
 
@@ -2002,8 +1989,9 @@ export function ReportCardManagement({
                     disabled={isDownloadingA4 || isLoadingReports || !filteredReports.length}
                     data-testid="button-download-all-reports-a4">
                     <Download className="h-4 w-4 mr-2" />
-                    {isDownloadingA4 ? `Preparing A4 reports · ${a4DownloadPercent}%` : "Download All A4 PDF"}
+                    Download All A4 PDF
                   </Button>
+                  {isDownloadingA4 && <p className="w-full text-sm font-medium text-primary" role="status" aria-live="polite">{a4DownloadProgress || "Preparing A4 reports…"}</p>}
                   <div className="flex flex-wrap items-center gap-2 w-full" data-testid="generated-report-batch-selection">
                     <Button type="button" size="sm" variant="outline" disabled={isDownloadingA4 || !printableReports.length} onClick={() => setSelectedPrintIds(previous => new Set([...previous, ...printableReports.map(report => report.id)]))}>{filterSearch.trim() ? "Select matching official" : "Select all official"}</Button>
                     <Button type="button" size="sm" variant="ghost" disabled={isDownloadingA4 || !selectedPrintIds.size} onClick={() => setSelectedPrintIds(new Set())}>Clear selection</Button>

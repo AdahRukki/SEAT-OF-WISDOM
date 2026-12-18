@@ -31,6 +31,12 @@ async function imageData(url: string): Promise<string | null> {
   } catch { return null; }
 }
 
+/** Embed a repeated stamp once per export; the caller retains the original
+ * URL on fetch/decode failure. Never persist student or school assets. */
+export function resolveReportImage(url: string): Promise<string | null> {
+  return imageData(url);
+}
+
 /** Resolve the same logo for sandboxed report previews and the A4 exporter.
  * Prefer the report's school logo, then the configured academy logo,
  * then the verified bundled public asset. Embed the raster as a data URL

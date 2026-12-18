@@ -10,15 +10,23 @@ export interface RenderedReportPage {
   scale: number;
   belowTargetFontSize: boolean;
 }
+export interface RenderedReportBlob extends Omit<RenderedReportPage, "dataUrl"> {
+  blob: Blob;
+}
 const RASTER_SCALE = 2.5;
+const BATCH_RASTER_SCALE = 2;
+type ReportRenderOptions = { blob: true; batch: boolean };
 
 async function waitForImages(root: HTMLElement) {
   await Promise.all(Array.from(root.querySelectorAll("img")).map(async image => {
-    await Promise.race([image.decode().catch(() => undefined), new Promise<void>(resolve => setTimeout(resolve, 7000))]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([image.decode().catch(() => undefined), new Promise<void>(resolve => { timer = setTimeout(resolve, 7000); })]);
+    } finally { if (timer !== undefined) clearTimeout(timer); }
   }));
 }
 
-async function renderPage(params: ReportCardParams, template: ReportTemplateId, logoUrl: string): Promise<RenderedReportPage> {
+async function renderPage(params: ReportCardParams, template: ReportTemplateId, logoUrl: string, options?: ReportRenderOptions): Promise<RenderedReportPage | RenderedReportBlob> {
   // Isolate report CSS from the portal; no untrusted scripts can run in the frame.
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-same-origin");
@@ -63,39 +71,68 @@ async function renderPage(params: ReportCardParams, template: ReportTemplateId, 
     // Measure the actual expanded rows before fitting; scale the whole page
     // rather than compressing individual lines to force the A4 height.
     const fit = fitReportToA4(dimensions.width, dimensions.height);
+    // Normal batch pages print at 192 DPI; keep 240 DPI for dense pages and
+    // individual previews/downloads so smaller text stays sharp.
+    const belowTargetFontSize = fit.scale * MIN_PRINT_FONT_PT < MIN_PRINT_FONT_PT - 0.15;
+    const rasterScale = options?.batch && !belowTargetFontSize ? BATCH_RASTER_SCALE : RASTER_SCALE;
     const captured = await html2canvas(element, {
-      scale: RASTER_SCALE, useCORS: true, allowTaint: false,
+      scale: rasterScale, useCORS: true, allowTaint: false,
       backgroundColor: "#ffffff", width: dimensions.width, height: dimensions.height,
       windowWidth: Math.ceil(REPORT_WIDTH_PX), windowHeight: Math.max(dimensions.height, Math.ceil(REPORT_HEIGHT_PX)),
       logging: false,
     });
     if (!captured.width || !captured.height) throw new Error("Report rendering failed");
     const page = document.createElement("canvas");
-    page.width = Math.round(A4_WIDTH_MM * CSS_PIXELS_PER_MM * RASTER_SCALE);
-    page.height = Math.round(A4_HEIGHT_MM * CSS_PIXELS_PER_MM * RASTER_SCALE);
-    const context = page.getContext("2d");
-    if (!context) throw new Error("A4 rendering is unavailable");
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, page.width, page.height);
-    context.drawImage(captured, fit.x * RASTER_SCALE, fit.y * RASTER_SCALE, fit.width * RASTER_SCALE, fit.height * RASTER_SCALE);
-    captured.width = 0; captured.height = 0;
-    // Guaranteed grayscale for all four templates, including image assets.
-    const pixels = context.getImageData(0, 0, page.width, page.height);
-    for (let i = 0; i < pixels.data.length; i += 4) {
-      const grey = Math.round(0.299 * pixels.data[i] + 0.587 * pixels.data[i+1] + 0.114 * pixels.data[i+2]);
-      pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = grey;
+    try {
+      page.width = Math.round(A4_WIDTH_MM * CSS_PIXELS_PER_MM * rasterScale);
+      page.height = Math.round(A4_HEIGHT_MM * CSS_PIXELS_PER_MM * rasterScale);
+      const context = page.getContext("2d");
+      if (!context) throw new Error("A4 rendering is unavailable");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, page.width, page.height);
+      // Let the browser do grayscale during the draw instead of reading
+      // millions of pixels back to JavaScript on every report.
+      let nativeGrayscale = false;
+      if (typeof context.filter === "string") {
+        context.filter = "grayscale(1)";
+        nativeGrayscale = context.filter !== "none";
+      }
+      context.drawImage(captured, fit.x * rasterScale, fit.y * rasterScale, fit.width * rasterScale, fit.height * rasterScale);
+      captured.width = 0; captured.height = 0;
+      if (!nativeGrayscale) {
+        // Older Safari/browser fallback: preserve the monochrome guarantee.
+        const pixels = context.getImageData(0, 0, page.width, page.height);
+        for (let i = 0; i < pixels.data.length; i += 4) {
+          const grey = Math.round(0.299 * pixels.data[i] + 0.587 * pixels.data[i+1] + 0.114 * pixels.data[i+2]);
+          pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = grey;
+        }
+        context.putImageData(pixels, 0, 0);
+      }
+      const geometry = { widthMm: A4_WIDTH_MM, heightMm: A4_HEIGHT_MM, scale: fit.scale, belowTargetFontSize };
+      const quality = options?.batch && !belowTargetFontSize ? 0.92 : 0.96;
+      if (options?.blob) {
+        // Binary JPEG avoids the large base64 strings and extra copies
+        // that previously accumulated while assembling whole-school PDFs.
+        const blob = await new Promise<Blob>((resolve, reject) => page.toBlob(
+          result => result ? resolve(result) : reject(new Error("Could not encode the report page")),
+          "image/jpeg", quality
+        ));
+        return { ...geometry, blob };
+      }
+      return { ...geometry, dataUrl: page.toDataURL("image/jpeg", quality) };
+    } finally {
+      captured.width = 0; captured.height = 0;
+      page.width = 0; page.height = 0;
     }
-    context.putImageData(pixels, 0, 0);
-    const dataUrl = page.toDataURL("image/jpeg", 0.96);
-    page.width = 0; page.height = 0;
-    return { dataUrl, widthMm: A4_WIDTH_MM, heightMm: A4_HEIGHT_MM, scale: fit.scale, belowTargetFontSize: fit.scale * MIN_PRINT_FONT_PT < MIN_PRINT_FONT_PT - 0.15 };
   } finally { frame.remove(); }
 }
 
 // Serialize capture to limit memory use when a preview and bulk export overlap.
 let renderQueue: Promise<unknown> = Promise.resolve();
-export function renderReportPage(params: ReportCardParams, template: ReportTemplateId = "blaq", resolvedLogo?: string): Promise<RenderedReportPage> {
-  const job = renderQueue.then(async () => renderPage(params, template, resolvedLogo || await resolveReportLogo(params.logoUrl)));
+export function renderReportPage(params: ReportCardParams, template?: ReportTemplateId, resolvedLogo?: string): Promise<RenderedReportPage>;
+export function renderReportPage(params: ReportCardParams, template: ReportTemplateId, resolvedLogo: string, options: ReportRenderOptions): Promise<RenderedReportBlob>;
+export function renderReportPage(params: ReportCardParams, template: ReportTemplateId = "blaq", resolvedLogo?: string, options?: ReportRenderOptions): Promise<RenderedReportPage | RenderedReportBlob> {
+  const job = renderQueue.then(async () => renderPage(params, template, resolvedLogo || await resolveReportLogo(params.logoUrl), options));
   renderQueue = job.catch(() => undefined);
   return job;
 }

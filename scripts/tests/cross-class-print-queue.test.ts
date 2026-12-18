@@ -16,7 +16,9 @@ test("queue keeps selections from multiple classes, deduplicates, sorts and supp
 test("draft export uses the queued class and generated selection spans the reporting period",()=>{
  const draft=readFileSync("client/src/components/draft-report-preview.tsx","utf8");
  const management=readFileSync("client/src/components/report-card-management.tsx","utf8");
- assert.ok(draft.includes("classId:row.classId, term, session, studentId: row.studentId"));
+ assert.ok(draft.includes("grouped.get(row.classId)"));
+ assert.ok(draft.includes("classId, term, session, studentIds: group.map(row => row.studentId)"));
+ assert.ok(draft.includes("orderReportBatch(rows.map(draftPrintKey)"));
  assert.ok(draft.includes("selectedRows.map(row=>row.classId)"));
  assert.ok(management.includes("const selectedPrintReports = periodReports.filter"));
  assert.ok(management.includes("JSON.stringify([user?.id,activeSchoolId,selectedTerm,selectedSession])"));

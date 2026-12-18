@@ -12,7 +12,9 @@ import { REPORT_TEMPLATES, reportTemplateId } from "@shared/report-templates";
 import { ReportPreviewFrame } from "./report-preview-frame";
 import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-controls";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, type OfficialReportExport } from "@/lib/bulk-report-pdf";
+import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, exportReportBatches, type OfficialReportExport } from "@/lib/bulk-report-pdf";
+import { requestReportExport } from "@/lib/report-export-request";
+import { mapReportGroups, orderReportBatch, streamReportBatches } from "@shared/report-export-batches";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -82,17 +84,29 @@ export function DraftReportPreview({ classId, term, session, initialStudentId, s
     let printWindow: Window | undefined;
     try {
       if (print) printWindow = openBatchReportPrintWindow();
-      const reports: OfficialReportExport[] = [];
-      for (const row of selectedRows) {
-        setBatchProgress(`Loading ${reports.length + 1} of ${selectedRows.length}…`);
-        const result: { params: ReportCardParams } = await apiRequest("/api/admin/report-card-preview?" + new URLSearchParams({ classId:row.classId, term, session, studentId: row.studentId }));
-        if (!result?.params || !Array.isArray(result.params.subjects)) throw new Error("Report is unavailable for " + row.name);
-        const params = result.params;
-        reports.push({ reportId: draftPrintKey(row), studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: 0, params });
-      }
-      const result = await saveOfficialReportsAsA4Pdf(reports, "Draft_Reports_" + (new Set(selectedRows.map(row=>row.classId)).size===1 ? selectedRows[0].className : "Multiple_Classes") + "_" + term + "_" + session,
-        (completed,total) => setBatchProgress(`Rendering ${completed} of ${total}…`), undefined, true, printWindow);
-      toast({ title: print ? "Selected reports ready to print" : "Selected reports downloaded", description: `${reports.length} A4 pages. ${print ? "Use the browser print dialog or the Print reports button in the new window." : "Open the PDF and print all pages together."}${result.smallPrint.length ? " Review small text on " + result.smallPrint.length + " report(s)." : ""}` });
+      const batches = streamReportBatches(selectedRows, async rows => {
+        const grouped = new Map<string, DraftPrintEntry[]>();
+        for (const row of rows) {
+          const group = grouped.get(row.classId) ?? [];
+          group.push(row);
+          grouped.set(row.classId, group);
+        }
+        const groups = await mapReportGroups([...grouped.entries()], async ([classId, group]) => {
+          const response = await requestReportExport<{ reports: { studentId: string; params: ReportCardParams }[] }>(
+            "/api/admin/report-card-preview-batch?" + new URLSearchParams({ classId, term, session, studentIds: group.map(row => row.studentId).join(",") })
+          );
+          const ordered = orderReportBatch(group.map(row => row.studentId), response.reports ?? [], report => report.studentId);
+          return ordered.map((report, index): OfficialReportExport => {
+            const params = report.params;
+            if (!params || !Array.isArray(params.subjects)) throw new Error("Report is unavailable for " + group[index].name);
+            return { reportId: draftPrintKey(group[index]), studentName: params.studentName, className: params.className, term: params.term, session: params.session, version: 0, params };
+          });
+        });
+        return orderReportBatch(rows.map(draftPrintKey), groups.flat(), report => report.reportId);
+      });
+      const result = await exportReportBatches(batches, selectedRows.length, "Draft_Reports_" + (new Set(selectedRows.map(row=>row.classId)).size===1 ? selectedRows[0].className : "Multiple_Classes") + "_" + term + "_" + session,
+        { onProgress: setBatchProgress, useReportTemplates: true, printWindow });
+      toast({ title: print ? "Selected reports ready to print" : "Selected reports downloaded", description: `${selectedRows.length} A4 pages. ${print ? "Use the browser print dialog or the Print reports button in the new window." : "Open the PDF and print all pages together."}${result.smallPrint.length ? " Review small text on " + result.smallPrint.length + " report(s)." : ""}` });
     } catch (error: any) {
       if (printWindow && !printWindow.closed) printWindow.close();
       toast({ title: print ? "Batch printing failed" : "Batch download failed", description: (error?.message || "Try again") + ". No partial batch was prepared.", variant: "destructive" });

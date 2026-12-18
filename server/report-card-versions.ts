@@ -24,18 +24,39 @@ export class ReportIssueError extends Error {
   constructor(message: string, public readonly status = 400) { super(message); }
 }
 
+// Request-local shared data for draft batches. Never cache marks across requests
+// or use this shortcut for issuing/revising an official report.
+export async function loadDraftReportClassData(classId: string, term: string, session: string) {
+  const [publication, calendarSetting, templateSetting, liveSubjects, liveClassScores, registrationRows, preserved, sessionRules] = await Promise.all([
+    storage.getPublishedScoreInfo(classId, term, session),
+    storage.getSetting(nextTermDateKey(term, session)),
+    storage.getSetting(SECTION_REPORT_TEMPLATE_KEY),
+    storage.getClassSubjects(classId, session),
+    db.select().from(assessments).where(and(eq(assessments.classId, classId), eq(assessments.term, term), eq(assessments.session, session))),
+    db.select().from(studentSubjectRegistrations).where(and(eq(studentSubjectRegistrations.classId, classId), eq(studentSubjectRegistrations.session, session))),
+    loadPreservedSubjectReport(classId, session, term),
+    db.select().from(classSubjectSessionSettings).where(and(eq(classSubjectSessionSettings.classId, classId), eq(classSubjectSessionSettings.session, session))),
+  ]);
+  return { classId, term, session, publication, calendarSetting, templateSetting, liveSubjects, liveClassScores, registrationRows, preserved, sessionRules };
+}
+type DraftReportClassData = Awaited<ReturnType<typeof loadDraftReportClassData>>;
+
 export async function buildIssuedReport(params: {
   studentId: string; classId: string; term: string; session: string;
-}, options: { preview?: boolean; legacy?: boolean; templateId?: ReportTemplateId } = {}): Promise<IssuedReportPayload> {
+}, options: { preview?: boolean; legacy?: boolean; templateId?: ReportTemplateId; previewClassData?: DraftReportClassData } = {}): Promise<IssuedReportPayload> {
   const { studentId, classId, term, session } = params;
-  const publication = await storage.getPublishedScoreInfo(classId, term, session);
+  const shared = options.preview && !options.legacy ? options.previewClassData : undefined;
+  if (shared && (shared.classId !== classId || shared.term !== term || shared.session !== session)) throw new ReportIssueError("Report batch period mismatch");
+  const publication = shared ? shared.publication : await storage.getPublishedScoreInfo(classId, term, session);
   // Old unarchived reports retain their published date; new drafts and issues use the shared calendar.
-  const calendarDate = options.legacy ? null : readNextTermDate((await storage.getSetting(nextTermDateKey(term, session)))?.value);
+  const calendarDate = options.legacy ? null : readNextTermDate((shared ? shared.calendarSetting : await storage.getSetting(nextTermDateKey(term, session)))?.value);
   if (!publication && !options.preview) throw new ReportIssueError("Publish the class scores before issuing a report");
-  const validation = await storage.validateReportCardData(studentId, classId, term, session);
-  if (!options.preview && !validation.hasAllScores) throw new ReportIssueError(
-    "Cannot issue an incomplete report: " + validation.missingSubjects.join(", ")
-  );
+  if (!shared) {
+    const validation = await storage.validateReportCardData(studentId, classId, term, session);
+    if (!options.preview && !validation.hasAllScores) throw new ReportIssueError(
+      "Cannot issue an incomplete report: " + validation.missingSubjects.join(", ")
+    );
+  }
 
   const [identity] = await db.select({
     student: students, user: users, cls: classes, school: schools,
@@ -49,19 +70,19 @@ export async function buildIssuedReport(params: {
   // Explicit template IDs are reserved for restoring an existing archived design.
   let templateId = options.templateId;
   if (!templateId && !options.legacy) {
-    const setting = await storage.getSetting(SECTION_REPORT_TEMPLATE_KEY);
+    const setting = shared ? shared.templateSetting : await storage.getSetting(SECTION_REPORT_TEMPLATE_KEY);
     const selected = templateForReportClass(readSectionReportTemplates(setting?.value), classId, identity.cls.name);
     if (!selected) throw new ReportIssueError("Cannot determine Primary or Secondary section for " + identity.cls.name + ". Review its class name/code.", 409);
     templateId = selected;
   }
 
   const [liveSubjects, liveStudentScores, liveClassScores, attendanceRows, behaviorRows, registrationRows, commentRows, preserved, sessionRules] = await Promise.all([
-    storage.getClassSubjects(classId, session),
-    db.select().from(assessments).where(and(
+    shared ? shared.liveSubjects : storage.getClassSubjects(classId, session),
+    shared ? shared.liveClassScores.filter(score => score.studentId === studentId) : db.select().from(assessments).where(and(
       eq(assessments.studentId, studentId), eq(assessments.classId, classId),
       eq(assessments.term, term), eq(assessments.session, session),
     )),
-    db.select().from(assessments).where(and(
+    shared ? shared.liveClassScores : db.select().from(assessments).where(and(
       eq(assessments.classId, classId), eq(assessments.term, term),
       eq(assessments.session, session),
     )),
@@ -73,7 +94,7 @@ export async function buildIssuedReport(params: {
       eq(nonAcademicRatings.studentId, studentId), eq(nonAcademicRatings.classId, classId),
       eq(nonAcademicRatings.term, term), eq(nonAcademicRatings.session, session),
     )).limit(1),
-    db.select().from(studentSubjectRegistrations).where(and(
+    shared ? shared.registrationRows : db.select().from(studentSubjectRegistrations).where(and(
       eq(studentSubjectRegistrations.classId, classId),
       eq(studentSubjectRegistrations.session, session),
     )),
@@ -83,8 +104,8 @@ export async function buildIssuedReport(params: {
       eq(studentReportComments.term, term),
       eq(studentReportComments.session, session),
     )).limit(1),
-    loadPreservedSubjectReport(classId, session, term),
-    db.select().from(classSubjectSessionSettings).where(and(
+    shared ? shared.preserved : loadPreservedSubjectReport(classId, session, term),
+    shared ? shared.sessionRules : db.select().from(classSubjectSessionSettings).where(and(
       eq(classSubjectSessionSettings.classId, classId),
       eq(classSubjectSessionSettings.session, session),
     )),

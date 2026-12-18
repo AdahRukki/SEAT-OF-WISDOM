@@ -45,6 +45,9 @@ export async function apiRequest(
   options?: {
     method?: string;
     body?: unknown;
+    // Only for explicitly read-only export endpoints that use POST for IDs.
+    readOnly?: boolean;
+    timeoutMs?: number;
   }
 ): Promise<any> {
   const method = options?.method || 'GET';
@@ -75,20 +78,23 @@ export async function apiRequest(
       headers,
       body: isFormData ? options!.body as FormData : (requestBody ? JSON.stringify(requestBody) : undefined),
       credentials: "include",
-    });
+    }, options?.timeoutMs);
   } catch (err) {
-    if (isTransportError(err) && isWriteMethod(method) && !isFormData) {
+    if (!options?.readOnly && isTransportError(err) && isWriteMethod(method) && !isFormData) {
       enqueueOperation(url, method, requestBody, 'generic');
       throw new OfflineQueuedError();
     }
     throw err;
   }
 
-  if (isWriteMethod(method) && !isFormData && await isOfflineStub(res)) {
+  if (!options?.readOnly && isWriteMethod(method) && !isFormData && await isOfflineStub(res)) {
     enqueueOperation(url, method, requestBody, 'generic');
     throw new OfflineQueuedError();
   }
-  if (method.toUpperCase() === 'GET') requireFreshRead(res);
+  if (options?.readOnly && res.headers.get('X-SOWA-Cached') === '1') {
+    throw new Error('503: Connect to the internet to download current reports.');
+  }
+  if (options?.readOnly || method.toUpperCase() === 'GET') requireFreshRead(res);
 
   if (res.status === 401) {
     clearAuthOnly();
