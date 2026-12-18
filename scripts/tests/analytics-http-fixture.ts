@@ -25,8 +25,8 @@ export async function createAnalyticsHttpFixture(f: Awaited<ReturnType<typeof cr
     accounts[role] = user.id;
   }
   // Model existing accounts: JWT iat has second precision, whereas newly
-  // inserted password timestamps have milliseconds. These accounts predate login.
-  for (const id of Object.values(accounts)) await f.pg.query("UPDATE users SET password_updated_at=now()-interval '1 hour' WHERE id=$1", [id]);
+  // inserted password timestamps have milliseconds. Use two days to cover differences between local and database time zones.
+  for (const id of Object.values(accounts)) await f.pg.query("UPDATE users SET password_updated_at=now()-interval '2 days' WHERE id=$1", [id]);
   const tokens = Object.fromEntries(Object.entries(accounts).map(([role, userId]) => [role, jwt.sign({ userId }, secret, { expiresIn: '1h' })]));
   const app = express();
   registerAnalyticsRoutes(app, authenticate, requireMainAdmin, f.reporting);

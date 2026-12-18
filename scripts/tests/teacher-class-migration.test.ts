@@ -26,7 +26,7 @@ test("teacher multi-class migration is additive, repeatable and preserves existi
     assert.deepEqual(await read("teacher-1"), { assignedClassId: "jss1", assignedClassIds: null });
     assert.deepEqual(teacherClassIds(await read("teacher-1")), ["jss1"]);
     assert.deepEqual(teacherClassIds(await read("admin-1")), []);
-    await db.query("UPDATE users SET assigned_class_id = $1, assigned_class_ids = ARRAY[$1, $2]::TEXT[] WHERE id = $3", ["jss2", "jss3", "teacher-1"]);
+    await db.query("UPDATE users SET assigned_class_id = $1::TEXT, assigned_class_ids = ARRAY[$1::TEXT, $2::TEXT]::TEXT[] WHERE id = $3", ["jss2", "jss3", "teacher-1"]);
     await db.exec(migration[0]);
     assert.deepEqual(teacherClassIds(await read("teacher-1")), ["jss2", "jss3"]);
     assert.equal((await read("teacher-1")).assignedClassId, "jss2");

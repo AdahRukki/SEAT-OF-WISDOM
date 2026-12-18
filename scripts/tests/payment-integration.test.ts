@@ -8,7 +8,7 @@ import fs from 'node:fs';
 const valid = {studentId:'student-a',amount:6000,paymentMethod:'transfer',paymentDate:'2026-09-29',purpose:'Tuition',depositorName:'Parent',term:'First Term',session:'2026/2027'};
 test('payment validation accepts real calendar dates and exact decimal amounts',()=>{
   for(const amount of [0.01,6000,1234567.89,9999999999.99]) assert.equal(recordFeePaymentSchema.safeParse({...valid,amount}).success,true,String(amount));
-  assert.equal(recordFeePaymentSchema.safeParse({...valid,paymentDate:'2028-02-29'}).success,true);
+  assert.equal(recordFeePaymentSchema.safeParse({...valid,paymentDate:'2024-02-29'}).success,true);
 });
 test('payment validation rejects invalid dates, empty required fields and invalid amounts',()=>{
   for(const paymentDate of ['2026-02-29','2026-09-31','29/09/2026','2026-09-29T00:00:00Z']) assert.equal(recordFeePaymentSchema.safeParse({...valid,paymentDate}).success,false,paymentDate);

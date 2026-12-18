@@ -115,15 +115,28 @@ window.__reportPdfReady = (async () => {
   const measured = sheets.map(({card})=>measure(card));
   let smallPrint = 0;
   for (let i=0;i<sheets.length;i++) {
-    const {host,position,sheet}=sheets[i];
+    const {card,host,position,sheet}=sheets[i];
     const fit=measured[i];
     if (!(fit.width>0 && fit.height>0)) throw new Error("Invalid report size");
     // A4 offset belongs to an unzoomed wrapper. Zoom only the report itself.
-    const scale = Math.min(1,safeWidth/fit.width,safeHeight/fit.height);
-    position.style.width=(fit.width*scale)+"px";
-    position.style.marginLeft=((paperWidth-fit.width*scale)/2+fit.offsetX*scale)+"px";
-    sheet.style.paddingTop=(margin+fit.offsetY*scale)+"px";
-    host.style.zoom=String(scale);
+    let scale = Math.min(1,safeWidth/fit.width,safeHeight/fit.height);
+    const apply = () => {
+      position.style.width=(fit.width*scale)+"px";
+      position.style.marginLeft=((paperWidth-fit.width*scale)/2+fit.offsetX*scale)+"px";
+      sheet.style.paddingTop=(margin+fit.offsetY*scale)+"px";
+      host.style.zoom=String(scale);
+    };
+    // The zoomed layout can differ from the estimate, so shrink until the painted box fits.
+    for (let attempt=0; attempt<8; attempt++) {
+      apply();
+      const box=bounds(card), paper=sheet.getBoundingClientRect();
+      const overH=box.bottom-(paper.bottom-margin-1), overW=box.right-(paper.right-margin-1);
+      if (overH<=0 && overW<=0) break;
+      const fH=overH>0?(paper.bottom-margin-1-box.top)/(box.bottom-box.top):1;
+      const fW=overW>0?(paper.right-margin-1-box.left)/(box.right-box.left):1;
+      scale*=Math.min(0.999,fH,fW);
+    }
+    apply();
     if (scale*minPt < minPt-.15) smallPrint++;
   }
   // Verify the final painted geometry of every report, including all footer

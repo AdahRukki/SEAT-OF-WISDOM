@@ -23,7 +23,7 @@ test("validation tab is read-only, auto-refreshing and generation runs fresh val
  const source=readFileSync("client/src/components/report-card-management.tsx","utf8");
  assert.ok(source.includes('activeTab === "validate"'));
  assert.ok(source.includes("refetchInterval:60000"));
- assert.ok(source.includes("schoolValidateMutation.mutateAsync(period)"));
+ assert.ok(source.includes('await apiRequest("/api/admin/validate-report-data-bulk",{method:"POST",body})'));
  assert.ok(!source.includes("onClick={handleValidateEntireSchool}"));
  assert.ok(!source.includes("onClick={handleValidateAll}"));
 });
