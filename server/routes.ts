@@ -1,4 +1,9 @@
 import { REPORT_CONTACT_SETTING_KEY, readReportContact, reportContactSchema } from "@shared/report-contact";
+import { MAX_SERVER_REPORT_PDF_PAGES } from "@shared/server-report-pdf";
+import { loadDraftPdfSnapshots, loadOfficialPdfSnapshots } from "./report-pdf-data";
+import { acquireReportPdfSlot, renderServerReportPdf } from "./report-batch-pdf";
+import { findReportChromium, reportChromiumIdentity, ServerPdfUnavailable } from "./report-pdf-chromium";
+import { UnsupportedReportAssetError } from "./report-pdf-assets";
 import { isSectionReportTemplates, readSectionReportTemplates, SECTION_REPORT_TEMPLATE_KEY, reportTemplateId } from "@shared/report-templates";
 import { teacherClassIds, selectTeacherClassId, validateTeacherClassAssignment as validateAssignment } from "../shared/teacher-class-assignment";
 import { loadPreservedSubjectReport } from "./report-subject-history";
@@ -5574,6 +5579,69 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (error instanceof ReportIssueError) return res.status(error.status).json({ error: error.message });
       console.error("Batch draft report preview error:", error);
       res.status(500).json({ error: "Could not load selected report previews" });
+    }
+  });
+
+  // Generate a single text-based PDF on the server, with no publication or writes.
+  // Accept IDs only: never render report payloads submitted by a browser.
+  app.post("/api/admin/report-cards/batch-pdf", authenticate, requirePermission("tab_reports"), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, private");
+    const parsed = z.discriminatedUnion("kind", [
+      z.object({kind:z.literal("official"), reportIds:z.array(z.string().uuid()).min(1).max(MAX_SERVER_REPORT_PDF_PAGES)}).strict(),
+      z.object({
+        kind:z.literal("draft"), term:z.enum(["First Term","Second Term","Third Term"]),
+        session:z.string().regex(/^\d{4}\/\d{4}$/),
+        students:z.array(z.object({classId:z.string().min(1).max(50),studentId:z.string().uuid()}).strict()).min(1).max(MAX_SERVER_REPORT_PDF_PAGES)
+      }).strict(),
+    ]).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({error:"Select valid report IDs and a reporting period (up to " + MAX_SERVER_REPORT_PDF_PAGES + " reports)."});
+    const input = parsed.data;
+    const ids = input.kind === "official" ? input.reportIds : input.students.map(row=>JSON.stringify([row.classId,row.studentId]));
+    if (new Set(ids).size !== ids.length) return res.status(400).json({error:"Duplicate reports in the selection. Refresh and try again."});
+    let executable: string;
+    try { reportChromiumIdentity(); executable = await findReportChromium(); }
+    catch (error) { return res.status(503).json({error:error instanceof Error ? error.message : "Server PDF renderer unavailable", fallback:true}); }
+    const release = acquireReportPdfSlot();
+    if (!release) return res.status(429).json({error:"Another server PDF batch is being prepared. Please try again in a moment."});
+    const controller = new AbortController();
+    const timer = setTimeout(()=>controller.abort(), 50_000);
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res.once("close",cancel);
+    try {
+      const actor = (req as any).user;
+      const reports = input.kind === "official"
+        ? await loadOfficialPdfSnapshots(actor,input.reportIds,controller.signal)
+        : await loadDraftPdfSnapshots(actor,input.term,input.session,input.students,controller.signal);
+      if (reports.length !== ids.length) throw new ReportIssueError("A selected report is missing. No incomplete PDF was saved.",409);
+      const [contactSetting,logoSetting] = await Promise.all([
+        storage.getSetting(REPORT_CONTACT_SETTING_KEY),storage.getSetting("academy_logo"),
+      ]);
+      const result = await renderServerReportPdf(reports,{
+        scope:JSON.stringify([actor.id,actor.role,actor.schoolId]),contact:readReportContact(contactSetting?.value),
+        academyLogo:logoSetting?.value ?? undefined,authorization:req.headers.authorization,
+        executable,signal:controller.signal,
+      });
+      if (res.destroyed) return;
+      if (controller.signal.aborted) throw new ServerPdfUnavailable("Server PDF rendering timed out");
+      res.setHeader("Content-Type","application/pdf");
+      res.setHeader("Content-Disposition",'attachment; filename="Seat_of_Wisdom_Reports_A4.pdf"');
+      res.setHeader("X-Content-Type-Options","nosniff");
+      res.setHeader("X-Report-Page-Count",String(reports.length));
+      res.setHeader("X-Report-Small-Print",String(result.smallPrint));
+      res.setHeader("X-Report-PDF-Cache",result.cacheHit ? "hit" : "miss");
+      res.send(result.pdf);
+    } catch (error) {
+      if (res.destroyed) return;
+      if (error instanceof ReportIssueError) return res.status(error.status).json({error:error.message});
+      if (error instanceof ServerPdfUnavailable || error instanceof UnsupportedReportAssetError || controller.signal.aborted) {
+        console.warn("Server report PDF unavailable:", error instanceof Error ? error.message : "cancelled");
+        return res.status(503).json({error:"Server PDF rendering unavailable. Using the browser exporter.",fallback:true});
+      }
+      // Database or unexpected errors are not masked as successful exports.
+      console.error("Server report PDF error:", error);
+      return res.status(500).json({error:"Unable to prepare the selected reports."});
+    } finally {
+      clearTimeout(timer); res.removeListener("close",cancel); release();
     }
   });
 

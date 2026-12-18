@@ -84,6 +84,7 @@ import { ReportPrintQueue } from "./report-print-queue";
 import { updateDraftPrintQueue, type DraftPrintEntry } from "@shared/report-print-queue";
 import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, exportReportBatches, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 import { requestReportExport } from "@/lib/report-export-request";
+import { tryServerReportPdf } from "@/lib/server-report-pdf";
 import { orderReportBatch, streamReportBatches } from "@shared/report-export-batches";
 
 interface ReportCardManagementProps {
@@ -1101,12 +1102,14 @@ export function ReportCardManagement({
       const periodLabel = periods.size === 1
         ? `${ordered[0].term}_${ordered[0].session}` : "Selected_Terms";
       const filename = `Seat_of_Wisdom_Reports_${classLabel}_${periodLabel}_A4`;
-      const result = await exportReportBatches(batches, ordered.length, filename, {
+      const fast = await tryServerReportPdf({kind:"official",reportIds:ordered.map(report=>report.id)},
+        {filename,count:ordered.length,printWindow,onProgress:setA4DownloadProgress});
+      const smallPrintCount = fast ? fast.smallPrintCount : (await exportReportBatches(batches, ordered.length, filename, {
         onProgress: setA4DownloadProgress, useReportTemplates: true, printWindow,
-      });
+      })).smallPrint.length;
       toast({
         title: print ? "A4 reports ready to print" : "A4 reports downloaded",
-        description: `${ordered.length} official reports ${print ? "prepared for browser printing" : "saved in one PDF"}, with a separate A4 page for each student.${result.smallPrint.length ? ` Review ${result.smallPrint.length} scaled report(s) for small text before printing.` : ""}`,
+        description: `${ordered.length} official reports ${print ? (fast ? "ready in the combined PDF viewer" : "prepared for browser printing") : "saved in one PDF"}, with a separate A4 page for each student.${smallPrintCount ? ` Review ${smallPrintCount} scaled report(s) for small text before printing.` : ""}`,
       });
     } catch (error: any) {
       if (printWindow && !printWindow.closed) printWindow.close();

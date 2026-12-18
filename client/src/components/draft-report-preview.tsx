@@ -14,6 +14,7 @@ import { ReportPreviewNavigator, ReportPreviewActions } from "./report-preview-c
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { openBatchReportPrintWindow, saveOfficialReportsAsA4Pdf, exportReportBatches, type OfficialReportExport } from "@/lib/bulk-report-pdf";
 import { requestReportExport } from "@/lib/report-export-request";
+import { tryServerReportPdf } from "@/lib/server-report-pdf";
 import { mapReportGroups, orderReportBatch, streamReportBatches } from "@shared/report-export-batches";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
@@ -104,9 +105,12 @@ export function DraftReportPreview({ classId, term, session, initialStudentId, s
         });
         return orderReportBatch(rows.map(draftPrintKey), groups.flat(), report => report.reportId);
       });
-      const result = await exportReportBatches(batches, selectedRows.length, "Draft_Reports_" + (new Set(selectedRows.map(row=>row.classId)).size===1 ? selectedRows[0].className : "Multiple_Classes") + "_" + term + "_" + session,
-        { onProgress: setBatchProgress, useReportTemplates: true, printWindow });
-      toast({ title: print ? "Selected reports ready to print" : "Selected reports downloaded", description: `${selectedRows.length} A4 pages. ${print ? "Use the browser print dialog or the Print reports button in the new window." : "Open the PDF and print all pages together."}${result.smallPrint.length ? " Review small text on " + result.smallPrint.length + " report(s)." : ""}` });
+      const filename = "Draft_Reports_" + (new Set(selectedRows.map(row=>row.classId)).size===1 ? selectedRows[0].className : "Multiple_Classes") + "_" + term + "_" + session;
+      const fast = await tryServerReportPdf({kind:"draft",term,session,students:selectedRows.map(({classId,studentId})=>({classId,studentId}))},
+        {filename,count:selectedRows.length,printWindow,onProgress:setBatchProgress});
+      const smallPrintCount = fast ? fast.smallPrintCount : (await exportReportBatches(batches, selectedRows.length, filename,
+        { onProgress: setBatchProgress, useReportTemplates: true, printWindow })).smallPrint.length;
+      toast({ title: print ? "Selected reports ready to print" : "Selected reports downloaded", description: `${selectedRows.length} A4 pages. ${print ? (fast ? "Print all pages from the combined PDF viewer." : "Use the browser print dialog or the Print reports button in the new window.") : "Open the PDF and print all pages together."}${smallPrintCount ? " Review small text on " + smallPrintCount + " report(s)." : ""}` });
     } catch (error: any) {
       if (printWindow && !printWindow.closed) printWindow.close();
       toast({ title: print ? "Batch printing failed" : "Batch download failed", description: (error?.message || "Try again") + ". No partial batch was prepared.", variant: "destructive" });
