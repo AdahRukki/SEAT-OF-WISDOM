@@ -53,6 +53,15 @@ export default function StudentDashboard() {
   const [showReportDialog, setShowReportDialog] = useState(false);
   const [reportParams, setReportParams] = useState<ReportCardParams | null>(null);
   const [reportDownloading, setReportDownloading] = useState(false);
+  const [reportFile, setReportFile] = useState<{ url: string; filename: string; period: string } | null>(null);
+  const reportPeriod = JSON.stringify([selectedClass, selectedTerm, selectedSession]);
+  useEffect(() => {
+    if (!reportFile) return;
+    return () => URL.revokeObjectURL(reportFile.url);
+  }, [reportFile]);
+  useEffect(() => {
+    setReportFile(null);
+  }, [selectedClass, selectedTerm, selectedSession]);
   const [showReceiptDialog, setShowReceiptDialog] = useState(false);
   const [receiptHtml, setReceiptHtml] = useState("");
   const [activeReceiptRecord, setActiveReceiptRecord] = useState<any>(null);
@@ -1071,6 +1080,7 @@ export default function StudentDashboard() {
     const reportHTML = generateReportHtml()?.replace(/<link\b[^>]*>/gi, "");
     if (!reportHTML) return;
     setReportDownloading(true);
+    setReportFile(null);
     let html2pdf: typeof import("html2pdf.js").default;
     try {
       html2pdf = await loadPdfEngine();
@@ -1116,23 +1126,46 @@ export default function StudentDashboard() {
     };
 
     try {
-      await html2pdf().set(opt).from(element as HTMLElement).save();
-      document.body.removeChild(container);
-      toast({
-        title: "Success",
-        description: "Report card downloaded successfully!",
-      });
+      const blob: Blob = await html2pdf().set(opt).from(element as HTMLElement).toPdf().outputPdf("blob");
+      if (!(blob instanceof Blob) || blob.size === 0) {
+        throw new Error("PDF generation returned an empty file");
+      }
+      const url = URL.createObjectURL(blob);
+      setReportFile({ url, filename, period: reportPeriod });
+      // Some mobile browsers block downloads after asynchronous work.
+      // Keep a real link available for a second, direct user tap.
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+      }
+      toast({ title: "PDF ready", description: "Use the download link if the file did not open or save." });
     } catch {
-      document.body.removeChild(container);
       toast({
-        title: "Error",
-        description: "Failed to download report card. Please try again.",
+        title: "PDF could not be prepared",
+        description: "Please try again.",
         variant: "destructive",
       });
     } finally {
+      container.remove();
       setReportDownloading(false);
     }
   };
+
+  const reportDownloadLinks = reportFile?.period === reportPeriod ? (
+    <div className="flex flex-wrap gap-3 text-sm py-2" role="status">
+      <a className="underline font-medium text-blue-700" href={reportFile.url} download={reportFile.filename}>
+        Download prepared PDF
+      </a>
+      <a className="underline text-blue-700" href={reportFile.url} target="_blank" rel="noopener noreferrer">
+        Open PDF
+      </a>
+    </div>
+  ) : null;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -1473,6 +1506,7 @@ export default function StudentDashboard() {
                         <span className="sm:hidden">{reportDownloading ? "Preparing…" : "Download"}</span>
                       </Button>
                     </div>
+                    {reportDownloadLinks}
                   </>
                 )}
               </CardContent>
@@ -2014,6 +2048,7 @@ export default function StudentDashboard() {
             </DialogTitle>
           </DialogHeader>
           
+          {reportDownloadLinks}
           {reportParams && (
             <div className="overflow-y-auto max-h-[calc(95vh-80px)]">
               <StudentReportPreview report={reportParams} />
