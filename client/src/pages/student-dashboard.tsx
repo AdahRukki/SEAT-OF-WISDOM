@@ -17,15 +17,17 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { GraduationCap, LogOut, BookOpen, Trophy, User, Lock, EyeOff, CreditCard, DollarSign, Receipt, AlertCircle, Bell, Download, Eye, Printer } from "lucide-react";
-import html2pdf from "html2pdf.js";
+import { StudentReportPreview } from "@/components/student-report-preview";
 import { numberToNairaWords } from "@/lib/number-to-words";
 // Logo is now loaded dynamically via useLogo hook
 import { apiRequest } from "@/lib/queryClient";
 import type { StudentWithDetails, Assessment, Subject, Class } from "@shared/schema";
 import { changePasswordSchema, calculateGrade } from "@shared/schema";
 import { generateReportCardHtml, getPrincipalComment as getComment, getBehavioralInterpretationText } from "@/lib/report-card-template";
-import type { ReportSubjectRow } from "@/lib/report-card-template";
+import type { ReportCardParams, ReportSubjectRow } from "@/lib/report-card-template";
 import type { z } from "zod";
+
+const loadPdfEngine = async () => (await import("html2pdf.js")).default;
 
 type ChangePasswordForm = z.infer<typeof changePasswordSchema>;
 
@@ -49,7 +51,8 @@ export default function StudentDashboard() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showReportDialog, setShowReportDialog] = useState(false);
-  const [reportHtml, setReportHtml] = useState("");
+  const [reportParams, setReportParams] = useState<ReportCardParams | null>(null);
+  const [reportDownloading, setReportDownloading] = useState(false);
   const [showReceiptDialog, setShowReceiptDialog] = useState(false);
   const [receiptHtml, setReceiptHtml] = useState("");
   const [activeReceiptRecord, setActiveReceiptRecord] = useState<any>(null);
@@ -99,7 +102,7 @@ export default function StudentDashboard() {
     enabled: !!profile
   });
 
-  const { data: assessments = [] } = useQuery<(Assessment & { subject: Subject })[]>({ 
+  const { data: assessments = [], isLoading: assessmentsLoading, isError: assessmentsError, refetch: refetchAssessments } = useQuery<(Assessment & { subject: Subject })[]>({ 
     queryKey: ['/api/student/assessments', selectedTerm, selectedClass, selectedSession],
     queryFn: async () => {
       const params = new URLSearchParams();
@@ -124,14 +127,14 @@ export default function StudentDashboard() {
   });
 
   // Check if scores are published for selected class/term/session
-  const { data: scoresPublicationStatus } = useQuery<{ published: boolean }>({ 
+  const { data: scoresPublicationStatus, isLoading: publicationLoading, isError: publicationError, refetch: refetchPublication } = useQuery<{ published: boolean }>({ 
     queryKey: ['/api/scores/published-status', selectedClass, selectedTerm, selectedSession],
     queryFn: () => apiRequest(`/api/scores/published-status?classId=${selectedClass}&term=${selectedTerm}&session=${selectedSession}`),
     enabled: !!selectedClass && !!selectedTerm && !!selectedSession
   });
 
   // Get full published score info including next term resume date
-  const { data: publishedScoreInfo } = useQuery<{
+  const { data: publishedScoreInfo, isLoading: publicationInfoLoading, isError: publicationInfoError, refetch: refetchPublicationInfo } = useQuery<{
     id: string;
     classId: string;
     term: string;
@@ -146,7 +149,7 @@ export default function StudentDashboard() {
   });
 
   // Check whether an admin has generated the report card for this student/class/term/session
-  const { data: reportStatus, isLoading: reportStatusLoading } = useQuery<{ generated: boolean }>({
+  const { data: reportStatus, isLoading: reportStatusLoading, isError: reportStatusError, refetch: refetchReportStatus } = useQuery<{ generated: boolean }>({
     queryKey: ['/api/student/report-status', selectedClass, selectedTerm, selectedSession],
     queryFn: () => apiRequest(`/api/student/report-status?classId=${selectedClass}&term=${selectedTerm}&session=${selectedSession}`),
     enabled: !!selectedClass && !!selectedTerm && !!selectedSession && scoresPublicationStatus?.published === true
@@ -744,7 +747,7 @@ export default function StudentDashboard() {
   };
 
   // Generate report HTML - reusable for both view and download
-  const generateReportHtml = (): string | null => {
+  const generateReportParams = (): ReportCardParams | null => {
     if (!profile) return null;
     
     const selectedClassObj = enrolledClasses.find(c => c.id === selectedClass);
@@ -777,7 +780,7 @@ export default function StudentDashboard() {
     const studentFullName = [user?.firstName, user?.middleName, user?.lastName].filter(Boolean).join(' ');
     const ageDisplay = profile.dateOfBirth ? String(calculateAge(profile.dateOfBirth)) + ' yrs' : 'N/A';
 
-    return generateReportCardHtml({
+    return {
       studentName: studentFullName,
       studentId: profile.studentId,
       className: selectedClassObj?.name || profile.class?.name || '',
@@ -801,7 +804,12 @@ export default function StudentDashboard() {
         ? getPromotionMessage(selectedClass || profile.classId)
         : null,
       principalSignatureUrl: school?.principalSignature || null,
-    });
+    };
+  };
+
+  const generateReportHtml = (): string | null => {
+    const params = generateReportParams();
+    return params ? generateReportCardHtml(params) : null;
   };
 
   // Generate receipt HTML for a single confirmed payment record
@@ -1008,13 +1016,20 @@ export default function StudentDashboard() {
     setShowReceiptDialog(true);
   };
 
-  const handleDownloadReceipt = (record: any) => {
+  const handleDownloadReceipt = async (record: any) => {
     const html = generateReceiptHtml(record);
     if (!html) {
       toast({ title: "Cannot generate receipt", description: "Please try again in a moment.", variant: "destructive" });
       return;
     }
 
+    let html2pdf: Awaited<ReturnType<typeof loadPdfEngine>>;
+    try {
+      html2pdf = await loadPdfEngine();
+    } catch {
+      toast({ title: "Download unavailable", description: "Check your connection and try again.", variant: "destructive" });
+      return;
+    }
     const container = document.createElement('div');
     container.innerHTML = html;
     container.style.position = 'fixed';
@@ -1052,11 +1067,24 @@ export default function StudentDashboard() {
   };
 
   const handlePrintDetailedReport = async () => {
-    const reportHTML = generateReportHtml();
+    if (reportDownloading) return;
+    const reportHTML = generateReportHtml()?.replace(/<link\b[^>]*>/gi, "");
     if (!reportHTML) return;
+    setReportDownloading(true);
+    let html2pdf: typeof import("html2pdf.js").default;
+    try {
+      html2pdf = await loadPdfEngine();
+    } catch {
+      setReportDownloading(false);
+      toast({ title: "Download unavailable", description: "Check your connection and try again.", variant: "destructive" });
+      return;
+    }
 
     // Create a temporary container to render the HTML
     const container = document.createElement('div');
+    container.style.position = 'absolute';
+    container.style.left = '-100000px';
+    container.style.top = '0';
     container.innerHTML = reportHTML;
     document.body.appendChild(container);
 
@@ -1064,6 +1092,7 @@ export default function StudentDashboard() {
     const element = container.querySelector('.report-card');
     if (!element) {
       document.body.removeChild(container);
+      setReportDownloading(false);
       return;
     }
 
@@ -1072,28 +1101,37 @@ export default function StudentDashboard() {
     const filename = `Report_Card_${studentName}_${selectedTerm}_${selectedSession}.pdf`;
 
     // Generate and download PDF
+    const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    const connection = (navigator as Navigator & { connection?: { effectiveType?: string; saveData?: boolean } }).connection;
+    const lowResource = (deviceMemory != null && deviceMemory <= 2)
+      || connection?.saveData === true
+      || connection?.effectiveType === 'slow-2g'
+      || connection?.effectiveType === '2g';
     const opt = {
       margin: 5,
       filename: filename,
-      image: { type: 'jpeg' as const, quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true },
+      image: { type: 'jpeg' as const, quality: lowResource ? 0.85 : 0.95 },
+      html2canvas: { scale: lowResource ? 1 : 1.5, useCORS: true, imageTimeout: 5000 },
       jsPDF: { unit: 'mm' as const, format: 'a4' as const, orientation: 'portrait' as const }
     };
 
-    html2pdf().set(opt).from(element as HTMLElement).save().then(() => {
+    try {
+      await html2pdf().set(opt).from(element as HTMLElement).save();
       document.body.removeChild(container);
       toast({
         title: "Success",
         description: "Report card downloaded successfully!",
       });
-    }).catch(() => {
+    } catch {
       document.body.removeChild(container);
       toast({
         title: "Error",
         description: "Failed to download report card. Please try again.",
         variant: "destructive",
       });
-    });
+    } finally {
+      setReportDownloading(false);
+    }
   };
 
   return (
@@ -1288,7 +1326,22 @@ export default function StudentDashboard() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="pt-0">
-                {!scoresPublicationStatus?.published && selectedClass && selectedTerm && selectedSession ? (
+                {selectedClass && selectedTerm && selectedSession &&
+                  (publicationError || publicationInfoError || reportStatusError || assessmentsError) ? (
+                  <div className="text-center py-6 px-4 space-y-3" role="alert">
+                    <p>Could not load the report. Check your connection and try again.</p>
+                    <Button variant="outline" onClick={() => {
+                      if (publicationError) void refetchPublication();
+                      if (publicationInfoError) void refetchPublicationInfo();
+                      if (reportStatusError) void refetchReportStatus();
+                      if (assessmentsError) void refetchAssessments();
+                    }}>Retry</Button>
+                  </div>
+                ) : selectedClass && selectedTerm && selectedSession &&
+                  (publicationLoading || (scoresPublicationStatus?.published &&
+                    (publicationInfoLoading || reportStatusLoading || assessmentsLoading))) ? (
+                  <div className="text-center py-6 px-4" role="status">Loading report details…</div>
+                ) : !scoresPublicationStatus?.published && selectedClass && selectedTerm && selectedSession ? (
                   <div className="text-center py-12 px-4">
                     <AlertCircle className="mx-auto h-16 w-16 text-yellow-500 mb-4" />
                     <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
@@ -1393,9 +1446,9 @@ export default function StudentDashboard() {
                     <div className="flex gap-2">
                       <Button
                         onClick={() => {
-                          const html = generateReportHtml();
-                          if (html) {
-                            setReportHtml(html);
+                          const params = generateReportParams();
+                          if (params) {
+                            setReportParams(params);
                             setShowReportDialog(true);
                           }
                         }}
@@ -1410,13 +1463,14 @@ export default function StudentDashboard() {
                       </Button>
                       <Button
                         onClick={handlePrintDetailedReport}
+                        disabled={reportDownloading}
                         size="sm"
                         className="flex-1 text-xs sm:text-sm"
                         data-testid="button-download-report-card"
                       >
                         <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
-                        <span className="hidden sm:inline">Download Report Card</span>
-                        <span className="sm:hidden">Download</span>
+                        <span className="hidden sm:inline">{reportDownloading ? "Preparing PDF…" : "Download Report Card"}</span>
+                        <span className="sm:hidden">{reportDownloading ? "Preparing…" : "Download"}</span>
                       </Button>
                     </div>
                   </>
@@ -1953,25 +2007,16 @@ export default function StudentDashboard() {
           <DialogHeader className="p-4 border-b sticky top-0 bg-white z-10">
             <DialogTitle className="flex items-center justify-between">
               <span>Report Card Preview</span>
-              <Button size="sm" onClick={() => { setShowReportDialog(false); handlePrintDetailedReport(); }}>
+              <Button size="sm" disabled={reportDownloading} onClick={handlePrintDetailedReport}>
                 <Download className="h-4 w-4 mr-2" />
-                Download PDF
+                {reportDownloading ? "Preparing PDF…" : "Download PDF"}
               </Button>
             </DialogTitle>
           </DialogHeader>
           
-          {reportHtml && (
-            <div className="flex-1 overflow-auto bg-gray-100 p-4">
-              <iframe
-                srcDoc={reportHtml}
-                className="w-full bg-white shadow-lg mx-auto"
-                style={{ 
-                  width: '100%',
-                  height: 'calc(95vh - 80px)',
-                  border: 'none'
-                }}
-                title="Report Card Preview"
-              />
+          {reportParams && (
+            <div className="overflow-y-auto max-h-[calc(95vh-80px)]">
+              <StudentReportPreview report={reportParams} />
             </div>
           )}
         </DialogContent>
