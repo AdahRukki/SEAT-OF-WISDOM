@@ -49,6 +49,16 @@ export default function StudentDashboard() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showReportDialog, setShowReportDialog] = useState(false);
+  const [reportDownloading, setReportDownloading] = useState(false);
+  const [reportFile, setReportFile] = useState<{ url: string; filename: string; period: string } | null>(null);
+  const reportPeriod = JSON.stringify([selectedClass, selectedTerm, selectedSession]);
+  useEffect(() => {
+    if (!reportFile) return;
+    return () => URL.revokeObjectURL(reportFile.url);
+  }, [reportFile]);
+  useEffect(() => {
+    setReportFile(null);
+  }, [selectedClass, selectedTerm, selectedSession]);
   const [reportHtml, setReportHtml] = useState("");
   const [showReceiptDialog, setShowReceiptDialog] = useState(false);
   const [receiptHtml, setReceiptHtml] = useState("");
@@ -1052,49 +1062,68 @@ export default function StudentDashboard() {
   };
 
   const handlePrintDetailedReport = async () => {
-    const reportHTML = generateReportHtml();
+    if (reportDownloading) return;
+    const reportHTML = generateReportHtml()?.replace(/<link\b[^>]*>/gi, "");
     if (!reportHTML) return;
-
-    // Create a temporary container to render the HTML
-    const container = document.createElement('div');
+    setReportDownloading(true);
+    setReportFile(null);
+    const container = document.createElement("div");
+    container.style.position = "absolute";
+    container.style.left = "-100000px";
+    container.style.top = "0";
+    container.style.width = "760px";
     container.innerHTML = reportHTML;
     document.body.appendChild(container);
 
-    // Find the report card element
-    const element = container.querySelector('.report-card');
-    if (!element) {
-      document.body.removeChild(container);
-      return;
+    try {
+      const element = container.querySelector<HTMLElement>(".report-card");
+      if (!element) throw new Error("Report layout unavailable");
+      const studentName = [user?.firstName, user?.lastName].filter(Boolean).join("_");
+      const filename = ("Report_Card_" + studentName + "_" + selectedTerm + "_" + selectedSession + ".pdf")
+        .replace(/[^a-zA-Z0-9_.-]/g, "_");
+      const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+      const connection = (navigator as Navigator & { connection?: { effectiveType?: string; saveData?: boolean } }).connection;
+      const lowResource = (memory != null && memory <= 2) || connection?.saveData === true
+        || connection?.effectiveType === "slow-2g" || connection?.effectiveType === "2g";
+      const options = {
+        margin: 5,
+        filename,
+        image: { type: "jpeg" as const, quality: lowResource ? 0.85 : 0.95 },
+        html2canvas: { scale: lowResource ? 1 : 1.5, useCORS: true, imageTimeout: 5000 },
+        jsPDF: { unit: "mm" as const, format: "a4" as const, orientation: "portrait" as const },
+      };
+      const blob: Blob = await html2pdf().set(options).from(element).toPdf().outputPdf("blob");
+      if (!(blob instanceof Blob) || blob.size === 0) throw new Error("Empty PDF");
+      const url = URL.createObjectURL(blob);
+      setReportFile({ url, filename, period: reportPeriod });
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      try {
+        link.click();
+      } finally {
+        link.remove();
+      }
+      toast({ title: "PDF ready", description: "If it did not save, tap Download prepared PDF." });
+    } catch {
+      toast({ title: "PDF could not be prepared", description: "Please try again.", variant: "destructive" });
+    } finally {
+      container.remove();
+      setReportDownloading(false);
     }
-
-    // Generate PDF filename
-    const studentName = `${user?.firstName || ''}_${user?.lastName || ''}`.replace(/\s+/g, '_');
-    const filename = `Report_Card_${studentName}_${selectedTerm}_${selectedSession}.pdf`;
-
-    // Generate and download PDF
-    const opt = {
-      margin: 5,
-      filename: filename,
-      image: { type: 'jpeg' as const, quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true },
-      jsPDF: { unit: 'mm' as const, format: 'a4' as const, orientation: 'portrait' as const }
-    };
-
-    html2pdf().set(opt).from(element as HTMLElement).save().then(() => {
-      document.body.removeChild(container);
-      toast({
-        title: "Success",
-        description: "Report card downloaded successfully!",
-      });
-    }).catch(() => {
-      document.body.removeChild(container);
-      toast({
-        title: "Error",
-        description: "Failed to download report card. Please try again.",
-        variant: "destructive",
-      });
-    });
   };
+
+  const reportDownloadLinks = reportFile && reportFile.period === reportPeriod ? (
+    <div className="flex flex-wrap gap-3 p-2 text-sm" role="status">
+      <a className="underline font-medium text-blue-700" href={reportFile.url} download={reportFile.filename}>
+        Download prepared PDF
+      </a>
+      <a className="underline text-blue-700" href={reportFile.url} target="_blank" rel="noopener noreferrer">
+        Open PDF
+      </a>
+    </div>
+  ) : null;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -1410,15 +1439,17 @@ export default function StudentDashboard() {
                       </Button>
                       <Button
                         onClick={handlePrintDetailedReport}
+                        disabled={reportDownloading}
                         size="sm"
                         className="flex-1 text-xs sm:text-sm"
                         data-testid="button-download-report-card"
                       >
                         <Download className="h-3 w-3 sm:h-4 sm:w-4 mr-1 sm:mr-2" />
-                        <span className="hidden sm:inline">Download Report Card</span>
-                        <span className="sm:hidden">Download</span>
+                        <span className="hidden sm:inline">{reportDownloading ? "Preparing PDF…" : "Download Report Card"}</span>
+                        <span className="sm:hidden">{reportDownloading ? "Preparing…" : "Download"}</span>
                       </Button>
                     </div>
+                    {reportDownloadLinks}
                   </>
                 )}
               </CardContent>
@@ -1953,13 +1984,14 @@ export default function StudentDashboard() {
           <DialogHeader className="p-4 border-b sticky top-0 bg-white z-10">
             <DialogTitle className="flex items-center justify-between">
               <span>Report Card Preview</span>
-              <Button size="sm" onClick={() => { setShowReportDialog(false); handlePrintDetailedReport(); }}>
+              <Button size="sm" disabled={reportDownloading} onClick={handlePrintDetailedReport}>
                 <Download className="h-4 w-4 mr-2" />
-                Download PDF
+                {reportDownloading ? "Preparing PDF…" : "Download PDF"}
               </Button>
             </DialogTitle>
           </DialogHeader>
           
+          {reportDownloadLinks}
           {reportHtml && (
             <div className="flex-1 overflow-auto bg-gray-100 p-4">
               <iframe
