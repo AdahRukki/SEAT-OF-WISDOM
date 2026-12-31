@@ -24,15 +24,16 @@ const branchLabel = (name: string) => {
     case "bonsaac":
       return "Bonsaac";
     case "akwuofor":
-      return "Akwuofor (Koka Axis)";
+      return "Koka Axis";
     case "akwuose":
     case "akwuosoe":
-      return "Akwuosoe (Along Ibusa Road)";
+      return "Along Ibusa Road";
     default:
       return location;
   }
 };
 
+const ANY_AVAILABLE_BRANCH = "Any Available Branch";
 const MAX_CV_BYTES = 5 * 1024 * 1024;
 
 const careersFormSchema = z.object({
@@ -40,7 +41,7 @@ const careersFormSchema = z.object({
   phone: z.string().trim().min(7, "Phone number is required").max(30),
   homeAddress: z.string().optional(),
   position: z.string().min(1, "Please select a position"),
-  preferredBranch: z.string().min(1, "Please select a preferred branch"),
+  preferredBranch: z.string().min(1, "Please select a preferred work location"),
   highestQualification: z.string().min(1, "Please select your highest qualification"),
   confirmAccuracy: z.boolean().refine((v) => v === true, {
     message: "You must confirm that the information provided is accurate",
@@ -336,26 +337,30 @@ export default function SchoolCareers() {
                         name="preferredBranch"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel>Preferred Branch *</FormLabel>
+                            <FormLabel>Preferred Work Location *</FormLabel>
                             <Select onValueChange={field.onChange} value={field.value}>
                               <FormControl>
-                                <SelectTrigger disabled={branchesLoading || branches.length === 0} data-testid="select-preferred-branch">
-                                  <SelectValue placeholder={branchesLoading ? "Loading branches..." : "Select branch"} />
+                                <SelectTrigger data-testid="select-preferred-branch">
+                                  <SelectValue placeholder="Select work location" />
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
                                 {branches.map((branch) => (
                                   <SelectItem key={branch.id} value={branch.name}>{branchLabel(branch.name)}</SelectItem>
                                 ))}
+                                <SelectItem value={ANY_AVAILABLE_BRANCH}>{ANY_AVAILABLE_BRANCH}</SelectItem>
                               </SelectContent>
                             </Select>
+                            {branchesLoading && (
+                              <p className="text-sm text-gray-600 dark:text-gray-300">Loading work locations...</p>
+                            )}
                             {branchesError && branches.length === 0 && (
                               <p className="text-sm text-red-600" role="alert">
-                                Unable to load branches. <button type="button" className="underline font-medium" onClick={() => void refetchBranches()}>Try again</button>
+                                Unable to load individual locations. Select Any Available Branch or <button type="button" className="underline font-medium" onClick={() => void refetchBranches()}>try again</button>.
                               </p>
                             )}
                             {!branchesLoading && !branchesError && branches.length === 0 && (
-                              <p className="text-sm text-gray-600 dark:text-gray-300">No branches are available. Please contact us for help.</p>
+                              <p className="text-sm text-gray-600 dark:text-gray-300">No individual locations are listed. You can select Any Available Branch.</p>
                             )}
                             <FormMessage />
                           </FormItem>
@@ -454,7 +459,7 @@ export default function SchoolCareers() {
                       type="submit"
                       size="lg"
                       className="w-full bg-blue-600 hover:bg-blue-700 text-white mt-6"
-                      disabled={submitMutation.isPending || branchesLoading || branches.length === 0}
+                      disabled={submitMutation.isPending}
                       data-testid="button-submit-application"
                     >
                       {submitMutation.isPending ? (
