@@ -16,7 +16,22 @@ import { useToast } from "@/hooks/use-toast";
 import academyLogo from "@assets/academy-logo.png";
 
 // Keep the stored branch name unchanged so the admin inbox continues to match existing applications.
-const branchLabel = (name: string) => name.replace(/^School\s+\d+\s+/i, "");
+const branchLabel = (name: string) => {
+  const location = name.replace(/^School\s+\d+\s+/i, "").trim();
+  switch (location.toLowerCase()) {
+    case "ikpoto":
+      return "Ikpoto Powerline";
+    case "bonsaac":
+      return "Bonsaac";
+    case "akwuofor":
+      return "Akwuofor (Koka Axis)";
+    case "akwuose":
+    case "akwuosoe":
+      return "Akwuosoe (Along Ibusa Road)";
+    default:
+      return location;
+  }
+};
 
 const MAX_CV_BYTES = 5 * 1024 * 1024;
 
