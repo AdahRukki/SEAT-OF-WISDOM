@@ -49,7 +49,7 @@ import {
   assessments,
   generatedReportCards
 } from "@shared/schema";
-import { sendContactFormNotification, sendAdmissionsApplicationNotification } from "./resend";
+import { notifyFormSubmission } from "./resend";
 import { db } from "./db";
 import { eq, and, desc } from "drizzle-orm";
 import jwt from "jsonwebtoken";
@@ -6246,23 +6246,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Save to database
       const [submission] = await db.insert(contactSubmissions).values(validatedData).returning();
       
-      // Send email notification to admins
-      try {
-        await sendContactFormNotification({
-          fullName: validatedData.fullName,
-          email: validatedData.email,
-          phone: validatedData.phone || undefined,
-          inquiryType: validatedData.inquiryType,
-          message: validatedData.message,
-          preferredContact: validatedData.preferredContact || undefined,
-        });
-        console.log("Contact form email notification sent successfully");
-      } catch (emailError) {
-        console.error("Failed to send contact form email notification:", emailError);
-        // Don't fail the request if email fails - submission is still saved
-      }
-      
       res.json({ success: true, message: "Your message has been received. We'll get back to you shortly." });
+      void notifyFormSubmission("Contact", submission.id);
     } catch (error: any) {
       console.error("Contact form submission error:", error);
       if (error.name === "ZodError") {
@@ -6279,26 +6264,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const [application] = await db.insert(admissionsApplications).values(validatedData).returning();
 
-      try {
-        await sendAdmissionsApplicationNotification({
-          studentName: validatedData.studentName,
-          dateOfBirth: validatedData.dateOfBirth,
-          gender: validatedData.gender,
-          level: validatedData.level,
-          preferredBranch: validatedData.preferredBranch,
-          previousSchool: validatedData.previousSchool || undefined,
-          parentName: validatedData.parentName,
-          parentPhone: validatedData.parentPhone,
-          parentEmail: validatedData.parentEmail || undefined,
-          homeAddress: validatedData.homeAddress,
-          specialNeeds: validatedData.specialNeeds || undefined,
-        });
-        console.log("Admissions application email notification sent successfully");
-      } catch (emailError) {
-        console.error("Failed to send admissions email notification:", emailError);
-      }
-
       res.json({ success: true, message: "Your application has been received. Our admissions team will contact you shortly.", id: application.id });
+      void notifyFormSubmission("Admissions", application.id);
     } catch (error: any) {
       console.error("Admissions application submission error:", error);
       if (error.name === "ZodError") {
@@ -6433,6 +6400,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }).returning();
 
         res.json({ success: true, message: "Your application has been received. Only shortlisted candidates will be contacted.", id: application.id });
+        void notifyFormSubmission("Careers", application.id);
       } catch (error: any) {
         console.error("Teacher application submission error:", error);
         if (error.name === "ZodError") {

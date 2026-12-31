@@ -1,174 +1,77 @@
-// Resend email integration for contact form notifications
-import { Resend } from 'resend';
+// Email notifications for saved public website form submissions.
+import { Resend } from "resend";
 
-let connectionSettings: any;
+type PublicForm = "Careers" | "Contact" | "Admissions";
 
-async function getCredentials() {
+const DEFAULT_RECIPIENT = "adahrukevwe@gmail.com";
+const DEFAULT_FROM = "noreply@seatofwisdomacademy.com";
+const PORTAL_URL = "https://seatofwisdomacademy.com/portal";
+
+async function getCredentials(): Promise<{ apiKey: string; fromEmail: string }> {
+  // Prefer server environment variables on the VPS; keep the old Replit connector as a fallback.
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (apiKey) {
+    return { apiKey, fromEmail: process.env.RESEND_FROM_EMAIL?.trim() || DEFAULT_FROM };
+  }
+
   const hostname = process.env.REPLIT_CONNECTORS_HOSTNAME;
-  const xReplitToken = process.env.REPL_IDENTITY 
-    ? 'repl ' + process.env.REPL_IDENTITY 
-    : process.env.WEB_REPL_RENEWAL 
-    ? 'depl ' + process.env.WEB_REPL_RENEWAL 
-    : null;
+  const xReplitToken = process.env.REPL_IDENTITY
+    ? "repl " + process.env.REPL_IDENTITY
+    : process.env.WEB_REPL_RENEWAL
+      ? "depl " + process.env.WEB_REPL_RENEWAL
+      : null;
+  if (!hostname || !xReplitToken) throw new Error("Resend credentials are not configured");
 
-  if (!xReplitToken) {
-    throw new Error('X_REPLIT_TOKEN not found for repl/depl');
-  }
-
-  connectionSettings = await fetch(
-    'https://' + hostname + '/api/v2/connection?include_secrets=true&connector_names=resend',
+  const response = await fetch(
+    "https://" + hostname + "/api/v2/connection?include_secrets=true&connector_names=resend",
     {
-      headers: {
-        'Accept': 'application/json',
-        'X_REPLIT_TOKEN': xReplitToken
-      }
-    }
-  ).then(res => res.json()).then(data => data.items?.[0]);
+      headers: { Accept: "application/json", X_REPLIT_TOKEN: xReplitToken },
+      signal: AbortSignal.timeout(8000),
+    },
+  );
+  if (!response.ok) throw new Error("Unable to load Resend connector credentials");
+  const data = await response.json();
+  const settings = data.items?.[0]?.settings;
+  if (!settings?.api_key) throw new Error("Resend connector is not configured");
 
-  if (!connectionSettings || (!connectionSettings.settings.api_key)) {
-    throw new Error('Resend not connected');
-  }
-  return { apiKey: connectionSettings.settings.api_key, fromEmail: connectionSettings.settings.from_email };
+  return {
+    apiKey: settings.api_key,
+    fromEmail: process.env.RESEND_FROM_EMAIL?.trim() || settings.from_email || DEFAULT_FROM,
+  };
 }
 
 export async function getResendClient() {
   const { apiKey, fromEmail } = await getCredentials();
-  return {
-    client: new Resend(apiKey),
-    fromEmail
-  };
+  return { client: new Resend(apiKey), fromEmail };
 }
 
-// Send contact form notification to admins
-export async function sendContactFormNotification(formData: {
-  fullName: string;
-  email: string;
-  phone?: string;
-  inquiryType: string;
-  message: string;
-  preferredContact?: string;
-}) {
-  const { client, fromEmail } = await getResendClient();
-  
-  const adminEmails = ['adahrukki@gmail.com', 'admin@seatofwisdomacademy.com'];
-  
-  const htmlContent = `
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-      <h2 style="color: #1e3a5f; border-bottom: 2px solid #2563eb; padding-bottom: 10px;">
-        New Contact Form Submission
-      </h2>
-      
-      <table style="width: 100%; border-collapse: collapse; margin-top: 20px;">
-        <tr>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb; font-weight: bold; width: 150px;">Full Name:</td>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb;">${formData.fullName}</td>
-        </tr>
-        <tr>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb; font-weight: bold;">Email:</td>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb;">${formData.email}</td>
-        </tr>
-        <tr>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb; font-weight: bold;">Phone:</td>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb;">${formData.phone || 'Not provided'}</td>
-        </tr>
-        <tr>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb; font-weight: bold;">Inquiry Type:</td>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb;">${formData.inquiryType}</td>
-        </tr>
-        <tr>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb; font-weight: bold;">Preferred Contact:</td>
-          <td style="padding: 10px; border-bottom: 1px solid #e5e7eb;">${formData.preferredContact || 'Not specified'}</td>
-        </tr>
-      </table>
-      
-      <div style="margin-top: 20px; padding: 15px; background-color: #f8fafc; border-radius: 8px;">
-        <h3 style="color: #1e3a5f; margin-top: 0;">Message:</h3>
-        <p style="line-height: 1.6; color: #374151;">${formData.message}</p>
-      </div>
-      
-      <p style="margin-top: 20px; color: #6b7280; font-size: 12px;">
-        This message was sent from the Seat of Wisdom Academy website contact form.
-      </p>
-    </div>
-  `;
+// Call only after the database insert succeeds. Keep applicant details in the authenticated
+// admin inbox rather than placing personal information or uploaded documents in email.
+export async function notifyFormSubmission(form: PublicForm, submissionId: string): Promise<void> {
+  try {
+    const { client, fromEmail } = await getResendClient();
+    const to = process.env.FORM_NOTIFICATION_EMAIL?.trim() || DEFAULT_RECIPIENT;
+    const { data, error } = await client.emails.send({
+      from: fromEmail,
+      to,
+      subject: `Seat of Wisdom Academy — New ${form} Submission`,
+      text: [
+        `A new ${form.toLowerCase()} form submission has been saved.`,
+        `Reference: ${submissionId}`,
+        "Sign in to the school portal and open the Inquiries section to review the submission:",
+        PORTAL_URL,
+      ].join("\n\n"),
+    });
 
-  const result = await client.emails.send({
-    from: fromEmail || 'noreply@seatofwisdomacademy.com',
-    to: adminEmails,
-    subject: `New Inquiry: ${formData.inquiryType} - ${formData.fullName}`,
-    html: htmlContent,
-    replyTo: formData.email
-  });
+    // Resend returns provider errors as values, not always thrown exceptions.
+    if (error || !data?.id) {
+      console.error(`[${form}] submission ${submissionId}: email notification was not accepted by Resend`, error?.name || "missing message ID");
+      return;
+    }
 
-  return result;
-}
-
-// Send admissions application notification to admins
-export async function sendAdmissionsApplicationNotification(formData: {
-  studentName: string;
-  dateOfBirth: string;
-  gender: string;
-  level: string;
-  preferredBranch: string;
-  previousSchool?: string;
-  parentName: string;
-  parentPhone: string;
-  parentEmail?: string;
-  homeAddress: string;
-  specialNeeds?: string;
-}) {
-  const { client, fromEmail } = await getResendClient();
-
-  const adminEmails = ['adahrukevwe@gmail.com'];
-
-  const row = (label: string, value: string) => `
-    <tr>
-      <td style="padding: 10px; border-bottom: 1px solid #e5e7eb; font-weight: bold; width: 180px;">${label}:</td>
-      <td style="padding: 10px; border-bottom: 1px solid #e5e7eb;">${value || 'Not provided'}</td>
-    </tr>`;
-
-  const htmlContent = `
-    <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto;">
-      <h2 style="color: #1e3a5f; border-bottom: 2px solid #2563eb; padding-bottom: 10px;">
-        New Admissions Application
-      </h2>
-      <h3 style="color: #1e3a5f; margin-top: 20px;">Student Details</h3>
-      <table style="width: 100%; border-collapse: collapse;">
-        ${row('Student Name', formData.studentName)}
-        ${row('Date of Birth', formData.dateOfBirth)}
-        ${row('Gender', formData.gender)}
-        ${row('Applying for Level', formData.level)}
-        ${row('Preferred Branch', formData.preferredBranch)}
-        ${row('Previous School', formData.previousSchool || '')}
-      </table>
-
-      <h3 style="color: #1e3a5f; margin-top: 24px;">Parent / Guardian</h3>
-      <table style="width: 100%; border-collapse: collapse;">
-        ${row('Parent Name', formData.parentName)}
-        ${row('Phone', formData.parentPhone)}
-        ${row('Email', formData.parentEmail || '')}
-        ${row('Home Address', formData.homeAddress)}
-      </table>
-
-      ${formData.specialNeeds ? `
-        <div style="margin-top: 20px; padding: 15px; background-color: #f8fafc; border-radius: 8px;">
-          <h3 style="color: #1e3a5f; margin-top: 0;">Special Needs / Medical:</h3>
-          <p style="line-height: 1.6; color: #374151;">${formData.specialNeeds}</p>
-        </div>` : ''}
-
-      <p style="margin-top: 20px; color: #6b7280; font-size: 12px;">
-        This application was submitted through the Seat of Wisdom Academy website.
-      </p>
-    </div>
-  `;
-
-  const result = await client.emails.send({
-    from: fromEmail || 'noreply@seatofwisdomacademy.com',
-    to: adminEmails,
-    subject: `New Application: ${formData.studentName} - ${formData.level}`,
-    html: htmlContent,
-    replyTo: formData.parentEmail || undefined,
-  });
-
-  return result;
+    console.log(`[${form}] submission ${submissionId}: email notification accepted by Resend`);
+  } catch {
+    // Never turn a successful database save into a failed application because email is unavailable.
+    console.error(`[${form}] submission ${submissionId}: email notification failed; submission remains in the admin inbox`);
+  }
 }
