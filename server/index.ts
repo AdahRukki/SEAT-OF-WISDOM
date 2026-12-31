@@ -4,6 +4,7 @@ import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { pool } from "./db";
 import { startEmailPoller } from "./email-ingest";
+import { ensureInquiryShareTable } from "./inquiry-shares";
 
 async function runMigrations() {
   try {
@@ -309,7 +310,7 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
+      if (capturedJsonResponse && !path.startsWith("/api/admin/inquiry-shares") && !path.startsWith("/api/public/inquiry-shares")) {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
       }
 
@@ -337,6 +338,7 @@ app.use('/api', (_req, res, next) => {
 
 (async () => {
   await runMigrations();
+  try { await ensureInquiryShareTable(); } catch { console.error("Inquiry share table could not be created; share links are unavailable"); }
 
   // Start the IMAP email bank-alert poller (no-op if env vars are absent).
   startEmailPoller();

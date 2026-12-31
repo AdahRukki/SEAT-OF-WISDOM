@@ -433,6 +433,17 @@ export const teacherApplications = pgTable("teacher_applications", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// Share tokens are stored only as SHA-256 hashes; each inquiry has at most one active link.
+export const inquiryShareLinks = pgTable("inquiry_share_links", {
+  shareKey: text("share_key").primaryKey(),
+  inquiryKind: varchar("inquiry_kind", { length: 20 }).notNull(),
+  inquiryId: uuid("inquiry_id").notNull(),
+  tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  includeCv: boolean("include_cv").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const TEACHER_APPLICATION_STATUSES = ["New", "Under Review", "Shortlisted", "Interviewed", "Hired", "Rejected"] as const;
 
 // ============================================

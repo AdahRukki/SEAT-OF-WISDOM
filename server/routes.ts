@@ -50,6 +50,7 @@ import {
   generatedReportCards
 } from "@shared/schema";
 import { notifyFormSubmission } from "./resend";
+import { registerInquiryShareRoutes } from "./inquiry-shares";
 import { db } from "./db";
 import { eq, and, desc } from "drizzle-orm";
 import jwt from "jsonwebtoken";
@@ -6552,6 +6553,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to update admissions application" });
     }
   });
+
+  registerInquiryShareRoutes(app, authenticate, checkRateLimit);
 
   const httpServer = createServer(app);
   return httpServer;

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { InquirySharePanel } from "@/components/inquiry-share-panel";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -519,6 +520,7 @@ export function InquiriesManagement() {
               </div>
             </div>
           )}
+          {selectedContact && <InquirySharePanel key={selectedContact.id} kind="contact" id={selectedContact.id} />}
           <DialogFooter className="gap-2">
             {selectedContact?.isRead ? (
               <Button
@@ -579,6 +581,7 @@ export function InquiriesManagement() {
               )}
             </div>
           )}
+          {selectedApp && <InquirySharePanel key={selectedApp.id} kind="admissions" id={selectedApp.id} />}
           <DialogFooter className="gap-2">
             {selectedApp?.isRead ? (
               <Button
@@ -681,6 +684,7 @@ export function InquiriesManagement() {
               </div>
             </div>
           )}
+          {selectedTeacherApp && <InquirySharePanel key={selectedTeacherApp.id} kind="careers" id={selectedTeacherApp.id} hasCv={!!selectedTeacherApp.cvPath} />}
           <DialogFooter className="gap-2">
             {selectedTeacherApp?.isRead ? (
               <Button
