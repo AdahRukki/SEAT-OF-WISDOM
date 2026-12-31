@@ -15,23 +15,17 @@ import { CheckCircle, Menu, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import academyLogo from "@assets/academy-logo.png";
 
-const SUBJECT_GROUPS: { group: string; subjects: string[] }[] = [
-  { group: "Sciences", subjects: ["Mathematics", "Physics", "Chemistry", "Biology"] },
-  { group: "Arts/Humanities", subjects: ["English Language", "Literature-in-English", "Government", "History", "CRS", "French"] },
-  { group: "Business", subjects: ["Economics", "Financial Accounting", "Commerce"] },
-];
+// Keep the stored branch name unchanged so the admin inbox continues to match existing applications.
+const branchLabel = (name: string) => name.replace(/^School\s+\d+\s+/i, "");
 
-// Subjects section only shown for JSS or SS
-const SECONDARY_POSITIONS = ["JSS", "SS"];
+const MAX_CV_BYTES = 5 * 1024 * 1024;
 
 const careersFormSchema = z.object({
-  fullName: z.string().min(2, "Full name is required"),
-  phone: z.string().min(7, "Phone number is required"),
+  fullName: z.string().trim().min(2, "Full name is required").max(200),
+  phone: z.string().trim().min(7, "Phone number is required").max(30),
   homeAddress: z.string().optional(),
   position: z.string().min(1, "Please select a position"),
   preferredBranch: z.string().min(1, "Please select a preferred branch"),
-  subjects: z.array(z.string()).default([]),
-  otherSubject: z.string().optional(),
   highestQualification: z.string().min(1, "Please select your highest qualification"),
   confirmAccuracy: z.boolean().refine((v) => v === true, {
     message: "You must confirm that the information provided is accurate",
@@ -47,7 +41,7 @@ export default function SchoolCareers() {
   const [cvFile, setCvFile] = useState<File | null>(null);
   const { toast } = useToast();
 
-  const { data: branches = [] } = useQuery<{ id: string; name: string }[]>({
+  const { data: branches = [], isLoading: branchesLoading, isError: branchesError, refetch: refetchBranches } = useQuery<{ id: string; name: string }[]>({
     queryKey: ["/api/public/branches"],
   });
 
@@ -59,16 +53,11 @@ export default function SchoolCareers() {
       homeAddress: "",
       position: "",
       preferredBranch: "",
-      subjects: [],
-      otherSubject: "",
       highestQualification: "",
       confirmAccuracy: false,
       website: "",
     },
   });
-
-  const position = form.watch("position");
-  const showSubjects = SECONDARY_POSITIONS.includes(position);
 
   const submitMutation = useMutation({
     mutationFn: async (data: CareersFormData) => {
@@ -78,8 +67,8 @@ export default function SchoolCareers() {
       if (data.homeAddress) fd.append("homeAddress", data.homeAddress);
       fd.append("position", data.position);
       fd.append("preferredBranch", data.preferredBranch);
-      fd.append("subjects", JSON.stringify(showSubjects ? data.subjects : []));
-      if (showSubjects && data.otherSubject) fd.append("otherSubject", data.otherSubject);
+      // Keep the legacy API contract without collecting subject selections.
+      fd.append("subjects", "[]");
       fd.append("highestQualification", data.highestQualification);
       fd.append("confirmAccuracy", data.confirmAccuracy ? "true" : "false");
       if (data.website) fd.append("website", data.website);
@@ -123,12 +112,12 @@ export default function SchoolCareers() {
           <div className="flex justify-between items-center py-4">
             <Link href="/">
               <div className="flex items-center space-x-2 cursor-pointer">
-                <img src={academyLogo} alt="Academy Logo" className="h-8 w-8 object-contain" />
-                <span className="text-xl font-bold text-gray-900 dark:text-white">Seat of Wisdom Academy</span>
+                <img src={academyLogo} alt="Academy Logo" className="h-8 w-8 shrink-0 object-contain" />
+                <span className="text-base sm:text-xl font-bold text-gray-900 dark:text-white">Seat of Wisdom Academy</span>
               </div>
             </Link>
             <div className="flex items-center space-x-4">
-              <div className="hidden md:flex items-center space-x-8">
+              <div className="hidden lg:flex items-center space-x-6">
                 <Link href="/about" className="text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors">About</Link>
                 <Link href="/programs" className="text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors">Programs</Link>
                 <Link href="/admissions" className="text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors">Admissions</Link>
@@ -144,12 +133,12 @@ export default function SchoolCareers() {
               {/* Mobile menu */}
               <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
                 <SheetTrigger asChild>
-                  <Button variant="ghost" size="icon" className="md:hidden" data-testid="button-mobile-menu">
+                  <Button variant="ghost" size="icon" className="lg:hidden" data-testid="button-mobile-menu">
                     <Menu className="h-6 w-6" />
                     <span className="sr-only">Toggle menu</span>
                   </Button>
                 </SheetTrigger>
-                <SheetContent side="right" className="w-[300px] sm:w-[400px]">
+                <SheetContent side="right" className="w-[min(90vw,300px)] sm:w-[400px]">
                   <SheetHeader>
                     <SheetTitle className="flex items-center space-x-2">
                       <img src={academyLogo} alt="Academy Logo" className="h-6 w-6 object-contain" />
@@ -200,61 +189,32 @@ export default function SchoolCareers() {
         </div>
       </nav>
 
-      {/* Hero Section */}
-      <section className="py-20 bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-800 dark:to-gray-900">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <h1 className="text-4xl lg:text-5xl font-bold text-gray-900 dark:text-white mb-6" data-testid="text-careers-hero-title">
-            Join Our Team – <span className="text-blue-600 dark:text-blue-400">Teaching Vacancies</span> at Seat of Wisdom Academy
+      {/* Compact recruitment introduction and application form */}
+      <section className="bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-800 dark:to-gray-900 py-8 sm:py-12">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 text-center">
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-gray-900 dark:text-white mb-3" data-testid="text-careers-hero-title">
+            We Are Hiring
           </h1>
-          <p className="text-xl text-gray-600 dark:text-gray-300 max-w-3xl mx-auto" data-testid="text-careers-hero-description">
-            Seat of Wisdom Academy is a multi-branch, WAEC/NECO-accredited private school in Asaba, Delta State,
-            offering quality education from Pre-Nursery through Secondary school. We are always looking for
-            passionate, qualified, and dedicated teachers to join our growing team across our branches.
+          <p className="text-base sm:text-lg text-gray-700 dark:text-gray-300 max-w-2xl mx-auto" data-testid="text-careers-hero-description">
+            Join our team in Asaba. We welcome qualified teachers for Nursery, Primary and Secondary school (JSS and SS).
           </p>
+          <p className="mt-3 text-sm sm:text-base font-medium text-blue-800 dark:text-blue-300">Applications are open across our school branches.</p>
         </div>
       </section>
 
-      {/* Why Teach With Us */}
-      <section className="py-16 bg-white dark:bg-gray-900">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <h2 className="text-3xl lg:text-4xl font-bold text-gray-900 dark:text-white mb-4" data-testid="text-why-teach-title">
-            Why Teach With Us
-          </h2>
-          <p className="text-lg text-gray-600 dark:text-gray-300" data-testid="text-why-teach-summary">
-            Supportive environment &bull; Growth across branches &bull; Strong values-based culture &bull; Modern facilities
-          </p>
-        </div>
-      </section>
-
-      {/* Current Openings */}
-      <section className="py-16 bg-gray-50 dark:bg-gray-800">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <h2 className="text-3xl lg:text-4xl font-bold text-gray-900 dark:text-white mb-6" data-testid="text-openings-title">
-            Current Openings
-          </h2>
-          <Card className="p-8" data-testid="card-current-openings">
-            <p className="text-xl text-gray-600 dark:text-gray-300">
-              We accept applications on a rolling basis for all subjects and levels — Nursery, Primary, and
-              Secondary (JSS/SS).
-            </p>
-          </Card>
-        </div>
-      </section>
-
-      {/* Application Form */}
-      <section className="py-20 bg-white dark:bg-gray-900">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center mb-16">
-            <h2 className="text-3xl lg:text-4xl font-bold text-gray-900 dark:text-white mb-4" data-testid="text-application-title">
+      <section className="py-6 sm:py-10 bg-gray-50 dark:bg-gray-900" id="application">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6">
+          <div className="mb-5 sm:mb-7">
+            <h2 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white mb-1" data-testid="text-application-title">
               Application Form
             </h2>
-            <p className="text-xl text-gray-600 dark:text-gray-300" data-testid="text-application-description">
-              Complete this form to apply for a teaching position
+            <p className="text-sm sm:text-base text-gray-600 dark:text-gray-300" data-testid="text-application-description">
+              Complete the form below. Fields marked * are required.
             </p>
           </div>
 
           {submitted ? (
-            <Card className="p-12 text-center" data-testid="card-application-success">
+            <Card className="p-6 sm:p-12 text-center" data-testid="card-application-success">
               <div className="mx-auto bg-green-100 dark:bg-green-900 rounded-full p-4 w-20 h-20 flex items-center justify-center mb-6">
                 <CheckCircle className="h-12 w-12 text-green-600 dark:text-green-400" />
               </div>
@@ -268,9 +228,9 @@ export default function SchoolCareers() {
               </Button>
             </Card>
           ) : (
-            <Card className="p-6 sm:p-8" data-testid="card-application-form">
+            <Card className="p-4 sm:p-7" data-testid="card-application-form">
               <Form {...form}>
-                <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-8">
+                <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5 sm:space-y-6">
                   {/* Honeypot field — hidden from real users */}
                   <FormField
                     control={form.control}
@@ -286,7 +246,7 @@ export default function SchoolCareers() {
                   {/* Personal Information */}
                   <div>
                     <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">Personal Information</h3>
-                    <div className="grid md:grid-cols-2 gap-6">
+                    <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
                       <FormField
                         control={form.control}
                         name="fullName"
@@ -294,7 +254,7 @@ export default function SchoolCareers() {
                           <FormItem>
                             <FormLabel>Full Name *</FormLabel>
                             <FormControl>
-                              <Input placeholder="Enter your full name" {...field} data-testid="input-full-name" />
+                              <Input autoComplete="name" placeholder="Enter your full name" {...field} data-testid="input-full-name" />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -307,7 +267,7 @@ export default function SchoolCareers() {
                           <FormItem>
                             <FormLabel>Phone Number *</FormLabel>
                             <FormControl>
-                              <Input placeholder="+234 xxx xxx xxxx" {...field} data-testid="input-phone" />
+                              <Input type="tel" autoComplete="tel" placeholder="08012345678" {...field} data-testid="input-phone" />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -320,7 +280,7 @@ export default function SchoolCareers() {
                           <FormItem className="md:col-span-2">
                             <FormLabel>Home Address</FormLabel>
                             <FormControl>
-                              <Input placeholder="Enter your home address (optional)" {...field} data-testid="input-home-address" />
+                              <Input autoComplete="street-address" placeholder="Enter your home address (optional)" {...field} data-testid="input-home-address" />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
@@ -330,9 +290,9 @@ export default function SchoolCareers() {
                   </div>
 
                   {/* Position Details */}
-                  <div className="pt-6 border-t">
+                  <div className="pt-5 border-t">
                     <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">Position Details</h3>
-                    <div className="grid md:grid-cols-2 gap-6">
+                    <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
                       <FormField
                         control={form.control}
                         name="position"
@@ -346,10 +306,10 @@ export default function SchoolCareers() {
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
-                                <SelectItem value="Nursery">Nursery</SelectItem>
-                                <SelectItem value="Primary">Primary</SelectItem>
-                                <SelectItem value="JSS">JSS</SelectItem>
-                                <SelectItem value="SS">SS</SelectItem>
+                                <SelectItem value="Nursery">Nursery Teacher</SelectItem>
+                                <SelectItem value="Primary">Primary Teacher</SelectItem>
+                                <SelectItem value="JSS">Junior Secondary Teacher (JSS)</SelectItem>
+                                <SelectItem value="SS">Senior Secondary Teacher (SS)</SelectItem>
                               </SelectContent>
                             </Select>
                             <FormMessage />
@@ -364,92 +324,36 @@ export default function SchoolCareers() {
                             <FormLabel>Preferred Branch *</FormLabel>
                             <Select onValueChange={field.onChange} value={field.value}>
                               <FormControl>
-                                <SelectTrigger data-testid="select-preferred-branch">
-                                  <SelectValue placeholder="Select branch" />
+                                <SelectTrigger disabled={branchesLoading || branches.length === 0} data-testid="select-preferred-branch">
+                                  <SelectValue placeholder={branchesLoading ? "Loading branches..." : "Select branch"} />
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
                                 {branches.map((branch) => (
-                                  <SelectItem key={branch.id} value={branch.name}>{branch.name}</SelectItem>
+                                  <SelectItem key={branch.id} value={branch.name}>{branchLabel(branch.name)}</SelectItem>
                                 ))}
                               </SelectContent>
                             </Select>
+                            {branchesError && branches.length === 0 && (
+                              <p className="text-sm text-red-600" role="alert">
+                                Unable to load branches. <button type="button" className="underline font-medium" onClick={() => void refetchBranches()}>Try again</button>
+                              </p>
+                            )}
+                            {!branchesLoading && !branchesError && branches.length === 0 && (
+                              <p className="text-sm text-gray-600 dark:text-gray-300">No branches are available. Please contact us for help.</p>
+                            )}
                             <FormMessage />
                           </FormItem>
                         )}
                       />
                     </div>
 
-                    {showSubjects && (
-                      <div className="mt-6 p-4 sm:p-6 rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800" data-testid="section-subjects">
-                        <FormField
-                          control={form.control}
-                          name="subjects"
-                          render={() => (
-                            <FormItem>
-                              <FormLabel className="text-base">Subjects You Can Teach</FormLabel>
-                              <div className="space-y-4 mt-2">
-                                {SUBJECT_GROUPS.map(({ group, subjects }) => (
-                                  <div key={group}>
-                                    <p className="font-medium text-gray-800 dark:text-gray-200 mb-2">{group}</p>
-                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                      {subjects.map((subject) => (
-                                        <FormField
-                                          key={subject}
-                                          control={form.control}
-                                          name="subjects"
-                                          render={({ field }) => (
-                                            <FormItem className="flex flex-row items-center space-x-2 space-y-0">
-                                              <FormControl>
-                                                <Checkbox
-                                                  checked={field.value?.includes(subject)}
-                                                  onCheckedChange={(checked) => {
-                                                    const current = field.value || [];
-                                                    field.onChange(
-                                                      checked
-                                                        ? [...current, subject]
-                                                        : current.filter((s) => s !== subject)
-                                                    );
-                                                  }}
-                                                  data-testid={`checkbox-subject-${subject.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-                                                />
-                                              </FormControl>
-                                              <FormLabel className="text-sm font-normal cursor-pointer">{subject}</FormLabel>
-                                            </FormItem>
-                                          )}
-                                        />
-                                      ))}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <div className="mt-4">
-                          <FormField
-                            control={form.control}
-                            name="otherSubject"
-                            render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>Other Subject (optional)</FormLabel>
-                                <FormControl>
-                                  <Input placeholder="e.g. Computer Studies, Agric Science, Fine Art" {...field} data-testid="input-other-subject" />
-                                </FormControl>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   {/* Qualifications */}
-                  <div className="pt-6 border-t">
+                  <div className="pt-5 border-t">
                     <h3 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">Qualifications</h3>
-                    <div className="grid md:grid-cols-2 gap-6">
+                    <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
                       <FormField
                         control={form.control}
                         name="highestQualification"
@@ -464,9 +368,14 @@ export default function SchoolCareers() {
                               </FormControl>
                               <SelectContent>
                                 <SelectItem value="NCE">NCE</SelectItem>
+                                <SelectItem value="OND">OND / ND</SelectItem>
+                                <SelectItem value="HND">HND</SelectItem>
                                 <SelectItem value="B.Ed/B.A/B.Sc">B.Ed / B.A / B.Sc</SelectItem>
+                                <SelectItem value="B.Eng/B.Tech">B.Eng / B.Tech</SelectItem>
                                 <SelectItem value="PGDE">PGDE</SelectItem>
                                 <SelectItem value="M.Ed">M.Ed</SelectItem>
+                                <SelectItem value="M.A/M.Sc">M.A / M.Sc</SelectItem>
+                                <SelectItem value="PhD">PhD</SelectItem>
                                 <SelectItem value="Other">Other</SelectItem>
                               </SelectContent>
                             </Select>
@@ -475,25 +384,35 @@ export default function SchoolCareers() {
                         )}
                       />
                       <div>
-                        <label className="text-sm font-medium text-gray-900 dark:text-white block mb-1">
+                        <label htmlFor="careers-cv" className="text-sm font-medium text-gray-900 dark:text-white block mb-1">
                           Upload CV/Resume
                         </label>
                         <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">
-                          Optional — if you don't have a CV, just fill the fields above.
+                          Optional. PDF, Word document or image (maximum 5 MB).
                         </p>
                         <Input
                           type="file"
+                          id="careers-cv"
                           accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
-                          onChange={(e) => setCvFile(e.target.files?.[0] || null)}
+                          onChange={(e) => {
+                            const selected = e.target.files?.[0] || null;
+                            if (selected && selected.size > MAX_CV_BYTES) {
+                              e.target.value = "";
+                              setCvFile(null);
+                              toast({ title: "File too large", description: "Please choose a CV of 5 MB or less.", variant: "destructive" });
+                              return;
+                            }
+                            setCvFile(selected);
+                          }}
                           data-testid="input-cv-upload"
                         />
-                        {cvFile && <p className="text-sm text-green-600 mt-1">Selected: {cvFile.name}</p>}
+                        {cvFile && <p className="text-sm text-green-600 mt-1 break-all">Selected: {cvFile.name}</p>}
                       </div>
                     </div>
                   </div>
 
                   {/* Consent */}
-                  <div className="pt-6 border-t">
+                  <div className="pt-5 border-t">
                     <FormField
                       control={form.control}
                       name="confirmAccuracy"
@@ -520,7 +439,7 @@ export default function SchoolCareers() {
                       type="submit"
                       size="lg"
                       className="w-full bg-blue-600 hover:bg-blue-700 text-white mt-6"
-                      disabled={submitMutation.isPending}
+                      disabled={submitMutation.isPending || branchesLoading || branches.length === 0}
                       data-testid="button-submit-application"
                     >
                       {submitMutation.isPending ? (
@@ -540,9 +459,9 @@ export default function SchoolCareers() {
 
           {/* Footer note */}
           <p className="text-center text-gray-500 dark:text-gray-400 mt-8" data-testid="text-careers-footer-note">
-            Only shortlisted candidates will be contacted for an interview. For enquiries, contact us at{" "}
-            <a href="mailto:admin@seatofwisdomacademy.com" className="text-blue-600 hover:underline">admin@seatofwisdomacademy.com</a>{" "}
-            or 07062492861 / 09112024868 (call or WhatsApp).
+            Only shortlisted candidates will be contacted. For recruitment enquiries,{" "}
+            <a href="https://wa.me/2348117764949" className="text-blue-600 dark:text-blue-400 font-semibold hover:underline">WhatsApp 08117764949</a>{" "}
+            or email <a href="mailto:admin@seatofwisdomacademy.com" className="text-blue-600 dark:text-blue-400 hover:underline break-all">admin@seatofwisdomacademy.com</a>.
           </p>
         </div>
       </section>
