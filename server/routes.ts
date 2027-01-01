@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import { careersPhoneKey, guardCareersTraffic, reserveCareersApplication } from "./careers-rate-limit";
 import { storage } from "./storage";
 import { emailService } from "./email";
 import multer from "multer";
@@ -6323,17 +6324,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Only CV upload is accepted after the form simplification
   app.post(
     "/api/public/careers",
+    guardCareersTraffic,
     careersUploadMiddleware,
     async (req: Request, res: Response) => {
+      let releaseSlot: (() => void) | undefined;
       try {
         // Honeypot: bots fill the hidden "website" field. Pretend success.
         if (typeof req.body.website === 'string' && req.body.website.trim() !== '') {
           return res.json({ success: true, message: "Your application has been received." });
-        }
-
-        // Rate limit by IP: max 5 submissions per hour
-        if (!checkRateLimit(`careers:${req.ip}`, 5, 60 * 60 * 1000)) {
-          return res.status(429).json({ error: "Too many submissions. Please try again later." });
         }
 
         // multipart/form-data sends everything as strings; parse subjects JSON
@@ -6384,6 +6382,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
             return res.status(400).json({ error: `The uploaded ${field === 'cv' ? 'CV' : 'credentials'} file is not a valid PDF, Word document, or image.` });
           }
         }
+
+        const phoneKey = careersPhoneKey(validatedData.phone);
+        if (phoneKey.length < 7 || validatedData.phone.length > 30) {
+          return res.status(400).json({ error: "Please enter a valid phone number." });
+        }
+        // Reserve before asynchronous work so concurrent submissions count.
+        // Validation errors, failed CV uploads and failed saves cost no slots.
+        const slot = reserveCareersApplication(phoneKey);
+        if (!slot.allowed) {
+          const minutes = Math.ceil(slot.retryAfter / 60);
+          return res.set("Retry-After", String(slot.retryAfter)).status(429).json({
+            error: `This phone number has reached the application limit. Please try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`,
+          });
+        }
+        releaseSlot = slot.release;
         const objectStorageService = new ObjectStorageService();
         let cvPath: string | null = null;
         let credentialsPath: string | null = null;
@@ -6399,10 +6412,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
           cvPath,
           credentialsPath,
         }).returning();
+        releaseSlot = undefined;
 
         res.json({ success: true, message: "Your application has been received. Only shortlisted candidates will be contacted.", id: application.id });
         void notifyFormSubmission("Careers", application.id);
       } catch (error: any) {
+        releaseSlot?.();
         console.error("Teacher application submission error:", error);
         if (error.name === "ZodError") {
           return res.status(400).json({ error: "Invalid form data", details: error.errors });
