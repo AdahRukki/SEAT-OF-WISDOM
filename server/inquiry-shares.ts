@@ -1,9 +1,8 @@
 import type { Express, Request, Response, RequestHandler } from "express";
 import { randomBytes, createHash } from "node:crypto";
-import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { pool } from "./db";
-import { ObjectStorageService } from "./objectStorage";
+import { sendApplicationCv } from "./careers-cv";
 
 const inquirySchema = z.object({
   kind: z.enum(["contact", "admissions", "careers"]),
@@ -81,7 +80,7 @@ async function resolveToken(req: Request) {
   const inquiry = inquirySchema.safeParse({ kind: row.inquiry_kind, id: row.inquiry_id });
   if (!inquiry.success) return null;
   const record = await readInquiry(inquiry.data.kind, inquiry.data.id);
-  return record ? { record, includeCv: row.include_cv === true, expiresAt: row.expires_at } : null;
+  return record ? { record, id: inquiry.data.id, includeCv: row.include_cv === true, expiresAt: row.expires_at } : null;
 }
 
 const mainAdmin: RequestHandler = (req, res, next) => {
@@ -169,18 +168,9 @@ export function registerInquiryShareRoutes(app: Express, authenticate: RequestHa
     try {
       const shared = await resolveToken(req);
       if (!shared?.includeCv || !shared.record.cvPath) return res.status(404).json({ error: "File unavailable" });
-      const file = await new ObjectStorageService().getObjectEntityFile(shared.record.cvPath);
-      const [metadata] = await file.getMetadata();
-      const extensions: Record<string, string> = {
-        "application/pdf": ".pdf", "application/msword": ".doc",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-        "image/jpeg": ".jpg", "image/png": ".png",
-      };
-      const ext = extensions[metadata.contentType || ""] || "";
-      res.set({ "Content-Type": "application/octet-stream", "Content-Disposition": 'attachment; filename="application-cv' + ext + '"', "Cache-Control": "private, no-store" });
-      await pipeline(file.createReadStream(), res);
+      await sendApplicationCv(res, shared.id, shared.record.cvPath, true);
     } catch {
-      if (!res.headersSent) res.status(404).json({ error: "File unavailable" });
+      if (!res.headersSent && !res.destroyed) res.status(404).json({ error: "File unavailable" });
     }
   });
 }

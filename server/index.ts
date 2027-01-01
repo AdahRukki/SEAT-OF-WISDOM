@@ -185,6 +185,11 @@ async function runMigrations() {
       ALTER TABLE teacher_applications DROP COLUMN IF EXISTS reference_name;
       ALTER TABLE teacher_applications DROP COLUMN IF EXISTS reference_phone;
       ALTER TABLE teacher_applications DROP COLUMN IF EXISTS reference_relationship;
+      CREATE TABLE IF NOT EXISTS teacher_application_cvs (
+        application_id UUID PRIMARY KEY REFERENCES teacher_applications(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL,
+        content BYTEA NOT NULL CHECK (octet_length(content) BETWEEN 1 AND 5242880)
+      );
       -- Task #215: generalise payment_audit_logs into the full Activity Log.
       ALTER TABLE payment_audit_logs ADD COLUMN IF NOT EXISTS actor_role VARCHAR(30);
       ALTER TABLE payment_audit_logs ADD COLUMN IF NOT EXISTS actor_name VARCHAR(200);

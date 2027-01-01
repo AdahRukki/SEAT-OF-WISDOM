@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   pgTable,
+  customType,
   varchar,
   timestamp,
   text,
@@ -425,12 +426,20 @@ export const teacherApplications = pgTable("teacher_applications", {
   otherSubject: varchar("other_subject", { length: 200 }),
   // Qualifications
   highestQualification: varchar("highest_qualification", { length: 50 }).notNull(),
-  cvPath: text("cv_path"), // object storage path, not raw file
+  cvPath: text("cv_path"), // legacy object path or a marker for the separate CV table
   isRead: boolean("is_read").default(false),
   // Hiring workflow
   status: varchar("status", { length: 30 }).notNull().default("New"), // New, Under Review, Shortlisted, Interviewed, Hired, Rejected
   adminNotes: text("admin_notes"),
   createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Keep file bytes out of application lists, notifications and share previews.
+const cvBytes = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
+export const teacherApplicationCvs = pgTable("teacher_application_cvs", {
+  applicationId: uuid("application_id").primaryKey().references(() => teacherApplications.id, { onDelete: "cascade" }),
+  contentType: text("content_type").notNull(),
+  content: cvBytes("content").notNull(),
 });
 
 // Share tokens are stored only as SHA-256 hashes; each inquiry has at most one active link.

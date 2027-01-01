@@ -134,7 +134,8 @@ export function InquiriesManagement() {
       });
       if (!res.ok) throw new Error("Could not download the file");
       const blob = await res.blob();
-      const ext = blob.type.includes("pdf") ? "pdf" : blob.type.includes("word") ? "docx" : "";
+      const ext = res.headers.get("Content-Disposition")?.match(/\.((?:pdf|docx?|jpe?g|png))"\s*$/i)?.[1]
+        || (blob.type.includes("pdf") ? "pdf" : blob.type.includes("word") ? "docx" : "");
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

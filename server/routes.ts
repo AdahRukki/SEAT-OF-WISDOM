@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import { acceptsCvType, matchesCvHeader, saveTeacherApplication, sendApplicationCv } from "./careers-cv";
 import { careersPhoneKey, guardCareersTraffic, reserveCareersApplication } from "./careers-rate-limit";
 import { storage } from "./storage";
 import { emailService } from "./email";
@@ -6288,33 +6289,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Multer instance for careers uploads (CV / credentials)
+  // Only one optional CV. Never accept a second file that cannot be saved.
   const careersUpload = multer({
     storage: multer.memoryStorage(),
     fileFilter: (_req, file, cb) => {
-      const allowed = [
-        'application/pdf',
-        'application/msword',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'image/jpeg',
-        'image/png',
-      ];
-      if (allowed.includes(file.mimetype)) cb(null, true);
-      else cb(new Error('Only PDF, Word documents, and JPG/PNG images are allowed'));
+      if (acceptsCvType(file.mimetype)) cb(null, true);
+      else cb(new Error("Only PDF, Word documents, and JPG/PNG images are allowed"));
     },
-    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB per file
-  });
+    // Busboy reports a limit when the byte count reaches the threshold.
+    limits: { fileSize: 5 * 1024 * 1024 + 1, files: 1 },
+  }).single("cv");
 
-  // Public teacher job application submission (careers page)
   const careersUploadMiddleware = (req: Request, res: Response, next: NextFunction) => {
-    careersUpload.fields([
-      { name: 'cv', maxCount: 1 },
-      { name: 'credentials', maxCount: 1 },
-    ])(req, res, (err: any) => {
+    careersUpload(req, res, (err: any) => {
       if (err) {
-        const msg = err.code === 'LIMIT_FILE_SIZE'
-          ? 'Uploaded file is too large (max 5MB)'
-          : err.message || 'File upload failed';
+        const msg = err.code === "LIMIT_FILE_SIZE"
+          ? "Uploaded file is too large (max 5MB)"
+          : err.message || "File upload failed";
         return res.status(400).json({ error: msg });
       }
       next();
@@ -6361,26 +6352,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(400).json({ error: "You must confirm that the information provided is accurate." });
         }
 
-        // Verify file content matches its claimed type (magic bytes) —
-        // client-supplied MIME types alone are not trustworthy.
-        const contentMatchesType = (buf: Buffer): boolean => {
-          if (buf.length < 4) return false;
-          const b = buf.subarray(0, 8);
-          if (b.subarray(0, 4).toString('latin1') === '%PDF') return true; // pdf
-          if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return true; // jpeg
-          if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return true; // png
-          if (b[0] === 0x50 && b[1] === 0x4b) return true; // zip container (.docx)
-          if (b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return true; // legacy .doc
-          return false;
-        };
-
-        // Upload optional files to object storage; store paths only
-        const files = req.files as { [field: string]: Express.Multer.File[] } | undefined;
-        for (const field of ['cv', 'credentials'] as const) {
-          const f = files?.[field]?.[0];
-          if (f && !contentMatchesType(f.buffer)) {
-            return res.status(400).json({ error: `The uploaded ${field === 'cv' ? 'CV' : 'credentials'} file is not a valid PDF, Word document, or image.` });
-          }
+        if (req.file && req.file.size > 5 * 1024 * 1024) {
+          return res.status(400).json({ error: "Uploaded file is too large (max 5MB)" });
+        }
+        if (req.file && !matchesCvHeader(req.file)) {
+          return res.status(400).json({ error: "The CV does not match its file type. Choose a PDF, Word document, JPG or PNG." });
         }
 
         const phoneKey = careersPhoneKey(validatedData.phone);
@@ -6397,35 +6373,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
         releaseSlot = slot.release;
-        const objectStorageService = new ObjectStorageService();
-        let cvPath: string | null = null;
-        let credentialsPath: string | null = null;
-        if (files?.cv?.[0]) {
-          cvPath = await objectStorageService.uploadApplicationFile(files.cv[0].buffer, files.cv[0].mimetype);
-        }
-        if (files?.credentials?.[0]) {
-          credentialsPath = await objectStorageService.uploadApplicationFile(files.credentials[0].buffer, files.credentials[0].mimetype);
-        }
-
-        const [application] = await db.insert(teacherApplications).values({
-          ...validatedData,
-          cvPath,
-          credentialsPath,
-        }).returning();
+        const application = await saveTeacherApplication(validatedData, req.file);
         releaseSlot = undefined;
 
         res.json({ success: true, message: "Your application has been received. Only shortlisted candidates will be contacted.", id: application.id });
         void notifyFormSubmission("Careers", application.id);
       } catch (error: any) {
         releaseSlot?.();
-        console.error("Teacher application submission error:", error);
         if (error.name === "ZodError") {
           return res.status(400).json({ error: "Invalid form data", details: error.errors });
         }
-        if (error.message?.includes('allowed')) {
-          return res.status(400).json({ error: error.message });
-        }
-        res.status(500).json({ error: "Failed to submit application" });
+        // Database errors can contain the full form or CV. Log only a short error code.
+        console.error("Teacher application submission error:", {
+          hasCv: !!req.file, code: error.cause?.code ?? error.code ?? error.name,
+        });
+        res.status(500).json({ error: req.file
+          ? "We could not save your application with the CV. Please try again or remove the optional CV and resubmit."
+          : "Failed to submit application. Please try again." });
       }
     }
   );
@@ -6488,27 +6452,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Admin: download an applicant's uploaded CV or credentials file.
-  // Streams the object server-side (admin-guarded) so applicant documents
-  // never need a public ACL.
+  // New CVs and old private storage paths use the same admin permission.
   app.get("/api/admin/teacher-applications/:id/file/:kind", authenticate, requirePermission('tab_inquiries'), async (req: Request, res: Response) => {
     try {
       const { id, kind } = req.params;
-      if (kind !== 'cv' && kind !== 'credentials') {
-        return res.status(400).json({ error: "Invalid file kind" });
-      }
+      if (kind !== "cv") return res.status(400).json({ error: "Invalid file kind" });
       const [row] = await db.select().from(teacherApplications).where(eq(teacherApplications.id, id));
-      if (!row) return res.status(404).json({ error: "Application not found" });
-      const objectPath = kind === 'cv' ? row.cvPath : row.credentialsPath;
-      if (!objectPath) return res.status(404).json({ error: "No file uploaded for this application" });
-      const objectStorageService = new ObjectStorageService();
-      const file = await objectStorageService.getObjectEntityFile(objectPath);
-      objectStorageService.downloadObject(file, res);
+      if (!row?.cvPath) return res.status(404).json({ error: "No CV available for this application" });
+      await sendApplicationCv(res, row.id, row.cvPath);
     } catch (error: any) {
-      console.error("Download teacher application file error:", error);
+      if (res.headersSent || res.destroyed) return;
       if (error instanceof ObjectNotFoundError) {
         return res.status(404).json({ error: "File not found" });
       }
+      console.error("Download teacher application file error:", error.code ?? error.name);
       res.status(500).json({ error: "Failed to download file" });
     }
   });
